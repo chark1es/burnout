@@ -81,29 +81,24 @@ async fn wipe(app: App) -> Result<(), String> {
 #[component]
 pub(super) fn Welcome(app: App) -> impl IntoView {
     let accounts = move || app.session.with(|s| *s != Session::Unavailable);
-    let motion = app.state.with_untracked(|s| {
-        s.animations
-            .iter()
-            .find(|a| a.id == "starter-squat")
-            .cloned()
-    });
     view! {
         <div class="screen welcome" tabindex="-1"><div class="col">
-            <div class="hero-fig">{motion.map(exercises::figure)}</div>
-            <h1>"One set at a time."</h1>
-            <p class="intro">"Log your sets, see how each move is done, and keep an eye on what you eat."</p>
-            <div style="margin-bottom:16px">{units(app)}</div>
-            <div class="stack">
-                {move || if accounts() {
-                    view! {
-                        <button class="btn" on:click=move |_| app.push(Route::SignIn { create: true })>"Create account"</button>
-                        <button class="btn soft" on:click=move |_| app.push(Route::SignIn { create: false })>"Sign in"</button>
-                        <button class="quiet-btn" on:click=move |_| app.onboard()>"Continue without an account"</button>
-                    }.into_any()
-                } else {
-                    view! { <button class="btn" on:click=move |_| app.onboard()>"Get started"</button> }.into_any()
-                }}
-            </div>
+            <section class="hero">
+                <div class="steps" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+                <h1>"Train, eat,"<br/>"keep going."</h1>
+            </section>
+            {move || if accounts() {
+                view! {
+                    <AuthForm app create=true/>
+                    <div style="flex:1"></div>
+                    <button class="quiet-btn" on:click=move |_| app.onboard()>"Continue without an account"</button>
+                }.into_any()
+            } else {
+                view! {
+                    <p style="margin:18px 0">"Log your sets, see how each move is done, and keep an eye on what you eat. Everything stays on this phone."</p>
+                    <button class="btn" on:click=move |_| app.onboard()>"Get started"</button>
+                }.into_any()
+            }}
         </div></div>
     }
 }
@@ -111,7 +106,7 @@ pub(super) fn Welcome(app: App) -> impl IntoView {
 pub(crate) fn units(app: App) -> impl IntoView {
     segments(
         "Weight unit",
-        vec![(Unit::Kg, "Kilograms".into()), (Unit::Lb, "Pounds".into())],
+        vec![(Unit::Kg, "kg".into()), (Unit::Lb, "lb".into())],
         move || app.state.with(|s| s.settings.unit),
         move |u| app.preferences(|s| s.unit = u),
     )
@@ -145,6 +140,17 @@ const SHORT: &str = "Use at least 10 characters for your password.";
 
 #[component]
 pub(super) fn SignIn(app: App, create: bool) -> impl IntoView {
+    view! {
+        <Screen app>
+            <h1 style="margin-top:6px">{if create { "Create your account" } else { "Welcome back" }}</h1>
+            <AuthForm app create/>
+        </Screen>
+    }
+}
+
+/// Create an account or sign in, in the same two fields.
+#[component]
+fn AuthForm(app: App, create: bool) -> impl IntoView {
     let create = RwSignal::new(create);
     let email = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
@@ -218,40 +224,33 @@ pub(super) fn SignIn(app: App, create: bool) -> impl IntoView {
             }
         })
     };
-    let title = move || {
-        if create.get() {
-            "Create your account"
+    let note = move || {
+        if has_data(app) {
+            "What’s already on this phone is added to your account."
+        } else if create.get() {
+            "Keeps your workouts and food diary safe, on every device."
         } else {
-            "Welcome back"
+            "Your workouts and food diary come back when you sign in."
         }
     };
     view! {
-        <Screen app>
-            <h1 style="margin-top:18px">{title}</h1>
-            <p class="quiet" style="margin-top:10px">{move || if has_data(app) {
-                "What’s already on this phone will be added to your account. Nothing gets lost."
-            } else {
-                "Your workouts and food diary stay in step on every device you sign in to."
-            }}</p>
-            <form class="form" novalidate on:submit=move |ev| { ev.prevent_default(); submit() }>
-                {mail(email)}
-                {move || secret("Password", password, if create.get() { "new-password" } else { "current-password" })}
-                <p class="problem" role="alert">{move || problem.get()}</p>
-                <Show when=move || mixed.get()>
-                    <div class="stack" role="alert"><p>"This phone still holds data from a different account. Sign in to that account to keep it, or remove it from this phone and continue."</p>
-                        <button type="button" class="btn soft" on:click=clear>"Remove it and continue"</button></div>
-                </Show>
-                <button class="btn" aria-busy=move || busy.get().to_string() disabled=move || busy.get()>
-                    {move || if busy.get() { "One moment…" } else if create.get() { "Create account" } else { "Sign in" }}</button>
-            </form>
-            <div style="margin-top:8px">
-                <button class="quiet-btn" on:click=move |_| { problem.set(String::new()); create.update(|c| *c = !*c) }>
-                    {move || if create.get() { "I already have an account" } else { "Create an account instead" }}</button>
-                <Show when=move || !create.get() && reset.get()>
-                    <button class="quiet-btn" on:click=move |_| app.push(Route::Reset)>"Forgot password"</button>
-                </Show>
-            </div>
-        </Screen>
+        <form class="form" novalidate on:submit=move |ev| { ev.prevent_default(); submit() }>
+            {mail(email)}
+            {move || secret("Password", password, if create.get() { "new-password" } else { "current-password" })}
+            <p class="problem" role="alert">{move || problem.get()}</p>
+            <Show when=move || mixed.get()>
+                <div class="stack" role="alert"><p>"This phone still holds data from a different account. Sign in to that account to keep it, or remove it from this phone and continue."</p>
+                    <button type="button" class="btn soft" on:click=clear>"Remove it and continue"</button></div>
+            </Show>
+            <button class="btn" aria-busy=move || busy.get().to_string() disabled=move || busy.get()>
+                {move || if busy.get() { "One moment…" } else if create.get() { "Create account" } else { "Sign in" }}</button>
+            <p class="quiet" style="text-align:center;margin-inline:auto">{note}</p>
+        </form>
+        <button class="quiet-btn" style="color:var(--ink)" on:click=move |_| { problem.set(String::new()); create.update(|c| *c = !*c) }>
+            {move || if create.get() { "I already have an account" } else { "Create an account instead" }}</button>
+        <Show when=move || !create.get() && reset.get()>
+            <button class="quiet-btn" on:click=move |_| app.push(Route::Reset)>"Forgot password"</button>
+        </Show>
     }
 }
 impl App {
@@ -314,7 +313,7 @@ pub(super) fn Reset(app: App) -> impl IntoView {
     };
     view! {
         <Screen app>
-            <h1 style="margin-top:18px">"New password"</h1>
+            <h1 style="margin-top:6px">"New password"</h1>
             <p class="quiet" style="margin-top:10px">{move || if sent.get() {
                 "If that address has an account, a code is on its way. It works for a short time."
             } else { "We’ll email you a code." }}</p>
@@ -352,7 +351,7 @@ pub(super) fn Account(app: App) -> impl IntoView {
     };
     view! {
         <Screen app title="Account">
-            <div class="who"><h1>{move || me().map(|m| m.user.email).unwrap_or_else(|| "Offline".into())}</h1>
+            <div class="who" style="margin-top:4px"><h1>{move || me().map(|m| m.user.email).unwrap_or_else(|| "Offline".into())}</h1>
                 <p class="quiet" role="status">{move || app.sync.status.with(sync_text)}</p></div>
             <div class="rows" style="margin-top:24px">
                 <button class="row" on:click=move |_| spawn_local(async move { app.sync.run(app).await })>
@@ -493,7 +492,7 @@ pub(super) fn Delete(app: App) -> impl IntoView {
     };
     view! {
         <Screen app title="Delete account">
-            <h1 style="margin-top:14px">"This can’t be undone"</h1>
+            <h1 style="margin-top:6px">"This can’t be undone"</h1>
             <p style="margin-top:12px">"Your account, workouts, food diary and custom moves are deleted from the service and from this phone. Export a copy first if you want to keep them."</p>
             <div class="rows" style="margin-top:18px">{link_row(app, "Export a copy", "", Route::Data)}</div>
             <form class="form" novalidate on:submit=submit>

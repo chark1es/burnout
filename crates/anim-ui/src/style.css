@@ -91,9 +91,9 @@
 
 .anim-editor .anim-primary,
 .anim-editor .anim-play {
-    background: var(--accent);
-    color: var(--on-accent);
-    border-color: var(--accent);
+    background: var(--ink);
+    color: var(--ground);
+    border-color: var(--ink);
 }
 
 .anim-editor .anim-primary {
@@ -103,7 +103,7 @@
 }
 
 .anim-editor :is(.anim-primary, .anim-play):active:not(:disabled) {
-    background: var(--ink);
+    background: var(--ink-2);
 }
 
 .anim-editor .anim-danger {

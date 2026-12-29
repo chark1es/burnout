@@ -36,7 +36,7 @@ pub(crate) enum Route {
     Streak,
     NewExercise(String, bool),
     Food(food::Draft),
-    Targets,
+    Targets(String),
     Estimates,
     SignOut,
 }
@@ -49,14 +49,18 @@ impl Route {
                 | Route::Streak
                 | Route::NewExercise(..)
                 | Route::Food(_)
-                | Route::Targets
+                | Route::Targets(_)
                 | Route::Estimates
                 | Route::SignOut
         )
     }
-    /// The workout runs on a dark surface, in both themes.
-    pub(crate) fn deep(&self) -> bool {
-        matches!(self, Route::Log)
+    /// Screens that open with the ember panel, under light status bar icons.
+    pub(crate) fn panel(&self, tab: Tab) -> bool {
+        match self {
+            Route::Home => matches!(tab, Tab::Train | Tab::Food),
+            Route::Welcome | Route::Log | Route::Finish(_) => true,
+            _ => false,
+        }
     }
 }
 

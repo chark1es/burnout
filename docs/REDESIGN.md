@@ -21,25 +21,34 @@ Existing behaviour stays: workouts, streak rules, timer, health, widgets, import
 | Nutrition | OpenRouter, server only, strict JSON schema, totals computed by the server | Key never reaches the client; no trust in model arithmetic. |
 | Paid access | `entitlements` table checked on the server; grants come from a source (`admin` now, a payment provider later) | A provider can be added as one more source without touching the feature. |
 
-## Design system: "One pulse"
+## Design system: "Sunrise, compact" in Ember
 
-One berry hue at different strengths. The contribution graph's rule (one colour, more or less of it) is the rule for the whole app. No second accent colour, gradients, glass, card grids, emoji or decorative icons.
+Chosen by the owner on 29 December 2026. Inspired by Cloudflare's current look: white space, near-black medium-weight type, thin hairlines, pill buttons, one vivid orange.
+
+An ember panel at the top of a screen carries the one number that matters there (streak, calories, rest time). Everything below is quiet and compact. Primary buttons are ink, not orange, so the panel stays the only large colour. No second hue, card grids, emoji or decorative icons.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `--ground` | #FBF8F8 | #16070B | page |
-| `--well` | #F1EAEB | #26121A | inputs, empty cell |
-| `--line` | #E4D9DB | #3A2029 | hairlines |
-| `--ink` | #2A0A13 | #FBEFF1 | text |
-| `--ink-2` | #75535C | #C09AA4 | secondary text |
-| `--accent` | #D81B45 | #FF5273 | action, selection |
-| `--on-accent` | #FFFFFF | #2A0A13 | text on accent |
-| `--a1..--a4` | #F9CCD4 #F08CA0 #D81B45 #7A0A26 | #4F1524 #8F1D38 #DB2D53 #FF8DA3 | graph intensity |
+| `--ground` | #FFFFFF | #141210 | page |
+| `--well` | #F6F4F1 | #221F1C | inputs, thumbnails, empty cell |
+| `--line` | #ECE9E5 | #312C28 | hairlines |
+| `--ink` | #262320 | #F7F3EE | text, primary button |
+| `--ink-2` | #6E6760 | #A9A199 | secondary text |
+| `--accent` | #D43E08 | #FF7A45 | links, selection, focus |
+| `--on-accent` | #FFFFFF | #1F0B02 | text on accent |
+| `--panel` | #D43E08 | #C23A08 | top panel, status bar strip |
+| `--glow`, `--glow-2` | #FFC46B, #F98237 | #F2A04A, #E0641F | light at the panel's foot |
+| `--on-panel` | #FFFFFF | #FFFFFF | text on the panel |
+| `--a1..--a4` | #FBD5C3 #F39A6F #D43E08 #7E2303 | #44200F #8A3611 #DB5A26 #FFB491 | graph intensity on the page and in widgets |
 
-Type: **Gabarito** (display, numerals, 500-800) and **Hanken Grotesk** (text, tabular figures in lists). OFL, self-hosted.
-Scale: 13 / 15 / 17 / 20 / 28 / 40 / 72+. Space: 4 px grid, 20 px gutter. Radius: 14 px controls, 26 px sheets, 5 px graph cells.
+On the panel the graph is white at 15, 36, 58, 80 and 100 % opacity: still one colour, more or less of it.
+
+Type: **Host Grotesk** (OFL, self-hosted), 450 for text, 550-600 for emphasis and numerals, tight tracking on large sizes, tabular figures in columns.
+Scale: 13 / 15 / 17 / 20 / 30 / 50 / 76. Space: 4 px grid, 18 px gutter. Radius: pills for buttons, 18 px fields, 14 px thumbnails, 30 px panel foot and sheets, 5 px graph cells.
 Motion: 320 ms `cubic-bezier(.32,.72,0,1)` for screens and sheets, 160 ms for controls; transform and opacity only; reduced motion respected.
-Theme follows the phone, with an override in settings.
+Theme follows the phone, with an override under You.
+
+**Streak**: up to two rest days between workouts by default (owner's decision); under You people can choose 0, 1 or 2. Train says "Log a set today" only on the last day before the streak would end.
 
 ## Ownership
 

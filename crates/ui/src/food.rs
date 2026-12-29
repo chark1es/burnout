@@ -204,9 +204,13 @@ pub(super) fn Food(app: App) -> impl IntoView {
             short_day(&d)
         }
     };
-    let open = RwSignal::new(false);
     let total = Memo::new(move |_| app.state.with(|s| s.food_totals(&day.get())));
     let target = move || app.state.with(|s| s.settings.kcal_target);
+    let left = move || match target() {
+        Some(t) if t >= total.get().kcal => format!("{} left", thousands(t - total.get().kcal)),
+        Some(t) => format!("{} over", thousands(total.get().kcal - t)),
+        None => "Set a target".into(),
+    };
     let empty = move || {
         app.state.with(|s| s.foods_on(&day.get()).next().is_none())
             && app
@@ -214,53 +218,52 @@ pub(super) fn Food(app: App) -> impl IntoView {
                 .list
                 .with(|l| !l.iter().any(|m| m.day == day.get()))
     };
+    let macro_of =
+        move |read: fn(&Nutrition) -> u32| move || format!("{} g", grams(read(&total.get())));
     view! {
-        <div class="top"></div>
-        <div class="dater">
-            <button class="icon" aria-label="Day before" on:click=move |_| shift(-1)>{icon("back")}</button>
-            <strong aria-live="polite">{title}</strong>
-            <button class="icon" aria-label="Day after" disabled=is_today on:click=move |_| shift(1)>{icon("next")}</button>
-        </div>
-        <button class="sum" aria-label="Daily total and targets" on:click=move |_| app.push(Route::Targets)>
-            <span class="num">{move || thousands(total.get().kcal)}</span>
-            <span class="of">{move || match target() {
-                Some(t) => format!("of {} kcal", thousands(t)),
-                None => "kcal".into(),
-            }}</span>
-        </button>
-        {move || target().map(|t| view! {
-            <div class="meter" aria-hidden="true"><i style:transform=move || format!("scaleX({:.3})",
-                (total.get().kcal as f64 / t as f64).min(1.))></i></div>
-        })}
-        <div class="macros" style:margin-top=move || if target().is_none() { "18px" } else { "0" }>
-            <span><b>{move || format!("{} g", grams(total.get().protein_mg))}</b>
-                {move || match app.state.with(|s| s.settings.protein_target_mg) {
-                    Some(t) => format!("of {} g protein", grams(t)),
-                    None => "protein".into(),
+        <div class="strip" aria-hidden="true"></div>
+        <section class="hero food-hero">
+            <div class="top">
+                <div class="dater">
+                    <button class="icon" aria-label="Day before" on:click=move |_| shift(-1)>{icon("back")}</button>
+                    <strong aria-live="polite">{title}</strong>
+                    <button class="icon" aria-label="Day after" disabled=is_today on:click=move |_| shift(1)>{icon("next")}</button>
+                </div>
+                <button class="text-btn" on:click=move |_| app.push(Route::Targets(day.get_untracked()))>{left}</button>
+            </div>
+            <button class="sum" aria-label=move || format!("{} kilocalories. Daily total and targets", total.get().kcal)
+                on:click=move |_| app.push(Route::Targets(day.get_untracked()))>
+                <span class="num">{move || thousands(total.get().kcal)}</span>
+                {move || match target() {
+                    Some(t) => format!("of {} kcal", thousands(t)),
+                    None => "kcal".into(),
+                }}
+            </button>
+            {move || target().map(|t| view! {
+                <div class="meter" aria-hidden="true"><i style:transform=move || format!("scaleX({:.3})",
+                    (total.get().kcal as f64 / t as f64).min(1.))></i></div>
+            })}
+            <div class="macros">
+                <span><b>{macro_of(|n| n.protein_mg)}</b>{move || match app.state.with(|s| s.settings.protein_target_mg) {
+                    Some(t) => format!(" of {} protein", grams(t)),
+                    None => " protein".into(),
                 }}</span>
-            <span><b>{move || format!("{} g", grams(total.get().carbs_mg))}</b>"carbs"</span>
-            <span><b>{move || format!("{} g", grams(total.get().fat_mg))}</b>"fat"</span>
-        </div>
-        {move || {
-            let n = total.get();
-            let rows = [("Fibre", n.fiber_mg), ("Sugar", n.sugar_mg), ("Saturated fat", n.sat_fat_mg)]
-                .into_iter().filter_map(|(name, v)| v.map(|v| (name, format!("{} g", grams(v)))))
-                .chain(n.sodium_mg.map(|v| ("Sodium", format!("{} mg", thousands(v)))))
-                .collect::<Vec<_>>();
-            (!rows.is_empty()).then(|| view! {
-                <button class="link" style="align-self:flex-start" aria-expanded=move || open.get().to_string()
-                    on:click=move |_| open.update(|o| *o = !*o)>{move || if open.get() { "Less" } else { "More" }}</button>
-                <Show when=move || open.get()>
-                    <div class="more">{rows.iter().cloned().map(|(k, v)| view! { <span>{k}</span><b class="tnum">{v}</b> }).collect_view()}</div>
-                </Show>
-            })
-        }}
-        <div class="foods rows">
+                <span><b>{macro_of(|n| n.carbs_mg)}</b>" carbs"</span>
+                <span><b>{macro_of(|n| n.fat_mg)}</b>" fat"</span>
+            </div>
+        </section>
+        <div class="foods table">
+            <Show when=move || !empty() fallback=move || view! {
+                <div class="empty"><h2>{move || if is_today() { "Nothing eaten yet" } else { "Nothing logged" }}</h2>
+                    <p>"Type a meal below, like “porridge with banana”. The totals add themselves up."</p></div>
+            }>
+                <div class="heads" aria-hidden="true"><span></span><span>"kcal"</span>
+                    <span title="Protein">"P"</span><span title="Carbs">"C"</span><span title="Fat">"F"</span></div>
+            </Show>
             <For each=move || {
                     let day = day.get();
                     app.state.with(|s| s.foods_on(&day).cloned().collect::<Vec<_>>())
-                } key=|f| format!("{f:?}")
-                let:entry>
+                } key=|f| format!("{f:?}") let:entry>
                 <Row app entry/>
             </For>
             <For each=move || {
@@ -270,31 +273,15 @@ pub(super) fn Food(app: App) -> impl IntoView {
                 let:meal>
                 <Waiting app meal/>
             </For>
-            {move || empty().then(|| view! {
-                <div class="empty"><h2>{if is_today() { "Nothing eaten yet" } else { "Nothing logged" }}</h2>
-                    <p>"Type a meal below, like “porridge with banana”. The totals add themselves up."</p></div>
-            })}
         </div>
         <Composer app day/>
     }
-}
-
-fn macros(n: &Nutrition) -> impl IntoView + use<> {
-    [("P", n.protein_mg), ("C", n.carbs_mg), ("F", n.fat_mg)]
-        .map(|(letter, mg)| view! { <span>{format!("{} {letter}", grams(mg))}</span> })
 }
 
 #[component]
 fn Row(app: App, entry: FoodEntry) -> impl IntoView {
     let about = entry.source == FoodSource::Estimate && !entry.edited;
     let n = entry.nutrition;
-    let parts = entry
-        .items
-        .iter()
-        .take(3)
-        .map(|i| i.name.clone())
-        .collect::<Vec<_>>()
-        .join(", ");
     let spoken = format!(
         "{}, {}{} kilocalories, {} grams protein, {} grams carbs, {} grams fat",
         entry.name,
@@ -304,16 +291,15 @@ fn Row(app: App, entry: FoodEntry) -> impl IntoView {
         grams(n.carbs_mg),
         grams(n.fat_mg)
     );
-    let draft = Draft {
-        entry: entry.clone(),
-        new: false,
-    };
+    let name = entry.name.clone();
+    let draft = Draft { entry, new: false };
+    // Whole grams in the table; the sheet has the exact values.
+    let whole = |mg: u32| ((mg + 500) / 1000).to_string();
     view! {
         <button class="row food" aria-label=spoken on:click=move |_| app.push(Route::Food(draft.clone()))>
-            <span><span class="name">{entry.name}</span>
-                {(entry.items.len() > 1).then(|| view! { <small>{parts}</small> })}</span>
-            <span class="stats"><b class="tnum">{about.then_some("≈ ")}{thousands(n.kcal)}</b>
-                <small>{macros(&n)}</small></span>
+            <span class="name">{name}</span>
+            <b>{about.then_some("≈")}{thousands(n.kcal)}</b>
+            <span>{whole(n.protein_mg)}</span><span>{whole(n.carbs_mg)}</span><span>{whole(n.fat_mg)}</span>
         </button>
     }
 }
@@ -338,12 +324,11 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
     };
     let working = meal.stage == Stage::Working;
     let row = view! {
-        <div class="row food" class:wait=working class:open=!working aria-busy=working.to_string()>
+        <div class="pending" class:open=!working aria-busy=working.to_string()>
             {meal.photo.clone().map(|src| view! { <img src=src alt=""/> })}
-            <span><span class="name">{name}</span>
-                {working.then(|| view! { <small role="status">"Working it out…"</small> })}</span>
+            <span>{name}{working.then(|| view! { <small role="status">"Working it out…"</small> })}</span>
             {if working {
-                view! { <span class="stats" aria-hidden="true"><i></i><i></i></span> }.into_any()
+                view! { <i aria-hidden="true"></i> }.into_any()
             } else {
                 view! { <button class="icon" aria-label="Remove" on:click=move |_| app.meals.remove(&key.get_value())>{icon("close")}</button> }.into_any()
             }}
@@ -367,7 +352,7 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
                 }>
                     <input type="text" aria-label=question placeholder="Your answer" maxlength="300"
                         on:input=move |ev| answer.set(event_target_value(&ev))/>
-                    <button class="icon send" style="background:var(--accent);color:var(--on-accent)" aria-label="Send">{icon("up")}</button>
+                    <button class="icon send" aria-label="Send">{icon("up")}</button>
                 </form>
                 <div class="acts"><button class="link" on:click=by_hand>"Enter it myself"</button></div>
             </div>
@@ -397,7 +382,6 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
     let detail = RwSignal::new(String::new());
     let detailed = RwSignal::new(false);
     let photo = RwSignal::new(None::<String>);
-    let focused = RwSignal::new(false);
     // Android offers the camera only to an input that asks for it.
     let choosing = RwSignal::new(false);
     let field = NodeRef::<leptos::html::Textarea>::new();
@@ -455,13 +439,11 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
             }
         });
     };
-    let recents = move || {
-        let foods = app
-            .state
-            .with(|s| s.recent_foods(12).into_iter().cloned().collect::<Vec<_>>());
-        (focused.get() && !ai.get() && text.with(String::is_empty) && !foods.is_empty())
-            .then_some(foods)
-    };
+    let recents = Memo::new(move |_| {
+        app.state
+            .with(|s| s.recent_foods(10).into_iter().cloned().collect::<Vec<_>>())
+    });
+    let blank_line = move || text.with(|t| t.trim().is_empty());
     let toggle = move |_| {
         if ai.get_untracked() {
             app.preferences(|s| s.food_mode = FoodMode::Manual)
@@ -473,25 +455,34 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
     };
     view! {
         <div class="composer">
-            {move || recents().map(|foods| view! {
-                <div class="recents" role="group" aria-label="Recent foods">
-                    {foods.into_iter().map(|f| {
-                        let label = format!("Add {} again, {} kilocalories", f.name, f.nutrition.kcal);
-                        let name = f.name.clone();
-                        view! {
-                            <button type="button" aria-label=label on:pointerdown=move |ev| ev.prevent_default() on:click=move |_| {
-                                let mut entry = blank(app, &day.get_untracked(), &f.name);
-                                entry.nutrition = f.nutrition;
-                                entry.items = f.items.clone();
-                                entry.detail = f.detail.clone();
-                                entry.source = f.source;
-                                entry.edited = f.edited;
-                                if app.change(|s| s.add_food(entry)) { app.tap("success") }
-                            }>{name}</button>
+            <div class="chips" role="group" aria-label="Shortcuts" on:pointerdown=move |ev| ev.prevent_default()>
+                <button type="button" class="mode" on:click=toggle>{move || if ai.get() { "Enter myself" } else { "Estimate for me" }}</button>
+                <Show when=move || ai.get() && ready() && !detailed.get()>
+                    <button type="button" on:click=move |_| detailed.set(true)>"Add more detail"</button>
+                </Show>
+                <Show when=blank_line>
+                    <For each=move || recents.get() key=|f| f.id.clone() let:food>
+                        {
+                            let label = format!("Add {} again, {} kilocalories", food.name, food.nutrition.kcal);
+                            let name = food.name.clone();
+                            view! {
+                                <button type="button" aria-label=label on:click=move |_| {
+                                    let mut entry = blank(app, &day.get_untracked(), &food.name);
+                                    entry.nutrition = food.nutrition;
+                                    entry.items = food.items.clone();
+                                    entry.detail = food.detail.clone();
+                                    entry.source = food.source;
+                                    entry.edited = food.edited;
+                                    if app.change(|s| s.add_food(entry)) {
+                                        app.tap("success");
+                                        backend::show_latest()
+                                    }
+                                }>{name}</button>
+                            }
                         }
-                    }).collect_view()}
-                </div>
-            })}
+                    </For>
+                </Show>
+            </div>
             <Show when=move || photo.with(Option::is_some)>
                 <div class="extra">
                     <img alt="Your photo" src=move || photo.get().unwrap_or_default()/>
@@ -506,7 +497,7 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
                 </div>
             </Show>
             <form on:submit=move |ev| { ev.prevent_default(); send() }>
-                <Show when=move || ai.get() fallback=|| view! { <span style="width:12px"></span> }>
+                <Show when=move || ai.get() fallback=|| view! { <span style="width:16px"></span> }>
                     <button type="button" class="icon" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()
                         on:click=move |_| choosing.update(|c| *c = !*c)>{icon("camera")}</button>
                 </Show>
@@ -514,25 +505,15 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
                     aria-label="What did you eat?" placeholder="What did you eat?"
                     prop:value=move || text.get()
                     on:input=move |ev| text.set(event_target::<HtmlTextAreaElement>(&ev).value())
-                    on:focus=move |_| focused.set(true) on:blur=move |_| focused.set(false)
                     on:keydown=move |ev| if ev.key() == "Enter" && !ev.shift_key() { ev.prevent_default(); send() }></textarea>
                 <button class="icon send" aria-label=move || if ai.get() { "Estimate" } else { "Next" } disabled=move || !ready()
                     on:pointerdown=move |ev| ev.prevent_default()>{icon("up")}</button>
             </form>
             <Show when=move || detailed.get() && ai.get()>
-                <div class="field" style="padding-top:8px"><input type="text" maxlength="600" aria-label="More detail"
+                <label class="field" style="margin-top:7px"><span>"More detail"</span><input type="text" maxlength="600"
                     placeholder="Brand, portion, how it was cooked" prop:value=move || detail.get()
-                    on:input=move |ev| detail.set(event_target_value(&ev))/></div>
+                    on:input=move |ev| detail.set(event_target_value(&ev))/></label>
             </Show>
-            <div class="mode">
-                {move || if ai.get() && ready() && !detailed.get() {
-                    view! { <button type="button" on:pointerdown=move |ev| ev.prevent_default() on:click=move |_| detailed.set(true)>"Add more detail"</button> }.into_any()
-                } else {
-                    view! { <span>{move || if ai.get() { "Estimated for you" } else { "You enter the numbers" }}</span> }.into_any()
-                }}
-                <button type="button" on:pointerdown=move |ev| ev.prevent_default() on:click=toggle>
-                    {move || if ai.get() { "Enter myself" } else { "Estimate for me" }}</button>
-            </div>
         </div>
     }
 }
@@ -692,18 +673,18 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
     view! {
         <SheetHead app title=if new { "Add food" } else { "Edit food" }/>
         <div class="sheet-body">
-            <form class="form" style="margin-top:6px" novalidate on:submit=move |ev| { ev.prevent_default(); save() }>
+            <form class="form" style="margin-top:4px" novalidate on:submit=move |ev| { ev.prevent_default(); save() }>
                 <label class="field"><span>"Food"</span>
                     <input type="text" maxlength="200" autocomplete="off" enterkeyhint="next" prop:value=move || name.get()
                         on:input=move |ev| name.set(event_target_value(&ev))/></label>
                 {number("Calories", "kcal", kcal, Signal::derive(move || {
                     let s = sum(); if s > 0 { format!("{s} from the grams below") } else { "0".into() }
                 }))}
-                <div class="pair" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+                <div class="pair three">
                     {number("Protein", "g", protein, none)}{number("Carbs", "g", carbs, none)}{number("Fat", "g", fat, none)}
                 </div>
                 <Show when=move || extra.get() fallback=move || view! {
-                    <button type="button" class="link" style="justify-self:start" on:click=move |_| extra.set(true)>"Fibre, sugar, salt…"</button>
+                    <button type="button" class="link" style="justify-self:start;padding:0 4px" on:click=move |_| extra.set(true)>"Fibre, sugar, salt…"</button>
                 }>
                     <div class="pair">
                         {number("Fibre", "g", fibre, skip)}{number("Sugar", "g", sugar, skip)}
@@ -728,7 +709,23 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
 }
 
 #[component]
-pub(super) fn Targets(app: App) -> impl IntoView {
+pub(super) fn Targets(app: App, day: String) -> impl IntoView {
+    let n = app.state.with_untracked(|s| s.food_totals(&day));
+    let also = [
+        ("Fibre", n.fiber_mg.map(|v| format!("{} g", grams(v)))),
+        ("Sugar", n.sugar_mg.map(|v| format!("{} g", grams(v)))),
+        (
+            "Saturated fat",
+            n.sat_fat_mg.map(|v| format!("{} g", grams(v))),
+        ),
+        (
+            "Sodium",
+            n.sodium_mg.map(|v| format!("{} mg", thousands(v))),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| v.map(|v| (k, v)))
+    .collect::<Vec<_>>();
     let (k, p) = app
         .state
         .with_untracked(|s| (s.settings.kcal_target, s.settings.protein_target_mg));
@@ -750,10 +747,11 @@ pub(super) fn Targets(app: App) -> impl IntoView {
         app.back()
     };
     view! {
-        <SheetHead app title="Daily targets"/>
+        <SheetHead app title="Your day"/>
         <div class="sheet-body">
-            <p class="quiet">"Optional. Leave a field empty to just count."</p>
-            <form class="form" on:submit=save>
+            {(!also.is_empty()).then(|| view! { <div class="more" aria-label="Also counted">{also.into_iter().map(|(k, v)| view! { <span>{k}</span><b>{v}</b> }).collect_view()}</div> })}
+            <h2 class="label" style="margin-top:14px">"Daily targets, if you want them"</h2>
+            <form class="form" style="margin-top:6px" on:submit=save>
                 <div class="pair">
                     <label class="field"><span>"Calories"</span><span class="with-unit"><input type="text" inputmode="numeric" maxlength="6"
                         prop:value=move || kcal.get() on:input=move |ev| kcal.set(event_target_value(&ev))/><em>"kcal"</em></span></label>

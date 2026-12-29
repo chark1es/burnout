@@ -18,12 +18,12 @@ fn open(app: App, picking: bool, id: &str) {
 }
 #[component]
 pub(super) fn Library(app: App) -> impl IntoView {
-    view! { <h1 class="top">"Moves"</h1><List app picking=false/> }
+    view! { <h1 class="title">"Moves"</h1><List app picking=false/> }
 }
 #[component]
 pub(super) fn Pick(app: App) -> impl IntoView {
     view! {
-        <Screen app title="Workout"><h1 style="margin-top:14px">"Pick a move"</h1><List app picking=true/></Screen>
+        <Screen app title="Pick a move"><List app picking=true/></Screen>
     }
 }
 #[component]
@@ -117,7 +117,7 @@ fn Item(app: App, picking: bool, x: Exercise) -> impl IntoView {
     let key = x.id.clone();
     view! {
         <button class="row move" on:click=move |_| open(app, picking, &key)>
-            <div class="thumb" aria-hidden="true" style="flex:none">{motion.map(still)}</div>
+            <span class="thumb" aria-hidden="true">{thumb(motion)}</span>
             <span><strong>{x.name}</strong><small>{subtitle}</small></span>
             {icon("next")}
         </button>
@@ -131,10 +131,10 @@ pub(super) fn New(app: App, name: String, picking: bool) -> impl IntoView {
     view! {
         <SheetHead app title=name/>
         <div class="sheet-body"><div class="form" style="margin-top:6px">
-            <div class="field"><span>"What do you use?"</span>
+            <div class="field group-field"><span>"What do you use?"</span>
                 {segments("Kind", vec![(Kind::Machine, "Machine".into()), (Kind::FreeWeight, "Weights".into()),
                     (Kind::Bodyweight, "Body".into()), (Kind::Cardio, "Cardio".into())], move || k.get(), move |v| k.set(v))}</div>
-            <div class="field"><span>"What do you count?"</span>
+            <div class="field group-field"><span>"What do you count?"</span>
                 {segments("Measure", vec![(Measure::Reps, "Reps".into()), (Measure::Seconds, "Seconds".into())],
                     move || measure.get(), move |v| measure.set(v))}</div>
             <button class="btn" on:click=move |_| {
@@ -161,6 +161,13 @@ pub(super) fn figure(a: anim::Animation) -> impl IntoView {
     let animation = RwSignal::new(a);
     let Active(active) = expect_context::<Active>();
     view! { <FigurePlayer animation playing=active/> }
+}
+/// A pose in a small tile, or a dumbbell for moves without one.
+pub(super) fn thumb(motion: Option<anim::Animation>) -> impl IntoView {
+    match motion {
+        Some(a) => still(a).into_any(),
+        None => icon("train").into_any(),
+    }
 }
 fn still(a: anim::Animation) -> impl IntoView {
     // The end of the first movement says more than the starting stance.
@@ -265,9 +272,9 @@ fn body(app: App, xid: StoredValue<String>) -> AnyView {
         .collect::<String>();
     view! {
         {motion.map(|a| view! { <div class="stage">{figure(a)}</div> })}
-        <p class="quiet" style="margin-top:18px">{if x.muscles.is_empty() { kind(x.kind).into() } else { format!("{}, {}", x.muscles, kind(x.kind).to_lowercase()) }}</p>
-        {(!x.tip.is_empty()).then(|| view! { <p style="margin-top:6px;font-size:1.0625rem">{x.tip.clone()}</p> })}
-        <div class="rows" style="margin-top:18px"><button class="row" on:click=move |_| app.push(Route::Editor(xid.get_value()))>
+        <p class="quiet" style="margin-top:12px">{if x.muscles.is_empty() { kind(x.kind).into() } else { format!("{}, {}", x.muscles, kind(x.kind).to_lowercase()) }}</p>
+        {(!x.tip.is_empty()).then(|| view! { <p style="margin-top:2px">{x.tip.clone()}</p> })}
+        <div class="rows" style="margin-top:12px"><button class="row" on:click=move |_| app.push(Route::Editor(xid.get_value()))>
             <span>{label}</span>{icon("next")}</button></div>
         <div class="group"><h2>"Your best"</h2>
             {if let Some(set) = best(&s, &x.id) {
@@ -321,12 +328,12 @@ pub(super) fn Editor(app: App, exercise: String) -> impl IntoView {
             let blank = anim::Animation { id: id(), name: name.get_value(), keyframes: vec![anim::Keyframe::default()], ..Default::default() };
             view! {
                 <Screen app>
-                    <h1 style="margin:14px 0 18px">"Start from"</h1>
+                    <h1 style="margin:8px 0 14px">"Start from"</h1>
                     <button class="btn soft" on:click=move |_| initial.set(Some(blank.clone()))>"A standing figure"</button>
                     <h2 class="label">"Or a similar move"</h2>
                     {templates.get_value().into_iter().map(|a| { let shown = a.clone(); view! {
                         <button class="row move" on:click=move |_| initial.set(Some(a.clone()))>
-                            <div class="thumb" aria-hidden="true" style="flex:none">{still(shown.clone())}</div>
+                            <span class="thumb" aria-hidden="true">{still(shown.clone())}</span>
                             <span><strong>{shown.name.clone()}</strong></span>{icon("next")}</button> } }).collect_view()}
                 </Screen>
             }.into_any()

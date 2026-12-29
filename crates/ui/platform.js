@@ -238,7 +238,7 @@
     theme(name, bars) {
       root.dataset.theme = name;
       root.dataset.bars = bars;
-      const ground = getComputedStyle(root).getPropertyValue(bars === "dark" ? "--deep" : "--ground").trim();
+      const ground = getComputedStyle(root).getPropertyValue(bars === "dark" && name !== "dark" ? "--panel" : "--ground").trim();
       document.querySelector("meta[name=theme-color]")?.setAttribute("content", ground);
     },
     // Resize before upload: smaller, faster, and without the photo's location.
@@ -334,7 +334,7 @@
     },
     newestWeek() {
       requestAnimationFrame(() => {
-        for (const graph of document.querySelectorAll(".weeks")) graph.scrollLeft = graph.scrollWidth;
+        for (const graph of document.querySelectorAll(".graph")) graph.scrollLeft = graph.scrollWidth;
       });
     },
   };

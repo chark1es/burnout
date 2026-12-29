@@ -88,21 +88,23 @@ fn dials(e: Entry) -> impl IntoView {
     view! {
         <div class="dials">
             {[true, false].map(|weight| {
-                let unit = if weight { e.unit.label() } else if e.measure == Measure::Seconds { "sec" } else { "reps" };
-                let label = if weight { format!("Weight in {unit}") } else if e.measure == Measure::Seconds { "Seconds".into() } else { "Reps".into() };
+                let seconds = e.measure == Measure::Seconds;
+                let label = if weight { "Weight" } else if seconds { "Seconds" } else { "Reps" };
+                let spoken = if weight { format!("Weight in {}", e.unit.label()) } else { label.into() };
                 let signal = if weight { e.weight } else { e.count };
-                let delta = if !weight && e.measure == Measure::Seconds { 5 } else { 1 };
+                let delta = if !weight && seconds { 5 } else { 1 };
                 view! {
                     <div class="dial">
-                        <button type="button" aria-label=format!("Less, {label}") on:click=move |_| e.adjust(weight, -delta)>{icon("minus")}</button>
+                        <span aria-hidden="true">{label}</span>
+                        <button type="button" aria-label=format!("Less, {spoken}") on:click=move |_| e.adjust(weight, -delta)>{icon("minus")}</button>
                         <div>
-                            <input type="text" maxlength="7" inputmode=if weight { "decimal" } else { "numeric" } aria-label=label.clone()
-                                data-long=move || (signal.with(String::len) > 3).then_some("")
+                            <input type="text" maxlength="7" inputmode=if weight { "decimal" } else { "numeric" } aria-label=spoken.clone()
+                                class:alone=!weight data-long=move || (signal.with(String::len) > 2).then_some("")
                                 prop:value=move || signal.get() on:input=move |ev| signal.set(event_target_value(&ev))
                                 on:focus=move |ev| { event_target::<web_sys::HtmlInputElement>(&ev).select() }/>
-                            <em>{unit}</em>
+                            {weight.then(|| view! { <em>{e.unit.label()}</em> })}
                         </div>
-                        <button type="button" aria-label=format!("More, {label}") on:click=move |_| e.adjust(weight, delta)>{icon("plus")}</button>
+                        <button type="button" aria-label=format!("More, {spoken}") on:click=move |_| e.adjust(weight, delta)>{icon("plus")}</button>
                     </div>
                 }
             })}
@@ -125,42 +127,51 @@ pub(super) fn RestControl(app: App, exercise: String) -> impl IntoView {
     let key = StoredValue::new(exercise);
     view! {
         <div class="rest">
-            <span>"Rest "<b class="num">{move || app.state.with(|s| duration(s.rest_secs(&key.get_value())))}</b></span>
+            <span>"Rest "<b class="tnum">{move || app.state.with(|s| duration(s.rest_secs(&key.get_value())))}</b></span>
             <button aria-label="Subtract 15 seconds" on:click=move |_| adjust_rest(app, &key.get_value(), -15)>"−15"</button>
             <button aria-label="Add 15 seconds" on:click=move |_| adjust_rest(app, &key.get_value(), 15)>"+15"</button>
         </div>
     }
 }
 
+/// The panel: how long is left, or how long the next rest will be. Its shape
+/// never changes, so nothing moves under a thumb when a set is logged.
 #[component]
-fn Pause(app: App, exercise: StoredValue<String>, status: Memo<RestStatus>) -> impl IntoView {
-    // Keep controls mounted across ticks, including while a finger is down.
+fn Resting(app: App, exercise: StoredValue<String>) -> impl IntoView {
+    let status = Memo::new(move |_| app.state.with(|s| s.rest_status(app.clock.get())));
     let running = Memo::new(move |_| matches!(status.get(), RestStatus::Running { .. }));
-    let ready = Memo::new(move |_| status.get() == RestStatus::Ready);
+    let planned = move || app.state.with(|s| s.rest_secs(&exercise.get_value()));
+    let label = move || match status.get() {
+        RestStatus::Idle => "Rest after each set",
+        RestStatus::Running { .. } => "Rest",
+        RestStatus::Ready => "Ready for the next set",
+    };
     view! {
-        <Show when=move || running.get()>
-            <div class="pause">
-                <div class="fill" aria-hidden="true" style:transform=move || {
-                    let ratio = match status.get() {
-                        RestStatus::Running { seconds, duration } => seconds as f64 / duration as f64,
-                        _ => 0.,
-                    };
-                    format!("scaleX({ratio:.4})")
-                }></div>
-                <div><small>"Rest"</small>
-                    <b class="num" role="timer" aria-live="off">{move || match status.get() {
-                        RestStatus::Running { seconds, .. } => duration(seconds),
-                        _ => String::new(),
-                    }}</b></div>
+        <div>
+            <small role="status">{label}</small>
+            <span class="num" role="timer" aria-live="off">{move || match status.get() {
+                RestStatus::Running { seconds, .. } => duration(seconds),
+                _ => duration(planned()),
+            }}</span>
+            <div class="adjust">
                 <button aria-label="Subtract 15 seconds" on:click=move |_| adjust_rest(app, &exercise.get_value(), -15)>"−15"</button>
                 <button aria-label="Add 15 seconds" on:click=move |_| adjust_rest(app, &exercise.get_value(), 15)>"+15"</button>
-                <button class="skip" on:click=move |_| { app.change(|s| { s.skip_rest(); Ok(()) }); }>"Skip"</button>
+                <Show when=move || running.get()>
+                    <button on:click=move |_| { app.change(|s| { s.skip_rest(); Ok(()) }); }>"Skip"</button>
+                </Show>
             </div>
-        </Show>
-        <Show when=move || ready.get()>
-            <div role="status" class="go">"Ready for the next set"</div>
-        </Show>
+        </div>
     }
+}
+
+#[component]
+fn RestMeter(app: App) -> impl IntoView {
+    let ratio = move || match app.state.with(|s| s.rest_status(app.clock.get())) {
+        RestStatus::Running { seconds, duration } => seconds as f64 / duration as f64,
+        RestStatus::Ready => 0.,
+        RestStatus::Idle => 1.,
+    };
+    view! { <div class="meter slow" aria-hidden="true"><i style:transform=move || format!("scaleX({:.4})", ratio())></i></div> }
 }
 
 #[component]
@@ -191,7 +202,24 @@ pub(super) fn Log(app: App) -> impl IntoView {
     });
     view! {
         <div class="screen log" tabindex="-1"><div class="col">
-            <Bar app title="Workout"><button class="text-btn" on:click=finish>"Finish"</button></Bar>
+            <div class="strip" aria-hidden="true"></div>
+            <section class="hero">
+                <div class="top">
+                    <button class="icon" aria-label="Back" on:click=move |_| app.back()>{icon("back")}</button>
+                    <strong style="flex:1;padding-left:6px;font-weight:560">"Workout"</strong>
+                    <button class="text-btn" on:click=finish>"Finish"</button>
+                </div>
+                <div class="resting">
+                    {move || current.get().map(|key| {
+                        let motion = app.state.with_untracked(|s| s.exercise(&key).and_then(|x| movement(s, x)));
+                        view! {
+                            <Resting app exercise=StoredValue::new(key)/>
+                            {motion.map(|a| view! { <div class="demo">{figure(a)}</div> })}
+                        }
+                    })}
+                </div>
+                <RestMeter app/>
+            </section>
             {move || current.get().map(|exercise| view! { <Exercising app exercise/> })}
         </div></div>
     }
@@ -202,10 +230,6 @@ fn Exercising(app: App, exercise: String) -> impl IntoView {
     let s = app.state.read_untracked();
     let x = s.exercise(&exercise).unwrap();
     let entry = Entry::new(s.last_set(&x.id), x, s.settings.unit);
-    let motion = movement(&s, x);
-    let exercise = StoredValue::new(x.id.clone());
-    let status = Memo::new(move |_| app.state.with(|s| s.rest_status(app.clock.get())));
-    let idle = Memo::new(move |_| status.get() == RestStatus::Idle);
     let pulse = RwSignal::new(false);
     let log = move |_| {
         let (n, g) = match entry.values() {
@@ -225,39 +249,49 @@ fn Exercising(app: App, exercise: String) -> impl IntoView {
             .forget();
         }
     };
-    let count = move || {
+    let count = Memo::new(move |_| {
         app.state
             .with(|s| s.active.as_ref().map_or(0, |a| a.workout.sets.len()))
+    });
+    let sets = move || {
+        app.state.with(|s| {
+            let Some(a) = &s.active else { return vec![] };
+            let unit = s.settings.unit;
+            a.workout
+                .sets
+                .iter()
+                .enumerate()
+                .rev()
+                .filter_map(|(i, set)| {
+                    let x = s.exercise(&set.exercise_id)?;
+                    Some((i, x.name.clone(), set_text(set, x, unit), set.id.clone()))
+                })
+                .collect::<Vec<_>>()
+        })
     };
     view! {
         <button class="swap" aria-label=format!("Change exercise, now {}", x.name) on:click=move |_| app.push(Route::Pick)>
             <h1>{x.name.clone()}</h1><span>"Change"</span></button>
         {(!x.tip.is_empty()).then(|| view! { <p class="tip">{x.tip.clone()}</p> })}
-        {match motion {
-            Some(a) => view! { <div class="stage">{figure(a)}</div> }.into_any(),
-            None => view! { <div class="stage" style="flex-grow:.4"></div> }.into_any(),
-        }}
         {dials(entry)}
-        <Show when=move || idle.get()><RestControl app exercise=exercise.get_value()/></Show>
-        <Show when=move || { count() > 0 }>
-            <div class="done">
-                <ol aria-label="Sets so far">{move || app.state.with(|s| {
-                    let Some(a) = &s.active else { return vec![] };
-                    let u = s.settings.unit;
-                    a.workout.sets.iter().rev().take(30).map(|set| {
-                        let other = exercise.with_value(|e| *e != set.exercise_id);
-                        let name = s.exercise(&set.exercise_id).map(|x| x.name.clone()).unwrap_or_default();
-                        let text = if set.weight_g == 0 { set.reps.to_string() } else { format!("{} × {}", u.display(set.weight_g), set.reps) };
-                        let label = format!("{name}, {text}");
-                        view! { <li class:other=other aria-label=label>{text}</li> }
-                    }).collect::<Vec<_>>()
-                })}</ol>
-                <button class="text-btn" on:click=move |_| { app.change(|s| { s.undo(); Ok(()) }); }>"Undo"</button>
-            </div>
-        </Show>
+        <Show when=move || { count.get() > 0 }><h2 class="label">"This workout"</h2></Show>
+        <ol class="sets" aria-label="Sets so far">
+            <For each=sets key=|(i, _, text, id)| (*i, id.clone(), text.clone()) let:item>
+                {
+                    let (i, name, text, _) = item;
+                    view! {
+                        <li><small class="tnum">{i + 1}</small><span>{name}</span><b>{text}</b>
+                            <Show when=move || { count.get() == i + 1 }>
+                                <button class="text-btn" on:click=move |_| { app.change(|s| { s.undo(); Ok(()) }); }>"Undo"</button>
+                            </Show>
+                        </li>
+                    }
+                }
+            </For>
+        </ol>
         <div class="stick" class:logged=move || pulse.get()>
-            <Pause app exercise status/>
-            <button class="btn split send-set" on:click=log><span>"Log set"</span><span>{move || entry.summary()}</span></button>
+            <button class="btn split" on:click=log><span>{move || if count.get() == 0 { "Log set".into() } else { format!("Log set {}", count.get() + 1) }}</span>
+                <span>{move || entry.summary()}</span></button>
         </div>
     }
 }
@@ -280,7 +314,7 @@ pub(super) fn EditSet(app: App, set: String) -> impl IntoView {
     let name = x.name.clone();
     view! {
         <Screen app title="Edit set">
-            <h1 style="margin:14px 0 6px">{name}</h1>
+            <h1 style="margin:8px 0 12px">{name}</h1>
             {dials(e)}
             <button class="btn" style="margin-top:8px" on:click=move |_| match e.values() {
                 Ok((n, g)) => if app.change(|s| s.edit_set(&key.get_value(), n, g)) { app.back() },
@@ -306,19 +340,22 @@ pub(super) fn Finish(app: App, workout: String) -> impl IntoView {
     let d = w.day.parse::<NaiveDate>().unwrap();
     let days = day_counts(&state);
     view! {
-        <div class="screen finish" tabindex="-1"><div class="col top">
-            <h1>"Workout done."</h1>
-            <div class="seven" aria-label="Last seven days">{(0..7).rev().map(|i| {
-                let day = d - Days::new(i);
-                let count = days.get(&day.to_string()).copied().unwrap_or(0);
-                view! { <span><i class=format!("l{}", intensity(count))></i>{day.format("%a").to_string()}</span> }
-            }).collect_view()}</div>
-            <div class="facts">
-                <span><b>{w.sets.len()}</b>{if w.sets.len() == 1 { "set" } else { "sets" }}</span>
-                <span><b>{duration(seconds.max(0) as u32)}</b>"time"</span>
-            </div>
+        <div class="screen finish" tabindex="-1"><div class="col">
+            <div class="strip" aria-hidden="true"></div>
+            <section class="hero">
+                <h1>"Workout done."</h1>
+                <div class="facts">
+                    <span><b>{w.sets.len()}</b>{if w.sets.len() == 1 { "set" } else { "sets" }}</span>
+                    <span><b>{duration(seconds.max(0) as u32)}</b>"time"</span>
+                </div>
+                <div class="seven" aria-label="Last seven days">{(0..7).rev().map(|i| {
+                    let day = d - Days::new(i);
+                    let count = days.get(&day.to_string()).copied().unwrap_or(0);
+                    view! { <span><i class=format!("l{}", intensity(count))></i>{day.format("%a").to_string()}</span> }
+                }).collect_view()}</div>
+            </section>
             {if winners.is_empty() {
-                view! { <p class="quiet" style="margin-top:20px">"One more day on your graph."</p> }.into_any()
+                view! { <p class="quiet" style="margin-top:18px">"One more day on your graph."</p> }.into_any()
             } else {
                 view! {
                     <div class="group"><h2>"New bests"</h2><div class="rows">{winners.into_iter().filter_map(|set| {

@@ -172,6 +172,16 @@ impl App {
         });
         self.push(if has { Route::Log } else { Route::Pick });
     }
+    fn pick(self) {
+        if self.change(|s| {
+            if s.active.is_none() {
+                s.start(id(), now(), offset())?
+            }
+            Ok(())
+        }) {
+            self.push(Route::Pick)
+        }
+    }
     fn choose(self, x: &str) {
         if !self.change(|s| {
             if s.active.is_none() {
@@ -268,7 +278,7 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
     });
     account::restore(app);
 
-    // Theme: the phone's choice unless overridden. The workout is always dark.
+    // Theme: the phone’s choice unless overridden.
     let phone = RwSignal::new(backend::phone_dark());
     if let Ok(Some(query)) = window().match_media("(prefers-color-scheme: dark)") {
         let changed = Closure::<dyn Fn()>::new(move || phone.set(backend::phone_dark()));
@@ -282,15 +292,16 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
             Theme::Dark => true,
             Theme::Light => false,
         };
-        let deep = app.stack.with(|s| {
+        let tab = app.tab.get();
+        let panel = app.stack.with(|s| {
             s.iter()
                 .rev()
                 .find(|e| !e.leaving && !e.route.sheet())
-                .is_some_and(|e| e.route.deep())
+                .is_some_and(|e| e.route.panel(tab))
         });
         backend::theme(
             if dark { "dark" } else { "light" },
-            if dark || deep { "dark" } else { "light" },
+            if dark || panel { "dark" } else { "light" },
         );
     });
 
@@ -346,7 +357,6 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
     let place = app.place(entry.key);
     let sheet = entry.route.sheet();
     let first = entry.key == 0;
-    let deep = entry.route.deep();
     provide_context(Active(Signal::derive(move || place.get() == Place::Top)));
     let content = match entry.route {
         Route::Home => view! { <Home app/> }.into_any(),
@@ -373,7 +383,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
             view! { <exercises::New app name picking/> }.into_any()
         }
         Route::Food(draft) => view! { <food::Edit app draft/> }.into_any(),
-        Route::Targets => view! { <food::Targets app/> }.into_any(),
+        Route::Targets(day) => view! { <food::Targets app day/> }.into_any(),
         Route::Estimates => view! { <food::Locked app/> }.into_any(),
         Route::SignOut => view! { <account::SignOut app/> }.into_any(),
     };
@@ -390,7 +400,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         .into_any()
     } else {
         view! {
-            <main class="layer" class:first=first class:deep=deep class:under=under class:leaving=leaving inert=inert>
+            <main class="layer" class:first=first class:under=under class:leaving=leaving inert=inert>
                 {content}
             </main>
         }

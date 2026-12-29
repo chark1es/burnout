@@ -222,7 +222,7 @@ pub async fn load() -> Result<AppState, String> {
 fn preview_data() -> AppState {
     let mut s = AppState::default();
     s.settings.onboarded = true;
-    s.settings.streak_rest_days = 1;
+    s.settings.streak_rest_days = 2;
     let day = today().parse::<NaiveDate>().unwrap();
     let offset = offset();
     for d in (1..176).rev() {

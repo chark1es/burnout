@@ -11,7 +11,7 @@ fn stepper(app: App) -> impl IntoView {
     };
     view! {
         <div class="rest">
-            <span>"Rest between sets "<b class="num" style="font-size:1.0625rem">{move || app.state.with(|s| duration(s.settings.default_rest_secs))}</b></span>
+            <span>"Rest between sets "<b class="tnum">{move || app.state.with(|s| duration(s.settings.default_rest_secs))}</b></span>
             <button aria-label="Subtract 15 seconds" on:click=move |_| adjust(-15)>"−15"</button>
             <button aria-label="Add 15 seconds" on:click=move |_| adjust(15)>"+15"</button>
         </div>
@@ -24,44 +24,43 @@ pub(super) fn You(app: App) -> impl IntoView {
         app.session.with(|s| match s {
             Session::SignedIn(me) => Some((me.user.email.clone(), true)),
             Session::Offline => Some(("Signed in".into(), true)),
-            Session::Guest => Some(("Not signed in".into(), false)),
+            Session::Guest => Some((String::new(), false)),
             _ => None,
         })
     };
+    let kcal = move || {
+        app.state
+            .with(|s| s.settings.kcal_target)
+            .map_or_else(|| "None".into(), |t| format!("{} kcal", thousands(t)))
+    };
     view! {
-        <h1 class="top">"You"</h1>
-        <div style="margin-top:18px">{move || head().map(|(name, inside)| if inside {
+        <h1 class="title">"You"</h1>
+        {move || head().map(|(name, inside)| if inside {
             view! { <div class="rows"><button class="row" on:click=move |_| app.push(Route::Account)>
                 <span>{name}<small role="status">{move || app.sync.status.with(account::sync_text)}</small></span>{icon("next")}</button></div> }.into_any()
         } else {
-            view! { <p class="quiet" style="margin-bottom:14px">"Sign in to keep your workouts and food diary safe and in step across devices."</p>
-                <div class="stack" style="grid-template-columns:1fr 1fr">
+            view! { <div class="pair">
                     <button class="btn" on:click=move |_| app.push(Route::SignIn { create: true })>"Create account"</button>
-                    <button class="btn soft" on:click=move |_| app.push(Route::SignIn { create: false })>"Sign in"</button></div> }.into_any()
-        })}</div>
-        <div class="group"><h2>"Training"</h2>
-            <div class="stack" style="gap:14px">
-                {account::units(app)}
-                <div class="rows">
-                    <div class="row">{stepper(app).into_any()}</div>
-                    {switch(app, "Sound when rest ends", |s| s.sound, |s, v| s.sound = v)}
-                    {switch(app, "Vibration", |s| s.haptics, |s, v| s.haptics = v)}
-                    {link_row(app, "Streak and rest days", move || app.state.with(|s| match s.settings.streak_rest_days { 0 => "Every day".into(), n => quantity(n as usize, "rest day") }), Route::Streak)}
-                </div>
-            </div>
+                    <button class="btn soft" on:click=move |_| app.push(Route::SignIn { create: false })>"Sign in"</button></div>
+                <p class="quiet" style="margin-top:8px">"Keeps your data safe and the same on every device."</p> }.into_any()
+        })}
+        <h2 class="label">"Training"</h2>
+        <div class="rows">
+            <div class="row"><span>"Weights in"</span>{account::units(app)}</div>
+            <div class="row">{stepper(app)}</div>
+            {link_row(app, "Rest days in a streak", move || app.state.with(|s| s.settings.streak_rest_days), Route::Streak)}
+            {switch(app, "Sound when rest ends", |s| s.sound, |s, v| s.sound = v)}
+            {switch(app, "Vibration", |s| s.haptics, |s, v| s.haptics = v)}
+            <div class="row"><span>"Week starts"</span>{segments("Week starts", vec![(WeekStart::Monday, "Mon".into()), (WeekStart::Sunday, "Sun".into())],
+                move || app.state.with(|s| s.settings.week_start), move |d| app.preferences(|s| s.week_start = d))}</div>
         </div>
-        <div class="group"><h2>"Food"</h2><div class="rows">
-            {link_row(app, "Daily targets", move || app.state.with(|s| s.settings.kcal_target.map(|t| format!("{} kcal", thousands(t))).unwrap_or_else(|| "None".into())), Route::Targets)}
-        </div></div>
-        <div class="group"><h2>"Look"</h2>
-            <div class="stack" style="gap:14px">
-                {segments("Theme", vec![(Theme::System, "Automatic".into()), (Theme::Light, "Light".into()), (Theme::Dark, "Dark".into())],
-                    move || app.state.with(|s| s.settings.theme), move |t| app.preferences(|s| s.theme = t))}
-                {segments("First day of the week", vec![(WeekStart::Monday, "Week from Monday".into()), (WeekStart::Sunday, "From Sunday".into())],
-                    move || app.state.with(|s| s.settings.week_start), move |d| app.preferences(|s| s.week_start = d))}
-            </div>
-        </div>
-        <div class="group rows" style="margin-bottom:28px">
+        <h2 class="label">"Food"</h2>
+        <div class="rows"><button class="row" on:click=move |_| app.push(Route::Targets(app.date.get_untracked()))>
+            <span>"Daily targets"</span><span class="end">{kcal}</span>{icon("next")}</button></div>
+        <h2 class="label">"App"</h2>
+        <div class="rows" style="margin-bottom:20px">
+            <div class="row"><span>"Theme"</span>{segments("Theme", vec![(Theme::System, "Auto".into()), (Theme::Light, "Light".into()), (Theme::Dark, "Dark".into())],
+                move || app.state.with(|s| s.settings.theme), move |t| app.preferences(|s| s.theme = t))}</div>
             {link_row(app, "Health data", "", Route::Health)}
             {link_row(app, "Export and import", "", Route::Data)}
             {link_row(app, "Updates and about", "", Route::About)}
@@ -115,7 +114,7 @@ pub(super) fn About(app: App) -> impl IntoView {
                     <p class="quiet" style="margin-top:10px">"Readings from Apple Health or Health Connect never leave the phone. Meal text and photos are sent only when you ask for an estimate, and photos aren’t kept."</p>
                 </div>
                 <details style="margin-top:20px"><summary>"Licences"</summary>
-                    <pre>{include_str!("../fonts/gabarito-OFL.txt")}</pre><pre>{include_str!("../fonts/hanken-grotesk-OFL.txt")}</pre>
+                    <pre>{include_str!("../fonts/host-grotesk-OFL.txt")}</pre>
     </details>
             </Screen>
         }
@@ -180,7 +179,7 @@ pub(super) fn HealthScreen(app: App) -> impl IntoView {
     };
     view! {
         <Screen app>
-            <h1 style="margin-top:14px">{service}</h1>
+            <h1 style="margin-top:6px">{service}</h1>
             <p style="margin-top:12px">"See your heart rate, active calories and workout time next to your sets. Burnout only reads these numbers to show them on a workout day. It never stores or sends them, and never writes to your health app."</p>
             <p class="quiet" role="status" style="margin:16px 0">{move || match status.get().as_str() {
                 "" => "Checking…",
@@ -341,7 +340,7 @@ pub(super) fn ImportScreen(app: App) -> impl IntoView {
     });
     view! {
         <Screen app title="Import">
-            <h1 style="margin-top:14px">"What’s in this file"</h1>
+            <h1 style="margin-top:6px">"What’s in this file"</h1>
             <p class="quiet" style="margin-top:8px">{format!("Exported {exported} from Burnout {version}")}</p>
             <div class="rows" style="margin-top:18px">
                 {counts.map(|(label, n)| view! {
@@ -379,7 +378,7 @@ pub(super) fn Restore(app: App) -> impl IntoView {
     };
     view! {
         <Screen app title="Undo import">
-            <h1 style="margin-top:14px">"Undo the last import?"</h1>
+            <h1 style="margin-top:6px">"Undo the last import?"</h1>
             <p style="margin-top:12px">"This brings back everything as it was just before the import. Anything you logged since then is removed."</p>
             <div class="stack" style="margin-top:24px">
                 <button class="btn" on:click=restore>"Undo import"</button>
