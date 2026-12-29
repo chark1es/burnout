@@ -19,6 +19,14 @@ fn open(app: App, picking: bool, id: &str) {
 #[component]
 pub(super) fn List(app: App, picking: bool) -> impl IntoView {
     let query = RwSignal::new(String::new());
+    let search = NodeRef::<leptos::html::Input>::new();
+    let clear = move |_| {
+        query.set(String::new());
+        if let Some(input) = search.get_untracked() {
+            input.set_value("");
+            let _ = input.focus();
+        }
+    };
     let state = app.state.read_untracked();
     let mut recent = HashMap::new();
     for set in state.workouts_including_active().flat_map(|w| &w.sets) {
@@ -43,9 +51,16 @@ pub(super) fn List(app: App, picking: bool) -> impl IntoView {
     view! {
     {if picking{view!{<Header app title="Workout"/>}.into_any()}else{view!{<Header app/>}.into_any()}}
     <h1>{if picking{"Pick an exercise"}else{"Exercises"}}</h1>
-    <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-    <input type="search" autocomplete="off" maxlength="100" placeholder="Find or add an exercise" aria-label="Find or add an exercise"
-    on:input=move |ev|query.set(event_target_value(&ev))/></label>
+    <div class="search">
+        <label>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+            <input node_ref=search type="search" autocomplete="off" maxlength="100"
+                placeholder="Find or add an exercise" aria-label="Find or add an exercise"
+                on:input=move |ev|query.set(event_target_value(&ev))/>
+        </label>
+        <button type="button" aria-label="Clear search" hidden=move||query.with(String::is_empty)
+            on:click=clear>"×"</button>
+    </div>
     {move||{
      let term=query.get().trim().to_owned();
      let lower=term.to_lowercase();
