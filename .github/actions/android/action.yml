@@ -1,0 +1,38 @@
+name: Android toolchain
+description: Fetch the WebView distribution and prepare Android packaging
+inputs:
+  release:
+    description: Build all Android targets
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/linux
+    - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+      with:
+        distribution: temurin
+        java-version: "21"
+    - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: webview
+        path: crates/ui/dist
+    - name: Install Tauri CLI and Rust targets
+      shell: bash
+      env:
+        RELEASE: ${{ inputs.release }}
+      run: |
+        targets=(aarch64-linux-android)
+        if [[ "$RELEASE" == true ]]; then
+          targets+=(armv7-linux-androideabi i686-linux-android x86_64-linux-android)
+        fi
+        rustup target add "${targets[@]}"
+        ndk="$ANDROID_HOME/ndk/29.0.14206865"
+        if [[ ! -d "$ndk" ]]; then sdkmanager 'ndk;29.0.14206865'; fi
+        echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+        echo "$ANDROID_HOME/build-tools/37.0.0" >> "$GITHUB_PATH"
+        curl -fsSL --retry 3 https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.1/cargo-tauri-x86_64-unknown-linux-gnu.tgz -o "$RUNNER_TEMP/tauri.tgz"
+        echo "a7ce5f42f83c7c6d943b64497969a36d496ca7a10f5be1c4e231e4c29684a245  $RUNNER_TEMP/tauri.tgz" | sha256sum -c -
+        tar -C "$HOME/.cargo/bin" -xzf "$RUNNER_TEMP/tauri.tgz" cargo-tauri
+        cargo tauri --version

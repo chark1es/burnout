@@ -1,0 +1,14 @@
+/target
+/target-*
+/dist
+/crates/ui/dist
+/artifacts
+node_modules
+*.jks
+*.keystore
+keystore.properties
+*.p12
+*.p8
+*.mobileprovision
+.env
+.DS_Store

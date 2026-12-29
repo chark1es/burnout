@@ -1,0 +1,193 @@
+package dev.spwnd.burnout.plugin
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.activity.result.ActivityResult
+import androidx.core.content.FileProvider
+import app.tauri.annotation.*
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlinx.coroutines.*
+
+private const val fileLimit = 20 * 1024 * 1024
+
+@TauriPlugin(permissions = [Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications")])
+class BurnoutPlugin(private val host: Activity) : Plugin(host) {
+    private val context = host.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var generation = 0
+    private var requesting: Int? = null
+
+    @Command
+    fun healthStatus(invoke: Invoke) {
+        scope.launch(Dispatchers.IO) { invoke.resolve(JSObject().put("status", Health.status(context))) }
+    }
+
+    @Command
+    fun healthRequest(invoke: Invoke) {
+        scope.launch {
+            val status = withContext(Dispatchers.IO) { Health.status(context) }
+            if (status in setOf("unavailable", "needs_install", "granted")) {
+                invoke.resolve(JSObject().put("status", status))
+            } else {
+                try { startActivityForResult(invoke, Health.request(host), "afterHealth") }
+                catch (_: Exception) { invoke.resolve(JSObject().put("status", "unavailable")) }
+            }
+        }
+    }
+
+    @ActivityCallback
+    fun afterHealth(invoke: Invoke, @Suppress("UNUSED_PARAMETER") result: ActivityResult) = healthStatus(invoke)
+
+    @Command
+    fun healthRead(invoke: Invoke) {
+        scope.launch(Dispatchers.IO) {
+            val args = invoke.getArgs()
+            invoke.resolve(Health.read(context, args.optLong("startMs", -1), args.optLong("endMs", -1)))
+        }
+    }
+
+    @Command
+    fun healthOpenSettings(invoke: Invoke) {
+        scope.launch {
+            try {
+                host.startActivity(Health.settings(host))
+                invoke.resolve()
+            } catch (_: Exception) { invoke.reject("Health Connect settings are unavailable.") }
+        }
+    }
+
+    @Command
+    fun widgetUpdate(invoke: Invoke) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                Widgets.save(context, invoke.getArgs().getString("snapshot"))
+                invoke.resolve()
+            } catch (_: Exception) { invoke.reject("Could not refresh widgets.") }
+        }
+    }
+
+    private fun permitted() = Build.VERSION.SDK_INT < 33 ||
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    @Command
+    fun timerSchedule(invoke: Invoke) {
+        scope.launch {
+            generation++
+            RestReceiver.cancel(context)
+            val prefs = context.getSharedPreferences("burnout_permissions", Context.MODE_PRIVATE)
+            if (!permitted() && !prefs.getBoolean("notificationsAsked", false)) {
+                prefs.edit().putBoolean("notificationsAsked", true).apply()
+                requesting = generation
+                requestPermissionForAlias("notifications", invoke, "afterPermission")
+            } else schedule(invoke, permitted())
+        }
+    }
+
+    @PermissionCallback
+    fun afterPermission(invoke: Invoke) {
+        schedule(invoke, requesting == generation && permitted())
+        requesting = null
+    }
+
+    private fun schedule(invoke: Invoke, enabled: Boolean) {
+        val args = invoke.getArgs()
+        val scheduled = enabled && runCatching {
+            RestReceiver.schedule(context, args.getLong("atMs"), args.getString("title"), args.getString("body"))
+        }.getOrDefault(false)
+        invoke.resolve(JSObject().put("scheduled", scheduled))
+    }
+
+    @Command
+    fun timerCancel(invoke: Invoke) {
+        scope.launch {
+            generation++
+            RestReceiver.cancel(context)
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun shareFile(invoke: Invoke) {
+        scope.launch {
+            try {
+                val uri = withContext(Dispatchers.IO) {
+                    val args = invoke.getArgs()
+                    val filename = args.getString("filename")
+                    require(filename.matches(Regex("[A-Za-z0-9_.-]{1,120}\\.json")))
+                    val data = args.getString("contents").toByteArray()
+                    require(data.size <= fileLimit)
+                    val folder = File(context.cacheDir, "exports").apply { mkdirs() }
+                    folder.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000 }?.forEach { it.delete() }
+                    val file = File(folder, filename).apply { writeBytes(data) }
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri("Burnout export", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                host.startActivity(Intent.createChooser(send, "Save or share your workouts"))
+                invoke.resolve(JSObject().put("shared", true))
+            } catch (_: Exception) { invoke.resolve(JSObject().put("shared", false)) }
+        }
+    }
+
+    @Command
+    fun pickFile(invoke: Invoke) {
+        scope.launch {
+            val open = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain", "application/octet-stream"))
+            }
+            try { startActivityForResult(invoke, open, "afterPick") }
+            catch (_: Exception) { invoke.reject("Could not open the file picker.") }
+        }
+    }
+
+    @ActivityCallback
+    fun afterPick(invoke: Invoke, result: ActivityResult) {
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) return invoke.resolve(JSObject())
+        if (uri.scheme != "content") return invoke.reject("Choose a document.")
+        scope.launch(Dispatchers.IO) {
+            try {
+                val bytes = ByteArrayOutputStream()
+                requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                    val chunk = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(chunk)
+                        if (n < 0) break
+                        require(bytes.size() + n <= fileLimit)
+                        bytes.write(chunk, 0, n)
+                    }
+                }
+                invoke.resolve(JSObject().put("contents", bytes.toByteArray().decodeToString(throwOnInvalidSequence = true)))
+            } catch (_: Exception) { invoke.reject("Choose a readable JSON file up to 20 MB.") }
+        }
+    }
+
+    @Command
+    fun haptic(invoke: Invoke) {
+        scope.launch {
+            val kind = when (invoke.getArgs().getString("kind")) {
+                "success" -> if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS
+                "warning" -> if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS
+                else -> HapticFeedbackConstants.KEYBOARD_TAP
+            }
+            host.window.decorView.performHapticFeedback(kind)
+            invoke.resolve()
+        }
+    }
+}

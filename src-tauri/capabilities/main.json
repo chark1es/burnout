@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Device commands for the bundled Burnout window only",
+  "windows": ["main"],
+  "permissions": ["burnout:default"]
+}

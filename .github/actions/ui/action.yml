@@ -1,0 +1,29 @@
+name: WebView UI
+description: Build and retain a single copy of the complete Trunk distribution
+inputs:
+  profile:
+    description: Cargo profile
+    default: release
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/linux
+    - name: Build Wasm and local assets
+      shell: bash
+      working-directory: crates/ui
+      env:
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        rustup target add wasm32-unknown-unknown
+        curl -fsSL --retry 3 https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/trunk.tgz"
+        echo "755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797  $RUNNER_TEMP/trunk.tgz" | sha256sum -c -
+        tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/trunk.tgz" trunk
+        options=(--release)
+        if [[ "$PROFILE" == ci ]]; then options=(--cargo-profile ci); fi
+        "$RUNNER_TEMP/trunk" build --locked --public-url ./ "${options[@]}"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: webview
+        path: crates/ui/dist/
+        if-no-files-found: error
+        retention-days: 7

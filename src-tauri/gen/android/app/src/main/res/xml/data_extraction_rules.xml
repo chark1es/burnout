@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tauri resolves app_data_dir() to Activity.dataDir, the root backup domain. -->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <include domain="root" path="workouts"/>
+    </cloud-backup>
+    <device-transfer>
+        <include domain="root" path="workouts"/>
+    </device-transfer>
+</data-extraction-rules>

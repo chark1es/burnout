@@ -1,0 +1,101 @@
+name: Store release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: store-release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    with: {release: true}
+  android:
+    needs: checks
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/android
+        with: {release: "true"}
+      - name: Package all four ABIs
+        env:
+          BURNOUT_OTA_URL: ${{ vars.BURNOUT_OTA_URL }}
+          BURNOUT_OTA_PUBKEY: ${{ vars.BURNOUT_OTA_PUBKEY }}
+        run: |
+          config=$(jq -cn --argjson build "$GITHUB_RUN_NUMBER" \
+            '{build:{beforeBuildCommand:null},bundle:{android:{versionCode:$build}}}')
+          cargo tauri android build --ci --apk --aab --config "$config"
+      - name: Sign and verify AAB, APK and native page alignment
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash .github/scripts/sign-android.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-android
+          path: |
+            artifacts/Burnout.apk
+            artifacts/Burnout.aab
+          if-no-files-found: error
+      - id: play
+        env:
+          HAS_CREDENTIALS: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+        run: echo "enabled=$HAS_CREDENTIALS" >> "$GITHUB_OUTPUT"
+      - name: Upload to internal testing
+        if: steps.play.outputs.enabled == 'true'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: dev.spwnd.burnout
+          releaseFiles: artifacts/Burnout.aab
+          track: internal
+          status: completed
+  ios:
+    needs: checks
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/ios
+        env:
+          BURNOUT_OTA_URL: ${{ vars.BURNOUT_OTA_URL }}
+          BURNOUT_OTA_PUBKEY: ${{ vars.BURNOUT_OTA_PUBKEY }}
+      - name: Archive and export with separate app and extension profiles
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
+          IOS_WIDGET_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
+        run: bash .github/scripts/archive-ios.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-ios
+          path: artifacts/Burnout.ipa
+          if-no-files-found: error
+      - name: Upload to TestFlight when configured
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+        run: |
+          if [[ -z "$ASC_KEY_ID$ASC_ISSUER_ID$ASC_PRIVATE_KEY_BASE64" ]]; then exit 0; fi
+          : "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}" "${ASC_PRIVATE_KEY_BASE64:?}"
+          umask 077
+          export API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/asc"
+          mkdir -p "$API_PRIVATE_KEYS_DIR"
+          key="$API_PRIVATE_KEYS_DIR/AuthKey_$ASC_KEY_ID.p8"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ASC_PRIVATE_KEY_BASE64" | base64 -D > "$key"
+          xcrun altool --upload-app --type ios -f artifacts/Burnout.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"

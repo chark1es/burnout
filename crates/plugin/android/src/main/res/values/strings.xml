@@ -1,0 +1,7 @@
+<resources>
+    <string name="streak">Burnout streak</string>
+    <string name="history">Burnout workout history</string>
+    <string name="streak_description">Your streak and whether you worked out today.</string>
+    <string name="history_description">Your streak and recent sets by day.</string>
+    <string name="widget_empty">Tap to start your first workout</string>
+</resources>

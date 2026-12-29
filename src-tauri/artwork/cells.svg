@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <!-- Header mark, lifted slightly to balance the solid bottom row inside the 66dp circle. -->
+  <g transform="translate(31 30) scale(1.25)">
+    <path fill="#E6C767" d="M0 27h8v8H0z"/>
+    <path fill="#D4873A" d="M9 27h8v8H9zM9 18h8v8H9z"/>
+    <path fill="#A23B63" d="M18 27h8v8H18zM18 18h8v8H18zM18 9h8v8H18z"/>
+    <path fill="#34358A" d="M27 27h8v8H27zM27 18h8v8H27zM27 9h8v8H27zM27 0h8v8H27z"/>
+  </g>
+</svg>

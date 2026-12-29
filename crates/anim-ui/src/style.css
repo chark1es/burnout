@@ -1,0 +1,330 @@
+.anim-player {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    color: inherit;
+    place-items: center;
+    overflow: hidden;
+}
+
+.anim-player > svg,
+.anim-canvas > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    color: inherit;
+    overflow: hidden;
+}
+
+.anim-editor,
+.anim-editor * {
+    box-sizing: border-box;
+}
+
+.anim-editor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
+    color: var(--iron);
+    background: var(--chalk);
+    font: 500 1rem/1.35 "Instrument Sans", sans-serif;
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+}
+
+.anim-editor [hidden],
+.anim-editor [role="alert"]:empty {
+    display: none;
+}
+
+.anim-editor h3,
+.anim-editor .anim-hint {
+    margin: 0;
+}
+
+.anim-editor h3,
+.anim-editor summary {
+    font: 700 1.125rem/1.2 Anybody, sans-serif;
+    text-align: left;
+}
+
+.anim-editor :is(button, select, input) {
+    min-width: 0;
+    min-height: 48px;
+    margin: 0;
+    border-radius: 3px;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 1.5px solid currentColor;
+    padding: 8px;
+}
+
+.anim-editor :is(button, summary, select) {
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.anim-editor button {
+    font-weight: 650;
+    line-height: 1.2;
+}
+
+.anim-editor :is(button, summary):active:not(:disabled) {
+    background-color: var(--chalk-2);
+}
+
+.anim-editor button:disabled {
+    color: var(--iron-2);
+    opacity: .58;
+    cursor: default;
+}
+
+.anim-editor :focus-visible {
+    outline: 3px solid var(--t4);
+    outline-offset: 2px;
+}
+
+.anim-editor .anim-primary,
+.anim-editor .anim-play {
+    background: var(--t4);
+    color: var(--chalk);
+    border-color: var(--t4);
+}
+
+.anim-editor .anim-primary {
+    width: 100%;
+    min-height: 64px;
+    font: 750 1.25rem/1.2 Anybody, sans-serif;
+}
+
+.anim-editor :is(.anim-primary, .anim-play):active:not(:disabled) {
+    background: var(--iron);
+}
+
+.anim-editor .anim-danger {
+    color: var(--t3);
+}
+
+.anim-field {
+    display: grid;
+    gap: 4px;
+    font-weight: 650;
+    min-width: 0;
+}
+
+.anim-field :is(input, select) {
+    width: 100%;
+    font-weight: 500;
+    font-size: max(16px, 1rem);
+}
+
+.anim-row,
+.anim-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+
+.anim-actions button,
+.anim-toolbar button {
+    flex: 1 1 auto;
+    min-width: 48px;
+}
+
+.anim-stage {
+    align-self: center;
+    justify-self: center;
+    width: min(100%, 440px);
+    border-block: 1.5px solid var(--iron);
+    overflow: hidden;
+}
+
+.anim-stage > div {
+    aspect-ratio: 1;
+    width: 100%;
+}
+
+.anim-canvas {
+    width: 100%;
+    height: 100%;
+}
+
+.anim-canvas {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+}
+
+.anim-canvas:active {
+    cursor: grabbing;
+}
+
+.anim-dot {
+    stroke: var(--t4);
+    fill: var(--chalk);
+    stroke-width: 2.5;
+    pointer-events: none;
+}
+
+.anim-dot.anim-selected {
+    stroke: var(--chalk);
+    fill: var(--t4);
+}
+
+.anim-editor .anim-hint,
+.anim-readout {
+    color: var(--iron-2);
+    font-size: .9375rem;
+}
+
+.anim-bar {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    padding-block: max(8px,env(safe-area-inset-top)) 8px;
+    margin-top: calc(-1 * var(--top, 12px));
+    background: var(--chalk);
+    border-bottom: 1.5px solid var(--iron);
+}
+.anim-bar strong {
+    font: 740 1.125rem/1.2 Anybody, sans-serif;
+    text-align: center;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.anim-bar [role="alert"] { grid-column: 1 / -1; }
+.anim-bar button:first-child { border-color: transparent; }
+.anim-editor .anim-bar .anim-primary {
+    width: auto;
+    min-height: 48px;
+    padding-inline: 16px;
+    font-size: 1.125rem;
+}
+.anim-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+    gap: 8px;
+}
+.anim-editor .anim-thumb {
+    display: grid;
+    grid-template: 72px auto / minmax(0,1fr);
+    justify-items: center;
+    align-items: center;
+    color: var(--iron);
+    border-color: var(--iron-2);
+    padding: 4px;
+    font: 700 .875rem/1 Anybody, sans-serif;
+}
+.anim-thumb svg {
+    width: 100%;
+    height: 72px;
+    display: block;
+    overflow: hidden;
+}
+.anim-editor .anim-thumb[aria-pressed="true"] {
+    background: var(--chalk-2);
+    border: 3px solid var(--t4);
+    padding: 2.5px;
+    color: var(--t4);
+}
+
+.anim-editor details {
+    border-block: 1.5px solid var(--iron);
+    padding-block: 0;
+}
+
+.anim-editor details[open] {
+    padding-bottom: 12px;
+}
+
+.anim-editor summary {
+    min-height: 48px;
+    padding: 14px 0 12px;
+}
+
+.anim-editor details > :not(summary) {
+    display: grid;
+    margin-top: 8px;
+}
+
+.anim-editor details .anim-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.anim-editor details .anim-actions button {
+    padding-inline: 4px;
+}
+
+.anim-slider {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 0 8px;
+    font-weight: 650;
+}
+
+.anim-slider span + span {
+    font: 650 1rem/1.2 Anybody, sans-serif;
+    font-variant-numeric: tabular-nums;
+}
+
+.anim-editor input[type="range"] {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 48px;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    appearance: none;
+    accent-color: var(--t4);
+    touch-action: pan-y;
+}
+
+.anim-slider input::-webkit-slider-runnable-track {
+    height: 3px;
+    background: var(--iron);
+}
+
+.anim-slider input::-webkit-slider-thumb {
+    appearance: none;
+    width: 20px;
+    height: 32px;
+    margin-top: -14px;
+    border-radius: 3px;
+    background: var(--t4);
+}
+
+.anim-slider input::-moz-range-track {
+    height: 3px;
+    background: var(--iron);
+}
+
+.anim-slider input::-moz-range-thumb {
+    width: 20px;
+    height: 32px;
+    border: 0;
+    border-radius: 3px;
+    background: var(--t4);
+}
+
+.anim-confirm {
+    display: grid;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1.5px solid var(--iron);
+}
