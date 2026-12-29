@@ -158,10 +158,19 @@ fn AuthForm(app: App, create: bool) -> impl IntoView {
     let busy = RwSignal::new(false);
     let mixed = RwSignal::new(false);
     let reset = RwSignal::new(false);
-    spawn_local(async move {
-        if let Ok(c) = backend::request::<api::Config>("GET", "/v1/config", &()).await {
-            reset.try_set(c.password_reset);
+    // Ask only once someone wants to sign in. Showing this form must not
+    // contact the service on its own.
+    Effect::new(move |asked: Option<bool>| {
+        let asked = asked.unwrap_or(false);
+        if create.get() || asked {
+            return asked;
         }
+        spawn_local(async move {
+            if let Ok(c) = backend::request::<api::Config>("GET", "/v1/config", &()).await {
+                reset.try_set(c.password_reset);
+            }
+        });
+        true
     });
     let submit = move || {
         if busy.get_untracked() {
@@ -248,6 +257,9 @@ fn AuthForm(app: App, create: bool) -> impl IntoView {
         </form>
         <button class="quiet-btn" style="color:var(--ink)" on:click=move |_| { problem.set(String::new()); create.update(|c| *c = !*c) }>
             {move || if create.get() { "I already have an account" } else { "Create an account instead" }}</button>
+        <Show when=move || create.get()>
+            <button class="quiet-btn" on:click=move |_| app.push(Route::Privacy)>"Privacy policy"</button>
+        </Show>
         <Show when=move || !create.get() && reset.get()>
             <button class="quiet-btn" on:click=move |_| app.push(Route::Reset)>"Forgot password"</button>
         </Show>

@@ -386,7 +386,12 @@ fn record_validation_normalises_and_hashes_are_stable() {
         let mut extra = value.clone();
         extra["future"] = json!(true);
         if c.kind == K::Settings {
-            for key in ["health_enabled", "auto_update", "onboarded"] {
+            for key in [
+                "health_enabled",
+                "estimate_consent",
+                "auto_update",
+                "onboarded",
+            ] {
                 assert!(value.get(key).is_none());
                 extra[key] = json!(true);
             }

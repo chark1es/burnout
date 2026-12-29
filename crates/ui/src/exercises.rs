@@ -94,7 +94,9 @@ fn List(app: App, picking: bool) -> impl IntoView {
         </div>
         <Show when=recent><h2 class="label">"Recent"</h2></Show>
         {rows(true)}
-        <Show when=recent><h2 class="label">"All moves"</h2></Show>
+        <Show when=move || recent() && list.with(|l| l.iter().any(|(_, used)| !used))>
+            <h2 class="label">"All moves"</h2>
+        </Show>
         {rows(false)}
         {move || missing().map(|term| {
             let name = term.clone();

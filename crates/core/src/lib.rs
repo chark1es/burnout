@@ -51,6 +51,9 @@ pub struct Settings {
     pub week_start: WeekStart,
     pub onboarded: bool,
     pub health_enabled: bool,
+    /// Permission to send meals to an AI service. Asked on each device.
+    #[serde(default)]
+    pub estimate_consent: bool,
     pub auto_update: bool,
 }
 impl Default for Settings {
@@ -69,6 +72,7 @@ impl Default for Settings {
             week_start: WeekStart::Monday,
             onboarded: false,
             health_enabled: false,
+            estimate_consent: false,
             auto_update: true,
         }
     }

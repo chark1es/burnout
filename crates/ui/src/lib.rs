@@ -377,6 +377,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         Route::Import => view! { <settings::ImportScreen app/> }.into_any(),
         Route::Restore => view! { <settings::Restore app/> }.into_any(),
         Route::About => view! { <settings::About app/> }.into_any(),
+        Route::Privacy => view! { <settings::Privacy app/> }.into_any(),
         Route::Day(day) => view! { <train::Day app day/> }.into_any(),
         Route::Streak => view! { <train::Rule app/> }.into_any(),
         Route::NewExercise(name, picking) => {
@@ -385,6 +386,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         Route::Food(draft) => view! { <food::Edit app draft/> }.into_any(),
         Route::Targets(day) => view! { <food::Targets app day/> }.into_any(),
         Route::Estimates => view! { <food::Locked app/> }.into_any(),
+        Route::Consent => view! { <food::Consent app/> }.into_any(),
         Route::SignOut => view! { <account::SignOut app/> }.into_any(),
     };
     let under = move || place.get() == Place::Under;

@@ -463,6 +463,9 @@ summary::-webkit-details-marker { display: none; }
 .peek { display: flex; align-items: center; gap: 8px; }
 .peek button { min-height: 44px; min-width: 48px; margin: -12px -8px -8px 0; color: var(--ink-2); font-weight: 550; }
 
+.prose { padding-top: 6px; } .prose p { margin-top: 10px; max-width: 62ch; } .prose h2 { margin-top: 26px; }
+.prose .item { padding-left: 16px; position: relative; } .prose .item::before { content: ""; position: absolute; left: 2px; top: .62em; width: 5px; height: 5px; border-radius: 3px; background: var(--accent); }
+
 /* ----------------------------------------------------- small screens */
 @media (max-height: 740px) {
   .graph { --cell: 25px; }

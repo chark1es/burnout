@@ -33,6 +33,7 @@ fn settings(data: &Value, device: &Settings) -> Result<Settings, String> {
     let mut value = data.clone();
     let obj = value.as_object_mut().ok_or("Invalid settings.")?;
     obj.insert("health_enabled".into(), json!(device.health_enabled));
+    obj.insert("estimate_consent".into(), json!(device.estimate_consent));
     obj.insert("auto_update".into(), json!(device.auto_update));
     obj.insert("onboarded".into(), json!(device.onboarded));
     let value = decode(&value)?;
@@ -42,7 +43,12 @@ fn settings(data: &Value, device: &Settings) -> Result<Settings, String> {
 
 fn shared(s: &Settings) -> Value {
     let mut data = json!(s);
-    for key in ["health_enabled", "auto_update", "onboarded"] {
+    for key in [
+        "health_enabled",
+        "estimate_consent",
+        "auto_update",
+        "onboarded",
+    ] {
         data.as_object_mut().unwrap().remove(key);
     }
     data

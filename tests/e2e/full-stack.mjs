@@ -240,7 +240,13 @@ async function estimates(open) {
   await tap(page, 'Food');
   await tap(page, 'Estimate for me');
   await visible(button(page, 'Enter myself'));
+  // Nothing may reach the AI service before the person agrees.
+  let sent = 0;
+  page.on('request', r => { if (r.url().endsWith(endpoint)) sent++; });
   await compose(page, 'Two slices of toast');
+  await visible(button(page, 'Allow'));
+  assert.equal(sent, 0);
+  await tap(page, 'Allow');
   await visible(button(page, /^Toast, about 200 kilocalories, 6 grams protein/));
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 429),

@@ -392,11 +392,18 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
     });
     let ready =
         move || !text.with(|t| t.trim().is_empty()) || (ai.get() && photo.with(Option::is_some));
+    let waiting = RwSignal::new(false);
     let send = move || {
         if !ready() {
             return;
         }
         let name = text.get_untracked().trim().to_owned();
+        if ai.get_untracked() && !app.state.with_untracked(|s| s.settings.estimate_consent) {
+            // Keep what was typed, ask once, then carry on by itself.
+            waiting.set(true);
+            app.push(Route::Consent);
+            return;
+        }
         if ai.get_untracked() {
             let key = id();
             app.meals.list.update(|l| {
@@ -425,6 +432,13 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
             let _ = el.blur();
         }
     };
+    let allowed = Memo::new(move |_| app.state.with(|s| s.settings.estimate_consent));
+    Effect::new(move |_| {
+        if allowed.get() && waiting.get_untracked() {
+            waiting.set(false);
+            send();
+        }
+    });
     let choose = move |ev: web_sys::Event| {
         let input = event_target::<HtmlInputElement>(&ev);
         let Some(file) = input.files().and_then(|f| f.get(0)) else {
@@ -761,6 +775,30 @@ pub(super) fn Targets(app: App, day: String) -> impl IntoView {
                 <p class="problem" role="alert">{move || problem.get().then_some("Use numbers only.")}</p>
                 <button class="btn">"Save"</button>
             </form>
+        </div>
+    }
+}
+
+/// Asked before the first meal leaves the phone.
+#[component]
+pub(super) fn Consent(app: App) -> impl IntoView {
+    view! {
+        <SheetHead app title="Send this meal to an AI?"/>
+        <div class="sheet-body">
+            <p>"To estimate a meal, Burnout sends what you typed and any photo you add to OpenRouter and the AI model it picks. They get no name, email, diary or health readings."</p>
+            <p class="quiet" style="margin:10px 0 18px">"Photos aren’t kept. You can change your mind under You, and entering meals yourself never sends anything to an AI."</p>
+            <div class="stack">
+                <button class="btn" on:click=move |_| {
+                    app.back();
+                    // Once the sheet is gone, the meal carries on.
+                    gloo_timers::callback::Timeout::new(60, move || app.preferences(|s| s.estimate_consent = true)).forget();
+                }>"Allow"</button>
+                <button class="btn soft" on:click=move |_| {
+                    app.preferences(|s| s.food_mode = FoodMode::Manual);
+                    app.back()
+                }>"Enter it myself"</button>
+                <button class="quiet-btn" on:click=move |_| app.push(Route::Privacy)>"Privacy policy"</button>
+            </div>
         </div>
     }
 }

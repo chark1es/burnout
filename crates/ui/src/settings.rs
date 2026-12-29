@@ -56,7 +56,8 @@ pub(super) fn You(app: App) -> impl IntoView {
         </div>
         <h2 class="label">"Food"</h2>
         <div class="rows"><button class="row" on:click=move |_| app.push(Route::Targets(app.date.get_untracked()))>
-            <span>"Daily targets"</span><span class="end">{kcal}</span>{icon("next")}</button></div>
+            <span>"Daily targets"</span><span class="end">{kcal}</span>{icon("next")}</button>
+            {move || app.session.with(Session::may_estimate).then(|| switch(app, "Send meals to AI for estimates", |s| s.estimate_consent, |s, v| s.estimate_consent = v))}</div>
         <h2 class="label">"App"</h2>
         <div class="rows" style="margin-bottom:20px">
             <div class="row"><span>"Theme"</span>{segments("Theme", vec![(Theme::System, "Auto".into()), (Theme::Light, "Light".into()), (Theme::Dark, "Dark".into())],
@@ -92,6 +93,45 @@ pub(super) fn Data(app: App) -> impl IntoView {
     }
 }
 
+/// The published policy, word for word, so the app and the website agree.
+#[component]
+pub(super) fn Privacy(app: App) -> impl IntoView {
+    let blocks = policy(include_str!("../../../docs/PRIVACY.md"));
+    view! {
+        <Screen app title="Privacy policy">
+            <div class="prose">{blocks.into_iter().map(|(kind, text)| match kind {
+                Block::Heading => view! { <h2>{text}</h2> }.into_any(),
+                Block::Item => view! { <p class="item">{text}</p> }.into_any(),
+                Block::Text => view! { <p>{text}</p> }.into_any(),
+            }).collect_view()}</div>
+        </Screen>
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Block {
+    Heading,
+    Item,
+    Text,
+}
+/// The few Markdown forms the policy uses. The title is the screen's title.
+fn policy(source: &str) -> Vec<(Block, String)> {
+    source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("# "))
+        .map(|line| {
+            let (kind, text) = if let Some(text) = line.strip_prefix("## ") {
+                (Block::Heading, text)
+            } else if let Some(text) = line.strip_prefix("- ") {
+                (Block::Item, text)
+            } else {
+                (Block::Text, line)
+            };
+            (kind, text.replace("**", ""))
+        })
+        .collect()
+}
+
 #[component]
 pub(super) fn About(app: App) -> impl IntoView {
     let info = move || app.info.get();
@@ -110,10 +150,10 @@ pub(super) fn About(app: App) -> impl IntoView {
                 </div>
                 {(!previous.is_empty()).then(|| view! { <p style="margin-top:14px">{previous}</p> })}
                 <div class="group"><h2>"Privacy"</h2>
-                    <p>"Without an account, everything stays on this phone. With one, your workouts, food diary, moves and settings are also stored on the Burnout service so your devices stay in step. There are no ads and no tracking."</p>
-                    <p class="quiet" style="margin-top:10px">"Readings from Apple Health or Health Connect never leave the phone. Meal text and photos are sent only when you ask for an estimate, and photos aren’t kept."</p>
-                </div>
-                <details style="margin-top:20px"><summary>"Licences"</summary>
+                <p>"Without an account, your data stays on this phone. With one, workouts, meals, moves and settings are also stored on the Burnout service. Health readings never leave the phone. No ads, no tracking."</p>
+                <div class="rows" style="margin-top:12px">{link_row(app, "Privacy policy", "", Route::Privacy)}</div>
+            </div>
+            <details style="margin-top:20px"><summary>"Licences"</summary>
                     <pre>{include_str!("../fonts/host-grotesk-OFL.txt")}</pre>
     </details>
             </Screen>
@@ -391,6 +431,23 @@ pub(super) fn Restore(app: App) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_whole_policy_is_readable_in_the_app() {
+        let source = include_str!("../../../docs/PRIVACY.md");
+        let blocks = policy(source);
+        assert_eq!(
+            blocks.iter().filter(|b| b.0 == Block::Heading).count(),
+            source.matches("\n## ").count()
+        );
+        // Anything this small reader cannot show would leave its marks behind.
+        for (_, text) in &blocks {
+            assert!(
+                !text.contains("**") && !text.contains("](") && !text.starts_with(['#', '|', '>']),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn invalid_backup_fields_are_not_echoed() {

@@ -31,6 +31,7 @@ pub(crate) enum Route {
     Import,
     Restore,
     About,
+    Privacy,
     // Sheets
     Day(String),
     Streak,
@@ -38,6 +39,7 @@ pub(crate) enum Route {
     Food(food::Draft),
     Targets(String),
     Estimates,
+    Consent,
     SignOut,
 }
 
@@ -51,6 +53,7 @@ impl Route {
                 | Route::Food(_)
                 | Route::Targets(_)
                 | Route::Estimates
+                | Route::Consent
                 | Route::SignOut
         )
     }
