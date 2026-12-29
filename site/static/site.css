@@ -1,0 +1,216 @@
+/* One idea: the year of squares is the ground the figure stands on. The ember
+   panel holds it. Below, white space and type do the work, all on one left
+   edge. Colours and type are the app's (crates/ui/app.css). */
+@font-face {
+  font-family: "Host Grotesk";
+  src: url("/host-grotesk.woff2") format("woff2");
+  font-weight: 300 800;
+  font-display: swap;
+}
+:root {
+  --ground: #FFFFFF;
+  --well: #F6F4F1;
+  --line: #ECE9E5;
+  --ink: #262320;
+  --ink-2: #6E6760;
+  --accent: #D43E08;
+  --panel: #D43E08;
+  --glow: #FFC46B;
+  --glow-2: #F98237;
+  --on-panel: #FFFFFF;
+  --gutter: max(20px, 5vw, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  --ease: cubic-bezier(.32,.72,0,1);
+  color-scheme: light;
+  font: 450 106.25%/1.5 "Host Grotesk", system-ui, sans-serif;
+  letter-spacing: -.011em;
+  -webkit-text-size-adjust: 100%;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #141210;
+    --well: #221F1C;
+    --line: #312C28;
+    --ink: #F7F3EE;
+    --ink-2: #A9A199;
+    --accent: #FF7A45;
+    --panel: #C23A08;
+    --glow: #F2A04A;
+    --glow-2: #E0641F;
+    color-scheme: dark;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--ground); scroll-behavior: smooth; }
+body { margin: 0; background: var(--ground); color: var(--ink); overflow-x: clip; }
+h1, h2, p, ol, ul, dl, dd, table { margin: 0; padding: 0; }
+h1, h2 { font-weight: 560; letter-spacing: -.045em; line-height: 1; text-wrap: balance; }
+h2 { font-size: clamp(2.1rem, 4.6vw, 3.6rem); max-width: 15em; }
+p { max-width: 34em; text-wrap: pretty; }
+a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: .22em; }
+b, strong { font-weight: 600; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+.panel :focus-visible { outline-color: var(--on-panel); }
+.wrap { width: 100%; max-width: calc(1240px + 2 * var(--gutter)); margin-inline: auto; padding-inline: var(--gutter); }
+.note { color: var(--ink-2); font-size: .9375rem; }
+.skip { position: absolute; left: var(--gutter); top: -4rem; z-index: 2; background: var(--ground); padding: .6rem 1rem; border-radius: 99px; }
+.skip:focus { top: .75rem; }
+
+/* -------------------------------------------------------------- panel */
+.panel {
+  color: var(--on-panel);
+  background:
+    radial-gradient(75% 90px at 50% 100%, var(--glow-2), transparent) no-repeat,
+    var(--panel);
+  border-radius: 0 0 clamp(30px, 4vw, 56px) clamp(30px, 4vw, 56px);
+}
+.top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: 1.4rem; font-size: .9375rem; }
+.top span { text-align: right; }
+.brand { display: inline-flex; align-items: center; gap: .6rem; font-size: 1.1875rem; font-weight: 600; letter-spacing: -.03em; text-decoration: none; }
+.mark { width: 1.35rem; height: 1.35rem; fill: currentColor; }
+
+.hero .wrap { display: grid; }
+.hero h1 { font-size: clamp(3.35rem, 9.4vw, 8.25rem); font-weight: 550; letter-spacing: -.058em; line-height: .9; max-width: 6.4em; margin-left: -.045em; }
+.lead { padding-top: clamp(2.5rem, 6vw, 5rem); }
+.lead > p { font-size: clamp(1.125rem, 1.6vw, 1.375rem); line-height: 1.42; max-width: 27em; margin-top: clamp(1.4rem, 2.4vw, 2.2rem); }
+.try { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.4rem; margin-top: 2rem; }
+.log { min-height: 60px; padding: 0 2rem; border-radius: 30px; background: #262320; color: #FFFFFF; font-size: 1.125rem; font-weight: 560; transition: transform 160ms var(--ease); }
+.log:active { transform: scale(.97); }
+.streak { line-height: 1.3; font-variant-numeric: tabular-nums; }
+.streak span { display: block; }
+.streak span:first-child { font-size: 1.1875rem; font-weight: 560; letter-spacing: -.02em; }
+
+.stage { position: relative; margin-top: clamp(9.5rem, 14vw, 12rem); padding-bottom: 2.6rem; }
+.figure { display: block; fill: none; stroke: currentColor; stroke-width: 9; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+.figure .far { opacity: .44; }
+.figure .gear { stroke-width: 4.5; }
+.figure .grips { stroke-width: 7; }
+.figure circle { fill: currentColor; stroke: none; }
+/* The soles rest on the top row. The right edge is the middle of the near
+   foot, so half a square puts it over this week. */
+.athlete { position: absolute; right: calc(50% / 53); bottom: 100%; height: clamp(170px, 25vw, 330px); }
+.stage .athlete { bottom: calc(100% - 1px); }
+
+.year { --gap: clamp(2px, .34vw, 5px); display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, auto); grid-template-columns: repeat(53, minmax(0, 1fr)); gap: var(--gap); }
+.year i { aspect-ratio: 1; border-radius: 24%; background: #FFFFFF; opacity: .15; }
+.year .l1 { opacity: .36; } .year .l2 { opacity: .58; } .year .l3 { opacity: .8; } .year .l4 { opacity: 1; }
+.year .today { opacity: 1; background: rgb(255 255 255 / .15); box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px #FFFFFF; }
+.year .today.l1 { background: rgb(255 255 255 / .6); }
+.year .today.l2 { background: rgb(255 255 255 / .75); }
+.year .today.l3 { background: rgb(255 255 255 / .88); }
+.year .today.l4 { background: #FFFFFF; }
+.year .pop { animation: pop 520ms var(--ease); }
+@keyframes pop { 0% { transform: scale(1); } 35% { transform: scale(1.7); } 100% { transform: scale(1); } }
+.months { display: grid; grid-template-columns: repeat(53, minmax(0, 1fr)); gap: clamp(2px, .34vw, 5px); font-size: .875rem; margin-top: .7rem; height: 1.3em; }
+.months span { overflow: visible; white-space: nowrap; }
+
+@media (min-width: 900px) {
+  /* The headline and the figure share the space above the squares. */
+  .stage { margin-top: 3.5rem; }
+  .lead { max-width: 76%; }
+}
+@media (max-width: 700px) {
+  /* A phone has room for the last 19 weeks, as in the app. */
+  .year, .months { grid-template-columns: repeat(19, minmax(0, 1fr)); }
+  .year { --gap: 4px; } .months { gap: 4px; }
+  /* One square further in, so the hand stays on the screen in a squat. */
+  .stage .athlete { right: calc(150% / 19); height: 165px; }
+  .year i:nth-child(-n + 238), .months span:nth-child(-n + 34) { display: none; }
+  .top { font-size: .8125rem; line-height: 1.3; }
+  .top span { max-width: 11em; }
+}
+
+/* ----------------------------------------------------------- sections */
+main section { padding-top: clamp(5rem, 10vw, 9rem); }
+
+.picker { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 2.5rem; }
+.picker button { display: flex; flex-direction: column; justify-content: flex-start; text-align: left; color: var(--ink-2); transition: color 200ms; border-radius: 0; }
+.picker svg { width: 100%; opacity: .5; border-bottom: 0; transition: opacity 200ms; }
+/* One floor under everybody. */
+.picker span { display: block; width: 100%; border-top: 2px solid var(--line); padding: .8rem .75rem .5rem 0; font-size: 1.0625rem; font-weight: 550; line-height: 1.25; }
+.picker button:hover { color: var(--ink); }
+.picker [aria-pressed="true"] { color: var(--ink); }
+.picker [aria-pressed="true"] svg { opacity: 1; }
+.picker [aria-pressed="true"] span { border-color: var(--accent); }
+.tip { font-size: clamp(1.375rem, 2.3vw, 1.875rem); line-height: 1.3; letter-spacing: -.025em; max-width: 24em; margin-top: 1.8rem; min-height: 2.6em; }
+.moves .note { margin-top: 1rem; }
+
+.screens { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); gap: clamp(1.5rem, 4vw, 4rem); align-items: end; }
+.screens p { margin-top: 1.5rem; }
+.screens > div { align-self: center; }
+.screens img { display: block; width: 100%; height: auto; border-radius: clamp(20px, 2.6vw, 34px); box-shadow: 0 0 0 1px var(--line); }
+
+.fortnight { list-style: none; display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: clamp(4px, .7vw, 10px); margin-block: 2.5rem 1.8rem; text-align: left; }
+.fortnight b { display: grid; place-items: center; aspect-ratio: 1; border-radius: 24%; background: var(--well); color: var(--ink-2); font-size: .875rem; font-weight: 500; }
+.fortnight .on b { background: var(--panel); color: var(--on-panel); font-size: clamp(1.5rem, 2.6vw, 2.25rem); font-weight: 580; letter-spacing: -.04em; }
+.fortnight span { display: block; margin-top: .45rem; font-size: .8125rem; color: var(--ink-2); }
+
+.food { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: clamp(2rem, 6vw, 6rem); align-items: center; }
+.food p { margin-top: 1.5rem; }
+.food .note { margin-top: 1rem; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+caption { text-align: left; font-size: 1.375rem; letter-spacing: -.025em; padding-bottom: 1rem; }
+th, td { border-bottom: 1px solid var(--line); padding: .85rem 0 .85rem .9rem; text-align: right; font-weight: 450; color: var(--ink-2); }
+th:first-child { text-align: left; padding-left: 0; }
+thead th { font-size: .875rem; padding-block: .4rem; }
+tbody th, tbody td:nth-child(2), tfoot th, tfoot td { color: var(--ink); font-weight: 550; }
+tfoot th, tfoot td { border-bottom: 0; }
+
+.yours dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.4rem clamp(2rem, 6vw, 6rem); margin-top: 2.8rem; }
+.yours dt { font-size: 1.375rem; font-weight: 560; letter-spacing: -.03em; line-height: 1.2; }
+.yours dd { color: var(--ink-2); margin-top: .45rem; max-width: 30em; }
+.soon { margin-top: clamp(4rem, 8vw, 7rem); font-size: clamp(1.375rem, 2.3vw, 1.875rem); line-height: 1.3; letter-spacing: -.025em; max-width: 26em; }
+
+footer { margin-top: clamp(4rem, 8vw, 7rem); padding-bottom: calc(2.2rem + env(safe-area-inset-bottom, 0px)); }
+footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem 2rem; }
+footer .mark { fill: var(--accent); }
+footer nav { display: flex; flex-wrap: wrap; gap: .3rem 1.6rem; font-size: .9375rem; }
+footer nav a { padding-block: .5rem; text-decoration: none; }
+footer nav a:hover, .legal nav a:hover { text-decoration: underline; }
+
+/* -------------------------------------------------------------- legal */
+.slim .wrap { padding-bottom: clamp(2.4rem, 5vw, 4.2rem); }
+.slim h1 { font-size: clamp(2.6rem, 7vw, 5.5rem); padding-top: clamp(1.8rem, 4vw, 3.5rem); margin-left: -.03em; }
+.slim h1 + p { margin-top: 1rem; }
+.legal { display: grid; grid-template-columns: 15rem minmax(0, 40rem); gap: clamp(2rem, 7vw, 7rem); padding-top: clamp(2.5rem, 5vw, 4.5rem); align-items: start; }
+.legal nav { position: sticky; top: 2rem; font-size: .9375rem; line-height: 1.35; }
+.legal nav ul { list-style: none; }
+.legal nav a { display: block; padding: .38rem 0; color: var(--ink-2); text-decoration: none; }
+.legal nav a:hover { color: var(--ink); }
+.legal article > * + * { margin-top: 1rem; }
+.legal h2 { font-size: 1.5rem; letter-spacing: -.03em; line-height: 1.15; margin-top: 3rem; scroll-margin-top: 1.5rem; }
+.legal article p, .legal li { max-width: none; line-height: 1.6; }
+.legal article ul { padding-left: 1.15rem; }
+.legal article ul:first-child { padding: 0; list-style: none; }
+.legal li + li { margin-top: .6rem; }
+.legal li::marker { color: var(--accent); }
+.legal article a { color: var(--accent); }
+mark { background: var(--glow); color: #262320; border-radius: 4px; padding: .05em .3em; }
+.lost { padding-top: 3rem; }
+
+/* ------------------------------------------------------------- phones */
+@media (max-width: 900px) {
+  .picker { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 1.5rem; }
+  .screens { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .screens > div { grid-column: 1 / -1; margin-bottom: .5rem; }
+  .fortnight { grid-template-columns: repeat(7, minmax(0, 1fr)); row-gap: 1rem; }
+  .food, .legal { grid-template-columns: minmax(0, 1fr); }
+  .legal nav { position: static; border-bottom: 1px solid var(--line); padding-bottom: 1.5rem; }
+}
+@media (max-width: 560px) {
+  .yours dl { grid-template-columns: minmax(0, 1fr); gap: 1.8rem; }
+  th, td { padding-left: .5rem; font-size: .9375rem; }
+  thead th { font-size: .75rem; }
+  .screens { gap: 1rem; }
+}
+
+/* The year fills in once, from the first week to this one. */
+@media (prefers-reduced-motion: no-preference) {
+  .year { animation: fill 1100ms var(--ease); }
+  @keyframes fill { from { clip-path: inset(-8px 100% -8px -8px); } to { clip-path: inset(-8px -8px -8px -8px); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .year .pop { animation: none; }
+}

@@ -27,7 +27,7 @@ curl -fsS --retry 10 --retry-all-errors --retry-delay 3 "https://$host/readyz"
 curl -fsS "https://$host/v1/config"
 ```
 
-Expect the one-shot `migrate` container to exit with status 0. Readiness returns an empty 200. Config should include `"sign_in":true`. Sign in once from the app to check live email delivery. Set the native build's `BURNOUT_API_URL` to this HTTPS origin. The server provides the [v1 API](../crates/api/src/lib.rs) and optional signed downloads. Serve any browser UI separately on the same origin.
+Expect the one-shot `migrate` container to exit with status 0. Readiness returns an empty 200. Config should include `"sign_in":true`. Sign in once from the app to check live email delivery. Set the native build's `BURNOUT_API_URL` to this HTTPS origin. The server provides the [v1 API](../crates/api/src/lib.rs) and optional signed downloads. The same domain shows the [website](../README.md#website), including `/privacy/` and `/terms/`. Rebuild with `docker compose up -d --build` after changing it.
 
 PostgreSQL 17 has no published port. On first initialization [the init script](../deploy/init.sql) creates the unprivileged `burnout_app` login. Only the migrator and administrative commands use the owner connection. The production project uses a separate database volume from both the old `burnout_pgdata` and the current development stack. Normal `docker compose down` keeps the data and certificates. **Never use `down -v` on this deployment.**
 
@@ -88,6 +88,8 @@ Changing a database password in `.env` alone does **not** change an existing log
 ### Use another proxy or tunnel
 
 If Caddy is running, stop it with `docker compose --profile https stop caddy`. Clear `COMPOSE_PROFILES=` in `.env`, keep the public hostname and run `docker compose up -d`. Forward HTTPS traffic to `127.0.0.1:8080` from a trusted host proxy. Preserve the original Host, allow 24 MiB bodies and at least 150 seconds for responses, and add HSTS. The API trusts one forwarding hop. **Overwrite X-Forwarded-For with the client IP** at the proxy. With a tunnel, accept the provider's client-IP header only over its authenticated path. Keep the API port private. Local processes with direct access can supply forwarding headers. The supplied [Caddyfile](../deploy/Caddyfile) overwrites the header with its socket peer.
+
+The website is part of the Caddy image. With your own proxy, build it with `node site/build.mjs` and serve `site/dist` for every path except `/v1/`, `/updates/`, `/healthz` and `/readyz`.
 
 ### Store review
 

@@ -46,6 +46,8 @@ You can switch this feature off in Burnout or revoke access in Apple Health or H
 
 The account service logs a random request ID, the type of request, response status and elapsed time to troubleshoot failures. The logs contain no request or response content, email addresses, codes, photos or diary entries. To limit abuse, the service keeps temporary counters keyed by hashes of values such as an IP address, email or account ID. IP counters expire independently of account deletion.
 
+The Burnout website sets no cookies, has no analytics and loads nothing from other companies. Its server receives your IP address to answer you.
+
 ## Export, sign out and delete
 
 - **Export a copy.** Finish any active workout. If you use sync, open **You**, tap your email and choose **Sync now**. Then choose **You → Export and import → Export**. The readable JSON file contains the log on this device, moves, figures and settings. Anyone with the file can read it. You choose the destination. Its provider handles that copy. Import reads only the file you choose.

@@ -10,3 +10,11 @@
 !server/build.rs
 !server/migrations/**
 !server/src/**
+!site/build.mjs
+!site/static/**
+!crates/core/src/library.rs
+!crates/ui/fonts/**
+!docs/PRIVACY.md
+!docs/TERMS.md
+!docs/screenshots/**
+!deploy/Caddyfile
