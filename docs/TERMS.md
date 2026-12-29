@@ -59,6 +59,6 @@ If you got Burnout from the Apple App Store or Google Play, this agreement is wi
 
 ## Law and changes to these terms
 
-The law of the United States and of the state where the operator is based applies, together with any consumer protection of the country where you live that cannot be set aside.
+The law of the State of California, United States, applies, together with any consumer protection of the country where you live that cannot be set aside.
 
 If we make an important change to these terms, we will publish it here with a new date and tell you in the app or by email before it takes effect. If you do not agree, you can stop using Burnout and delete your account.
