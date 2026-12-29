@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { PNG } from 'pngjs';
 import {
-  adb, attach, back, focus, inApp, input, launch, nativeFind, nativeTap, out, pid,
+  adb, attach, back, focus, inApp, input, launch, nativeFind, nativeNodes, nativeTap, out, pid,
   pkg, readData, screenshot, shell, until,
 } from './device.mjs';
 import { updates } from './ota.mjs';
@@ -138,7 +138,10 @@ async function navigation(page, originalPid) {
   await back();
   await page.see(/Workout days/);
   await back();
-  await until('root Back to launcher', launcher);
+  // Focus changes before the first launcher frame. Wait for visible home-screen
+  // content in an idle UIAutomator window before capturing the screenshot.
+  await until('drawn launcher after root Back', () => launcher() && nativeNodes().some(node =>
+    /launcher/i.test(node.package) && (node.id || node.description || node.text)));
   screenshot('root-back');
   assert.equal(pid(), originalPid, 'Back killed or restarted Burnout');
 }
@@ -164,25 +167,23 @@ async function workoutAndNavigation() {
   }
 }
 
-async function widget() {
-  // Launcher widget galleries vary between system image revisions.
-  input('keyevent', 'HOME');
-  await until('launcher', launcher);
-  const [, w, h] = shell('wm', 'size').match(/(\d+)x(\d+)/);
-  const x = Math.round(w / 2), y = Math.round(h * 0.46);
-  input('swipe', x, y, x, y, 1200);
-  await nativeTap(/^Widgets$/i);
-  await nativeTap(/^Search/i);
-  input('text', 'Burnout');
-  await until('Burnout in widget gallery', () => nativeFind(/^Burnout$/));
-  input('keyevent', 'ESCAPE');
-  await nativeTap(/^Burnout$/);
-  await nativeTap(/workout history/i);
-  await nativeTap(/^Add\b/i);
-  await until('bound history widget', () => /provider=.*burnout.*HistoryWidget/i.test(shell('dumpsys', 'appwidget')));
-  await until('rendered widget', () => nativeFind(/1 day streak\./i));
-  assert.ok(launcher());
-  screenshot('13-widgets');
+function widgets() {
+  const host = `${pkg}.plugin.test`;
+  adb(['install', '-t', `${process.env.RUNNER_TEMP}/device/widgets.apk`], { timeout: 20000 });
+  const report = adb([
+    'shell', 'am', 'instrument', '-w', '-r', '-e', 'class', `${pkg}.plugin.WidgetRenderingTest`,
+    `${host}/androidx.test.runner.AndroidJUnitRunner`,
+  ], { timeout: 40000 });
+  writeFileSync(`${out}/widgets.txt`, report);
+  console.log(report);
+  // am can exit zero for failed assertions and for an empty test suite.
+  assert.match(report, /^OK \(2 tests\)\s*$/m);
+  assert.match(report, /^INSTRUMENTATION_CODE: -1\s*$/m);
+  for (const name of ['13-widgets', 'widgets-empty', 'widgets-done', 'widgets-pending', 'widgets-digits', 'widgets-expired']) {
+    const bytes = adb(['exec-out', 'run-as', host, 'cat', `files/${name}.png`], { encoding: 'buffer' });
+    PNG.sync.read(bytes);
+    writeFileSync(`${out}/${name}.png`, bytes);
+  }
 }
 
 function checkPixels(bytes) {
@@ -236,8 +237,8 @@ switch (check) {
   case 'crashes':
     assertNoCrash();
     break;
-  case 'widget':
-    await widget();
+  case 'widgets':
+    widgets();
     break;
   case 'release':
     await release();

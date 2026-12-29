@@ -27,6 +27,10 @@ case "$1" in
     # while both native targets share the host build and toolchain.
     "${build[@]}" --debug --target aarch64 --split-per-abi
     cp "$outputs"/apk/x86_64/debug/*.apk "$dist/burnout.apk"
+    # Library instrumentation is self-contained. Ship it with the debug device inputs.
+    (cd src-tauri/gen/android && ./gradlew :tauri-plugin-burnout:assembleDebugAndroidTest)
+    cp crates/plugin/android/build/outputs/apk/androidTest/debug/*.apk "$dist/widgets.apk"
+    apksigner verify "$dist/widgets.apk"
     ;;
   release)
     # Use the app's release signing configuration and R8.

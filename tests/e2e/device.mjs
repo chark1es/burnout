@@ -84,7 +84,7 @@ export function nativeNodes() {
     const [l, t, r, b] = attr('bounds').match(/\d+/g)?.map(Number) || [];
     if (r > l && b > t) {
       nodes.push({
-        text: attr('text'), description: attr('content-desc'), id: attr('resource-id'),
+        package: attr('package'), text: attr('text'), description: attr('content-desc'), id: attr('resource-id'),
         x: Math.round((l + r) / 2), y: Math.round((t + b) / 2),
       });
     }

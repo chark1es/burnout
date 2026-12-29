@@ -20,10 +20,6 @@ run_check() {
   echo "$name finished after $((SECONDS - start))s (exit $status)"
   if (( status == 0 )); then return; fi
 
-  if [[ "$name" == widget ]]; then
-    echo "::warning::Optional history widget failed (exit $status)"
-    return
-  fi
   failures+=("$name (exit $status)")
   timeout 8 adb exec-out screencap -p > "artifacts/android/$name-failure.png" &
   local screen=$!
@@ -35,8 +31,8 @@ run_check() {
 # OTA has four launches and may also wait for a 45s update check.
 run_check workout-navigation 220
 run_check ota 180
+run_check widgets 60
 run_check crashes 20
-run_check widget 65
 if (( ${#failures[@]} )); then
   printf '::error::Android check failed: %s\n' "${failures[@]}"
   exit 1

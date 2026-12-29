@@ -50,28 +50,13 @@ internal object Widgets {
     @Synchronized
     fun refresh(context: Context) {
         val manager = AppWidgetManager.getInstance(context)
-        val data = runCatching { JSONObject(store(context).getString("snapshot", null) ?: "{}") }.getOrNull()
         val today = LocalDate.now()
+        val renderer = Renderer(context, today)
         var installed = false
         for (provider in listOf(StreakWidget::class.java, HistoryWidget::class.java)) {
-            val wide = provider == HistoryWidget::class.java
             for (id in manager.getAppWidgetIds(ComponentName(context, provider))) {
                 installed = true
-                val views = RemoteViews(context.packageName, R.layout.widget)
-                views.setOnClickPendingIntent(R.id.widget, openBurnout(context))
-                val days = data?.optJSONObject("days")
-                val streak = data?.optJSONObject("streak_by_day")?.optJSONObject(today.toString())
-                val count = streak?.optInt("n") ?: 0
-                if (days != null && (count > 0 || days.length() > 0)) {
-                    val done = streak?.optBoolean("done") == true
-                    val bitmap = draw(context, manager.getAppWidgetOptions(id), wide, count, done, today, days,
-                        data.optString("week_start") == "sunday")
-                    views.setViewVisibility(R.id.empty, View.GONE)
-                    views.setViewVisibility(R.id.content, View.VISIBLE)
-                    views.setImageViewBitmap(R.id.content, bitmap)
-                    views.setContentDescription(R.id.content, "$count day streak. ${status(done)}.")
-                }
-                manager.updateAppWidget(id, views)
+                manager.updateAppWidget(id, renderer.views(provider, manager.getAppWidgetOptions(id)))
             }
         }
         val alarm = context.getSystemService(AlarmManager::class.java)!!
@@ -83,6 +68,34 @@ internal object Widgets {
         } else alarm.cancel(change)
     }
 
+    // Read one consistent snapshot for every size and both providers.
+    class Renderer(private val context: Context, private val today: LocalDate) {
+        private val data = runCatching { JSONObject(store(context).getString("snapshot", null) ?: "{}") }.getOrNull()
+
+        fun views(provider: Class<out StreakWidget>, options: Bundle): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.widget)
+            views.setOnClickPendingIntent(R.id.widget, openBurnout(context))
+            val days = data?.optJSONObject("days")
+            val streak = data?.optJSONObject("streak_by_day")?.optJSONObject(today.toString())
+            val count = streak?.optInt("n") ?: 0
+            if (days == null || (count == 0 && days.length() == 0)) {
+                // A host may reapply these actions to an already populated layout.
+                views.setViewVisibility(R.id.empty, View.VISIBLE)
+                views.setViewVisibility(R.id.content, View.GONE)
+                views.setImageViewResource(R.id.content, 0)
+                return views
+            }
+            val done = streak?.optBoolean("done") == true
+            val wide = provider == HistoryWidget::class.java
+            val bitmap = draw(context, options, wide, count, done, today, days, data.optString("week_start") == "sunday")
+            views.setViewVisibility(R.id.empty, View.GONE)
+            views.setViewVisibility(R.id.content, View.VISIBLE)
+            views.setImageViewBitmap(R.id.content, bitmap)
+            views.setContentDescription(R.id.content, "$count day streak. ${status(done)}.")
+            return views
+        }
+    }
+
     private fun status(done: Boolean) = if (done) "Done today" else "Log a set today"
 
     private fun draw(context: Context, options: Bundle, wide: Boolean, count: Int, done: Boolean,
@@ -91,7 +104,7 @@ internal object Widgets {
         val w = if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH
         val h = if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT
         val width = (options.getInt(w, if (wide) 250 else 110) - 20).coerceIn(60, 480).toFloat()
-        val height = (options.getInt(h, 104) - 20).coerceIn(44, 185).toFloat()
+        val height = (options.getInt(h, 80) - 20).coerceIn(44, 185).toFloat()
         // Cap pixel count even on high-density screens to stay within RemoteViews limits.
         val scale = context.resources.displayMetrics.density.coerceAtMost(2.0f)
         val bitmap = Bitmap.createBitmap((width * scale).toInt(), (height * scale).toInt(), Bitmap.Config.ARGB_8888)
