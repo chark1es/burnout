@@ -24,6 +24,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.xmlpull.v1.XmlPullParser
 
 class WidgetRenderingTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -50,7 +51,11 @@ class WidgetRenderingTest {
         val info = pm.getReceiverInfo(ComponentName(context, provider), PackageManager.GET_META_DATA)
         val xml = requireNotNull(info.loadXmlMetaData(pm, AppWidgetManager.META_DATA_APPWIDGET_PROVIDER))
         return xml.use {
-            it.nextTag()
+            // Binary XML reports START_DOCUMENT first, which nextTag() rejects.
+            do {
+                val event = it.next()
+                check(event != XmlPullParser.END_DOCUMENT) { "Empty provider XML" }
+            } while (event != XmlPullParser.START_TAG)
             fun dp(attr: Int): Int {
                 val values = context.resources.obtainAttributes(xml, intArrayOf(attr))
                 val value = values.getDimension(0, 0f)
