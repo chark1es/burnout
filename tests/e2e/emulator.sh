@@ -86,6 +86,21 @@ for setting in window_animation_scale transition_animation_scale animator_durati
   wait_for_shell '' settings put global "$setting" 0
 done
 
+# Avoid store updates, account sync and indexing on this disposable AVD.
+# Keep Play services, launcher, WebView, IME, permissions and health intact.
+timeout -k 2 15 adb shell '
+  pm list packages -e --user 0 | while read -r entry; do
+    name=${entry#package:}
+    case "$name" in
+      com.android.vending|com.google.android.syncadapters.contacts|com.google.android.syncadapters.calendar|\
+      com.google.android.googlequicksearchbox|com.google.android.apps.photos|com.google.android.gm|\
+      com.google.android.apps.maps|com.google.android.apps.wellbeing)
+        pm disable-user --user 0 "$name" </dev/null || echo "Could not disable $name"
+        ;;
+    esac
+  done
+' || echo "::warning::Could not finish disabling optional Google apps"
+
 bash tests/e2e/run-android.sh "$1" &
 checks=$!
 status=0

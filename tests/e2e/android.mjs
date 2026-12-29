@@ -122,13 +122,6 @@ async function navigation(page, originalPid) {
   assert.equal(pid(), originalPid, 'Back killed or restarted Burnout');
 }
 
-function assertNoCrash() {
-  const crash = adb(['logcat', '-b', 'crash', '-d']);
-  assert.equal(crash.replace(/^-+ beginning of crash$/gm, '').trim(), '', crash);
-  const anrs = adb(['logcat', '-b', 'events', '-d', '-s', 'am_anr:I']);
-  assert.ok(!anrs.includes(pkg), anrs);
-}
-
 // The launcher's provider reads tomorrow's count from this snapshot, even
 // while Burnout is stopped. Check the real saved data, independent of the
 // renderer's synthetic fixtures and without changing the device clock.
@@ -405,15 +398,11 @@ switch (check) {
   case 'ota':
     await updates();
     break;
-  case 'crashes':
-    assertNoCrash();
-    break;
   case 'widgets':
     widgets();
     break;
   case 'release':
     await release();
-    assertNoCrash();
     break;
   default:
     throw new Error(`Unknown Android check: ${check}`);

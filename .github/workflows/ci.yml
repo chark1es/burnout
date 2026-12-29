@@ -250,6 +250,9 @@ jobs:
       - name: Cold boot and exercise ${{ matrix.variant }} on Android
         timeout-minutes: 19
         run: bash tests/e2e/emulator.sh ${{ matrix.variant }}
+      - name: Check ANR classification against sample traces
+        if: ${{ !cancelled() && matrix.variant == 'debug' }}
+        run: node --test tests/e2e/anr.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
