@@ -1,7 +1,7 @@
 use crate::storage::Result;
 use reqwest::{Client, Method, Url, redirect::Policy};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_burnout::{read_token, store_token};
 use tokio::sync::Mutex;
@@ -10,10 +10,137 @@ const LIMIT: usize = 24 * 1024 * 1024;
 const NETWORK: &str = "Could not reach Burnout. Check your connection.";
 const RESPONSE: &str = "Could not read the server response.";
 
-// Serialize requests with forget and wipe so a late response cannot replace a
-// new session or sign a user back in after clearing the device.
+static CLIENT: LazyLock<Result<Client>> = LazyLock::new(|| {
+    Client::builder()
+        .use_rustls_tls()
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(75))
+        .build()
+        .map_err(|_| NETWORK.into())
+});
+
+trait TokenStore {
+    async fn read(&self) -> Result<Option<String>>;
+    async fn login(&self, user_id: String, token: &str) -> Result<()>;
+    async fn clear(&self) -> Result<()>;
+}
+
+impl TokenStore for AppHandle {
+    async fn read(&self) -> Result<Option<String>> {
+        read_token(self).await
+    }
+
+    async fn login(&self, user_id: String, token: &str) -> Result<()> {
+        // Both login and wipe take the session lock before the saves lock.
+        let saves = self.state::<crate::Saves>();
+        let _guard = saves.0.lock().await;
+        let dir = crate::directory(self)?;
+        crate::blocking(move || crate::storage::initialize_sync(&dir, user_id)).await?;
+        store_token(self, Some(token)).await
+    }
+
+    async fn clear(&self) -> Result<()> {
+        store_token(self, None).await
+    }
+}
+
 #[derive(Default)]
-pub struct Account(pub Mutex<()>);
+struct Session {
+    generation: u64,
+    // None means unread. Cache a signed-out result too, until the next login.
+    cached: Option<Option<String>>,
+}
+
+impl Session {
+    async fn token(&mut self, store: &impl TokenStore) -> Result<Option<&str>> {
+        if self.cached.is_none() {
+            self.cached = Some(store.read().await?);
+        }
+        Ok(self.cached.as_ref().and_then(|t| t.as_deref()))
+    }
+
+    async fn forget(&mut self, store: &impl TokenStore) -> Result<()> {
+        // Invalidate outstanding replies even if native deletion fails.
+        self.generation += 1;
+        self.cached = Some(None);
+        store.clear().await
+    }
+}
+
+#[derive(Default)]
+pub struct Account(Mutex<Session>);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Login,
+    Logout,
+    Request,
+}
+
+impl Account {
+    async fn exchange<F: Future<Output = Result<(u16, Value)>>>(
+        &self,
+        store: &impl TokenStore,
+        action: Action,
+        send: impl FnOnce(Option<String>) -> F,
+    ) -> Result<Value> {
+        let (generation, token) = {
+            let mut session = self.0.lock().await;
+            // The newest login/logout attempt supersedes any earlier one,
+            // regardless of the order in which the network replies arrive.
+            if action != Action::Request {
+                session.generation += 1;
+            }
+            let token = if action == Action::Login {
+                None
+            } else {
+                session.token(store).await?.map(str::to_owned)
+            };
+            (session.generation, token)
+        };
+
+        let authenticated = token.is_some();
+        let (status, mut value) = send(token).await?;
+        let returned_token = value
+            .as_object_mut()
+            .and_then(|object| object.remove("token"));
+        let success = (200..300).contains(&status);
+        {
+            let mut session = self.0.lock().await;
+            if generation != session.generation {
+                // Never return another account's data or a stale signed_out to the UI.
+                return Err("The account changed during the request.".into());
+            }
+            if action == Action::Login && success {
+                let token = returned_token
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .filter(|token| {
+                        !token.is_empty()
+                            && token.len() <= 4096
+                            && token.bytes().all(|b| b.is_ascii_graphic())
+                    })
+                    .ok_or(RESPONSE)?;
+                let user_id = value["user"]["id"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or(RESPONSE)?;
+                store.login(user_id.to_owned(), token).await?;
+                session.generation += 1;
+                session.cached = Some(Some(token.to_owned()));
+            } else if (action == Action::Logout && success)
+                || (authenticated && status == 401 && value["error"]["code"] == "signed_out")
+            {
+                session.forget(store).await?;
+            }
+        }
+        // Move even a large sync page into the envelope without cloning the tree.
+        let mut reply = json!({"status":status});
+        reply["body"] = value;
+        Ok(reply)
+    }
+}
 
 fn origin(base: &str) -> Option<Url> {
     let url = Url::parse(base).ok()?;
@@ -64,17 +191,15 @@ fn endpoint(base: &Url, path: &str) -> Result<Url> {
 #[tauri::command]
 pub async fn account_info(app: AppHandle) -> Result<Value> {
     let account = app.state::<Account>();
-    let _guard = account.0.lock().await;
     let configured = configured().is_some();
-    let signed_in = configured && read_token(&app).await?.is_some();
+    let signed_in = configured && account.0.lock().await.token(&app).await?.is_some();
     Ok(json!({ "configured":configured,"signed_in":signed_in }))
 }
 
 #[tauri::command]
 pub async fn account_forget(app: AppHandle) -> Result<()> {
     let account = app.state::<Account>();
-    let _guard = account.0.lock().await;
-    store_token(&app, None).await
+    account.0.lock().await.forget(&app).await
 }
 
 #[tauri::command]
@@ -85,7 +210,6 @@ pub async fn account_request(
     body: Option<Value>,
 ) -> Result<Value> {
     let account = app.state::<Account>();
-    let _guard = account.0.lock().await;
     let url = endpoint(&configured().ok_or("Accounts are unavailable.")?, &path)?;
     let method = match method.as_str() {
         "GET" => Method::GET,
@@ -98,20 +222,29 @@ pub async fn account_request(
     let logout = (method == Method::POST
         && matches!(url.path(), "/v1/auth/logout" | "/v1/auth/logout-all"))
         || (method == Method::DELETE && url.path() == "/v1/me");
-    let client = Client::builder()
-        .use_rustls_tls()
-        .redirect(Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(75))
-        .build()
-        .map_err(|_| NETWORK)?;
+    let action = if login {
+        Action::Login
+    } else if logout {
+        Action::Logout
+    } else {
+        Action::Request
+    };
+    account
+        .exchange(&app, action, |token| send_request(method, url, body, token))
+        .await
+}
+
+async fn send_request(
+    method: Method,
+    url: Url,
+    body: Option<Value>,
+    token: Option<String>,
+) -> Result<(u16, Value)> {
+    let client = CLIENT.as_ref().map_err(Clone::clone)?;
     let mut request = client
         .request(method, url)
         .header("X-Burnout-Client", "app")
         .header("Accept", "application/json");
-    if !login && let Some(token) = read_token(&app).await? {
-        request = request.bearer_auth(token);
-    }
     if let Some(body) = body {
         let bytes = serde_json::to_vec(&body).map_err(|_| "Invalid request.")?;
         if bytes.len() > LIMIT {
@@ -120,6 +253,9 @@ pub async fn account_request(
         request = request
             .header("Content-Type", "application/json")
             .body(bytes);
+    }
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
     }
     let mut response = request.send().await.map_err(|_| NETWORK)?;
     let status = response.status();
@@ -133,45 +269,236 @@ pub async fn account_request(
         }
         bytes.extend_from_slice(&chunk);
     }
-    let mut value = if bytes.is_empty() {
+    let value = if bytes.is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(&bytes).map_err(|_| RESPONSE)?
     };
-    let token = value
-        .as_object_mut()
-        .and_then(|object| object.remove("token"));
-    if login && status.is_success() {
-        let token = token
-            .as_ref()
-            .and_then(Value::as_str)
-            .filter(|token| {
-                !token.is_empty()
-                    && token.len() <= 4096
-                    && token.bytes().all(|b| b.is_ascii_graphic())
-            })
-            .ok_or(RESPONSE)?;
-        let user_id = value["user"]["id"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or(RESPONSE)?
-            .to_owned();
-        let saves = app.state::<crate::Saves>();
-        let _guard = saves.0.lock().await;
-        let dir = crate::directory(&app)?;
-        crate::blocking(move || crate::storage::initialize_sync(&dir, user_id)).await?;
-        store_token(&app, Some(token)).await?;
-    } else if (logout && status.is_success())
-        || (status.as_u16() == 401 && value["error"]["code"] == "signed_out")
-    {
-        store_token(&app, None).await?;
-    }
-    Ok(json!({"status":status.as_u16(),"body":value}))
+    Ok((status.as_u16(), value))
+}
+
+#[tauri::command]
+pub async fn wipe_account_data(app: AppHandle) -> Result<()> {
+    let account = app.state::<Account>();
+    let mut session = account.0.lock().await;
+    let saves = app.state::<crate::Saves>();
+    let _guard = saves.0.lock().await;
+    let token = session.forget(&app).await;
+    let dir = crate::directory(&app)?;
+    let device = tauri_plugin_burnout::clear_device_data(&app).await;
+    crate::blocking(move || crate::storage::wipe(&dir)).await?;
+    token.and(device)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+    use tauri::async_runtime::block_on;
+
+    #[derive(Default)]
+    struct FakeStore {
+        saved: RefCell<Option<String>>,
+        reads: Cell<usize>,
+        logins: RefCell<Vec<String>>,
+        clears: Cell<usize>,
+        fail_read: Cell<bool>,
+    }
+
+    impl TokenStore for FakeStore {
+        async fn read(&self) -> Result<Option<String>> {
+            self.reads.set(self.reads.get() + 1);
+            if self.fail_read.replace(false) {
+                return Err("locked".into());
+            }
+            Ok(self.saved.borrow().clone())
+        }
+
+        async fn login(&self, user_id: String, token: &str) -> Result<()> {
+            self.logins.borrow_mut().push(user_id);
+            self.saved.replace(Some(token.to_owned()));
+            Ok(())
+        }
+
+        async fn clear(&self) -> Result<()> {
+            self.clears.set(self.clears.get() + 1);
+            self.saved.replace(None);
+            Ok(())
+        }
+    }
+
+    fn login_reply(user: &str) -> (u16, Value) {
+        (
+            200,
+            json!({"user":{"id":user}, "token":format!("test-{user}")}),
+        )
+    }
+
+    fn signed_out() -> (u16, Value) {
+        (401, json!({"error":{"code":"signed_out"}}))
+    }
+
+    #[test]
+    fn late_replies_cannot_change_a_new_login_or_reach_the_ui() {
+        block_on(async {
+            for (action, reply) in [
+                (Action::Request, signed_out()),
+                (Action::Request, (200, json!({"private":"previous user"}))),
+                (Action::Logout, (204, Value::Null)),
+                (Action::Login, login_reply("older")),
+            ] {
+                let account = Account::default();
+                let store = FakeStore::default();
+                store.saved.replace(Some("previous".into()));
+                // Complete the second request while the first is still on the wire.
+                let stale = account
+                    .exchange(&store, action, async |token| {
+                        assert!(account.0.try_lock().is_ok());
+                        assert_eq!(token.is_none(), action == Action::Login);
+                        let login = account
+                            .exchange(&store, Action::Login, |token| async move {
+                                assert!(token.is_none());
+                                Ok(login_reply("new"))
+                            })
+                            .await?;
+                        assert_eq!(login, json!({"status":200,"body":{"user":{"id":"new"}}}));
+                        Ok(reply)
+                    })
+                    .await;
+                assert!(stale.is_err());
+                assert_eq!(store.clears.get(), 0);
+                assert_eq!(&*store.logins.borrow(), &["new"]);
+                assert_eq!(store.saved.borrow().as_deref(), Some("test-new"));
+                assert_eq!(
+                    account.0.lock().await.token(&store).await.unwrap(),
+                    Some("test-new")
+                );
+                assert_eq!(store.reads.get(), usize::from(action != Action::Login));
+            }
+        })
+    }
+
+    #[test]
+    fn login_commit_invalidates_requests_started_during_login() {
+        block_on(async {
+            let account = Account::default();
+            let store = FakeStore::default();
+            store.saved.replace(Some("previous".into()));
+            let (resume, wait) = tokio::sync::oneshot::channel();
+            let mut login = std::pin::pin!(account.exchange(&store, Action::Login, |_| async {
+                wait.await.unwrap();
+                Ok(login_reply("new"))
+            }));
+            // Pause the login after it took its generation, before its HTTP reply.
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(login.as_mut().poll(&mut cx).is_pending());
+            assert!(account.0.try_lock().is_ok());
+            let old = account
+                .exchange(&store, Action::Request, async |token| {
+                    assert_eq!(token.as_deref(), Some("previous"));
+                    resume.send(()).unwrap();
+                    login.await?;
+                    Ok(signed_out())
+                })
+                .await;
+            assert!(old.is_err());
+            assert_eq!(store.clears.get(), 0);
+            assert_eq!(store.saved.borrow().as_deref(), Some("test-new"));
+        })
+    }
+
+    #[test]
+    fn forget_or_wipe_invalidates_a_pending_login_even_when_already_signed_out() {
+        block_on(async {
+            let account = Account::default();
+            let store = FakeStore::default();
+            let stale = account
+                .exchange(&store, Action::Login, |_| async {
+                    account.0.try_lock().unwrap().forget(&store).await?;
+                    Ok(login_reply("older"))
+                })
+                .await;
+            assert!(stale.is_err());
+            assert!(store.logins.borrow().is_empty());
+            assert!(
+                account
+                    .0
+                    .lock()
+                    .await
+                    .token(&store)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(store.reads.get(), 0);
+        })
+    }
+
+    #[test]
+    fn concurrent_requests_read_once_and_sign_out_while_an_estimate_is_pending() {
+        block_on(async {
+            for (action, reply) in [
+                (Action::Logout, (204, Value::Null)),
+                (Action::Request, signed_out()),
+            ] {
+                let account = Account::default();
+                let store = FakeStore::default();
+                store.saved.replace(Some("previous".into()));
+                let estimate = account
+                    .exchange(&store, Action::Request, async |token| {
+                        assert!(account.0.try_lock().is_ok());
+                        assert_eq!(token.as_deref(), Some("previous"));
+                        account
+                            .exchange(&store, Action::Request, |token| async move {
+                                assert_eq!(token.as_deref(), Some("previous"));
+                                Ok((200, json!({"token":"unexpected"})))
+                            })
+                            .await
+                            .map(|response| assert_eq!(response["body"], json!({})))?;
+                        account
+                            .exchange(&store, action, |token| async move {
+                                assert_eq!(token.as_deref(), Some("previous"));
+                                Ok(reply)
+                            })
+                            .await?;
+                        Ok((200, json!({})))
+                    })
+                    .await;
+                assert!(estimate.is_err());
+                assert!(
+                    account
+                        .0
+                        .lock()
+                        .await
+                        .token(&store)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(store.clears.get(), 1);
+                assert_eq!(store.reads.get(), 1);
+            }
+        })
+    }
+
+    #[test]
+    fn retry_failed_read_but_cache_absence_until_restart() {
+        block_on(async {
+            let store = FakeStore::default();
+            store.fail_read.set(true);
+            let mut session = Session::default();
+            assert!(session.token(&store).await.is_err());
+            assert!(session.token(&store).await.unwrap().is_none());
+            store.saved.replace(Some("restored".into()));
+            assert!(session.token(&store).await.unwrap().is_none());
+            assert_eq!(store.reads.get(), 2);
+            assert_eq!(
+                Session::default().token(&store).await.unwrap(),
+                Some("restored")
+            );
+        })
+    }
+
     #[test]
     fn only_api_routes_on_the_configured_origin() {
         let base = origin("https://api.example.org/v1").unwrap();

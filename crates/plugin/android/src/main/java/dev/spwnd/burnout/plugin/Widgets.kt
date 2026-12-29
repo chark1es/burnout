@@ -21,16 +21,17 @@ import java.time.ZoneId
 import org.json.JSONObject
 
 open class StreakWidget : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = Widgets.refresh(context)
-    override fun onDisabled(context: Context) = Widgets.refresh(context)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
+        receiveOnIO { Widgets.refresh(context) }
+    override fun onDisabled(context: Context) = receiveOnIO { Widgets.refresh(context) }
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
-        Widgets.refresh(context)
+        receiveOnIO { Widgets.refresh(context) }
 }
 
 class HistoryWidget : StreakWidget()
 
 class DayChanged : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) = Widgets.refresh(context)
+    override fun onReceive(context: Context, intent: Intent) = receiveOnIO { Widgets.refresh(context) }
 }
 
 internal object Widgets {

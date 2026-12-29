@@ -33,7 +33,10 @@ private final class SystemAppearance: UIView {
 
 @objc(BurnoutPlugin)
 final class BurnoutPlugin: Plugin {
-    let health = HKHealthStore.isHealthDataAvailable() ? HKHealthStore() : nil
+    // Tauri invokes commands on its serial IPC queue. Initialize HealthKit there
+    // and isolate blocking Keychain calls so they don't delay other commands.
+    lazy var health = HKHealthStore.isHealthDataAvailable() ? HKHealthStore() : nil
+    private let credentials = DispatchQueue(label: "dev.spwnd.burnout.keychain", qos: .userInitiated)
     @MainActor lazy var sheets = FileSheets()
     private let notifications = UNUserNotificationCenter.current()
     private let restID = "dev.spwnd.burnout.rest"
@@ -41,6 +44,10 @@ final class BurnoutPlugin: Plugin {
 
     override init() {
         super.init()
+        DispatchQueue.global(qos: .utility).async { Self.excludeUpdatesFromBackup() }
+    }
+
+    private static func excludeUpdatesFromBackup() {
         // Workouts stay in the encrypted system backup so a new phone keeps the history.
         // Downloaded interface bundles can be fetched again, so they are left out.
         do {
@@ -101,17 +108,21 @@ final class BurnoutPlugin: Plugin {
     // from the host may read/write credentials or clear the widget container.
     @objc func readToken(_ invoke: Invoke) {
         guard !invoke.isContextual else { return invoke.reject("Unavailable.") }
-        do { invoke.resolve(Credential(token: try Session.read())) }
-        catch { invoke.reject("Could not read the session.") }
+        credentials.async {
+            do { invoke.resolve(Credential(token: try Session.read())) }
+            catch { invoke.reject("Could not read the session.") }
+        }
     }
 
     @objc func storeToken(_ invoke: Invoke) {
         guard !invoke.isContextual else { return invoke.reject("Unavailable.") }
-        do {
-            let args = try invoke.parseArgs(Credential.self)
-            try Session.write(args.token)
-            invoke.resolve()
-        } catch { invoke.reject("Could not save the session.") }
+        credentials.async {
+            do {
+                let args = try invoke.parseArgs(Credential.self)
+                try Session.write(args.token)
+                invoke.resolve()
+            } catch { invoke.reject("Could not save the session.") }
+        }
     }
 
     @objc func clearDeviceData(_ invoke: Invoke) {
@@ -120,15 +131,17 @@ final class BurnoutPlugin: Plugin {
             return invoke.reject("Widget storage unavailable.")
         }
         defaults.removeObject(forKey: "widget_snapshot")
+        let files = FileManager.default
+        let exports = files.temporaryDirectory.appendingPathComponent("burnout-exports")
+        let cleared: Bool
+        do {
+            if files.fileExists(atPath: exports.path) { try files.removeItem(at: exports) }
+            cleared = true
+        } catch { cleared = false }
         DispatchQueue.main.async {
             self.clearRest()
             WidgetCenter.shared.reloadTimelines(ofKind: "dev.spwnd.burnout.widget")
-            let files = FileManager.default
-            let exports = files.temporaryDirectory.appendingPathComponent("burnout-exports")
-            do {
-                if files.fileExists(atPath: exports.path) { try files.removeItem(at: exports) }
-                invoke.resolve()
-            } catch { invoke.reject("Could not clear exports.") }
+            if cleared { invoke.resolve() } else { invoke.reject("Could not clear exports.") }
         }
     }
 

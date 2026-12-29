@@ -25,6 +25,8 @@ private const val fileLimit = 20 * 1024 * 1024
 class BurnoutPlugin(private val host: Activity) : Plugin(host) {
     private val context = host.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // Keep timer revisions, permission replies and cancellation in order off the UI thread.
+    private val timers = Dispatchers.IO.limitedParallelism(1)
     private var generation = 0
     private var requesting: Int? = null
 
@@ -53,7 +55,7 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun clearDeviceData(invoke: Invoke) {
-        scope.launch {
+        scope.launch(timers) {
             generation++
             try {
                 RestReceiver.cancel(context)
@@ -77,12 +79,17 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun healthRequest(invoke: Invoke) {
-        scope.launch {
-            val status = withContext(Dispatchers.IO) { Health.status(context) }
+        scope.launch(Dispatchers.IO) {
+            val status = Health.status(context)
             if (status in setOf("unavailable", "needs_install", "granted")) {
                 invoke.resolve(JSObject().put("status", status))
             } else {
-                try { startActivityForResult(invoke, Health.request(host), "afterHealth") }
+                try {
+                    val request = Health.request(context)
+                    withContext(Dispatchers.Main.immediate) {
+                        startActivityForResult(invoke, request, "afterHealth")
+                    }
+                }
                 catch (_: Exception) { invoke.resolve(JSObject().put("status", "unavailable")) }
             }
         }
@@ -103,7 +110,8 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
     fun healthOpenSettings(invoke: Invoke) {
         scope.launch {
             try {
-                host.startActivity(Health.settings(host))
+                val intent = withContext(Dispatchers.IO) { Health.settings(context) }
+                host.startActivity(intent)
                 invoke.resolve()
             } catch (_: Exception) { invoke.reject("Health Connect settings are unavailable.") }
         }
@@ -124,22 +132,26 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun timerSchedule(invoke: Invoke) {
-        scope.launch {
+        scope.launch(timers) {
             generation++
             RestReceiver.cancel(context)
             val prefs = context.getSharedPreferences("burnout_permissions", Context.MODE_PRIVATE)
             if (!permitted() && !prefs.getBoolean("notificationsAsked", false)) {
                 prefs.edit().putBoolean("notificationsAsked", true).apply()
                 requesting = generation
-                requestPermissionForAlias("notifications", invoke, "afterPermission")
+                withContext(Dispatchers.Main.immediate) {
+                    requestPermissionForAlias("notifications", invoke, "afterPermission")
+                }
             } else schedule(invoke, permitted())
         }
     }
 
     @PermissionCallback
     fun afterPermission(invoke: Invoke) {
-        schedule(invoke, requesting == generation && permitted())
-        requesting = null
+        scope.launch(timers) {
+            schedule(invoke, requesting == generation && permitted())
+            requesting = null
+        }
     }
 
     private fun schedule(invoke: Invoke, enabled: Boolean) {
@@ -152,7 +164,7 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun timerCancel(invoke: Invoke) {
-        scope.launch {
+        scope.launch(timers) {
             generation++
             RestReceiver.cancel(context)
             invoke.resolve()

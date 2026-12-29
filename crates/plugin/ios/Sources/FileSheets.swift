@@ -36,6 +36,12 @@ private struct Picked: Encodable { var contents: String? }
     private var pending: Invoke?
     private var exportDirectory: URL?
 
+    private func removeExport(_ directory: URL) {
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
     private func complete(_ controller: UIViewController, error: String? = nil,
                           shared: Bool = false, selection: URL? = nil) {
         guard controller === sheet, let reply = pending else { return }
@@ -43,19 +49,21 @@ private struct Picked: Encodable { var contents: String? }
         sheet = nil
         if let dir = exportDirectory {
             exportDirectory = nil
-            try? FileManager.default.removeItem(at: dir)
+            removeExport(dir)
         }
         if let error { return reply.reject(error) }
         if controller is UIActivityViewController { return reply.resolve(["shared": shared]) }
         guard let selection else { return reply.resolve(Picked()) }
-        DocumentRead(reply).start(selection)
+        DispatchQueue.global(qos: .userInitiated).async {
+            DocumentRead(reply).start(selection)
+        }
     }
 
     private func present(_ controller: UIViewController, _ invoke: Invoke, directory: URL? = nil) {
         guard pending == nil, let parent = invoke.presentingViewController(),
               parent.viewIfLoaded?.window != nil, parent.presentedViewController == nil,
               !parent.isBeingDismissed else {
-            if let directory { try? FileManager.default.removeItem(at: directory) }
+            if let directory { removeExport(directory) }
             return invoke.reject("Close the current sheet and try again.")
         }
         sheet = controller
@@ -107,6 +115,8 @@ private struct Picked: Encodable { var contents: String? }
 }
 
 private final class DocumentRead {
+    // Serialize cancellation and the potentially large JSON reply off the UI thread.
+    private let completion = DispatchQueue(label: "dev.spwnd.burnout.import", qos: .userInitiated)
     private var pending: Invoke?
     private let coordinator = NSFileCoordinator(filePresenter: nil)
     private static let limit = 20 * 1024 * 1024
@@ -114,7 +124,7 @@ private final class DocumentRead {
     init(_ invoke: Invoke) { pending = invoke }
 
     func start(_ url: URL) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+        completion.asyncAfter(deadline: .now() + 60) { [weak self] in
             guard let self, let invoke = self.pending else { return }
             self.pending = nil
             self.coordinator.cancel()
@@ -122,7 +132,7 @@ private final class DocumentRead {
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let contents = self.read(url)
-            DispatchQueue.main.async {
+            self.completion.async {
                 guard let invoke = self.pending else { return }
                 self.pending = nil
                 guard let contents else {

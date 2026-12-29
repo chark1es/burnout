@@ -114,19 +114,6 @@ async fn clear_sync(app: AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-async fn wipe_account_data(app: AppHandle) -> Result<()> {
-    let account = app.state::<account::Account>();
-    let _session = account.0.lock().await;
-    let saves = app.state::<Saves>();
-    let _guard = saves.0.lock().await;
-    let dir = directory(&app)?;
-    let token = tauri_plugin_burnout::store_token(&app, None).await;
-    let device = tauri_plugin_burnout::clear_device_data(&app).await;
-    blocking(move || storage::wipe(&dir)).await?;
-    token.and(device)
-}
-
-#[tauri::command]
 fn app_info(updates: tauri::State<'_, ota::Updates>) -> Value {
     let platform = if cfg!(target_os = "android") {
         "android"
@@ -162,7 +149,7 @@ pub fn run() {
             load_sync,
             save_sync,
             clear_sync,
-            wipe_account_data,
+            account::wipe_account_data,
             load_state,
             save_state,
             load_restore_point,
