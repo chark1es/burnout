@@ -26,7 +26,7 @@ finish() {
   if [[ "$booted" == true ]]; then
     timeout 15 adb exec-out screencap -p > "$out/final.png" &
     local screen=$!
-    timeout 15 adb logcat -b all -d > "$out/logcat.txt" &
+    timeout 15 adb logcat -b all -d | sed -E 's/[a-zA-Z0-9_-]{43}/[redacted]/g' > "$out/logcat.txt" &
     local logs=$!
     timeout 10 adb logcat -b crash -d > "$out/crash.txt" &
     local crash=$!

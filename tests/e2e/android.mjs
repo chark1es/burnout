@@ -5,6 +5,9 @@ import {
   adb, attach, back, focus, inApp, input, launch, nativeFind, nativeNodes, nativeTap, out, pid,
   pkg, readData, screenshot, shell, until,
 } from './device.mjs';
+import { ui } from './selectors.mjs';
+import { legacy, migrated } from './legacy.mjs';
+import { proxy } from './proxy.mjs';
 import { updates } from './ota.mjs';
 
 const active = () => readData('workouts/state.json').active;
@@ -24,11 +27,12 @@ async function firstSet() {
   await launch();
   const page = await attach();
   try {
-    await page.tap(/^Start my first workout/);
+    await page.tap(/^Continue without an account/);
+    await page.tap(/^Start workout/);
     await page.tap(/^Squat\b/);
     await page.tap(/^Log set/);
     await allowNotifications();
-    await page.see(/1 set so far/);
+    await page.see(/Undo/);
     const saved = await until('persisted rest timer', () => {
       const a = active();
       return a?.timer && a;
@@ -54,25 +58,21 @@ function reminder() {
 
 async function resume(page, saved) {
   await page.tap(/^Continue workout/);
-  await page.see(/1 set so far/);
-  await until('saved Squat set in the log', () => page.evaluate(() => {
-    const set = document.querySelector('.sets .line');
-    return set?.querySelector('span')?.innerText.trim().replace(/\s+/g, ' ') === '01 Squat' &&
-      set.querySelector('b')?.innerText.trim() === '10 reps';
-  }));
+  await until('saved Squat set in the log', () => page.evaluate(selector =>
+    document.querySelector(selector)?.getAttribute('aria-label') === 'Squat, 10', ui.set));
   assert.deepEqual(active(), saved);
-  await until('countdown matching the original deadline', () => page.evaluate(timer => {
-    const text = document.querySelector('[role=timer]')?.textContent;
+  await until('countdown matching the original deadline', () => page.evaluate(({ timer, selector }) => {
+    const text = document.querySelector(selector)?.textContent;
     if (!text) return false;
     const [m, s] = text.split(':').map(Number);
     const left = timer.duration_secs - (Date.now() - timer.started_at_ms) / 1000;
     return left > 0 && Math.abs(m * 60 + s - left) < 2;
-  }, saved.timer));
+  }, { timer: saved.timer, selector: ui.timer }));
   screenshot('resumed');
 
   // Force-stop cancels Android alarms. Log again to schedule a fresh reminder.
   await page.tap(/^Log set/);
-  await page.see(/2 sets so far/);
+  await until('both logged sets', () => page.evaluate(selector => document.querySelectorAll(selector).length === 2, ui.set));
   // Leave headroom for adb and the system launcher on two-core runners.
   for (let seconds = 75; seconds >= 30; seconds -= 15) {
     await page.tap(/^Subtract 15 seconds/);
@@ -86,57 +86,34 @@ async function resume(page, saved) {
   assert.ok(launcher());
   screenshot('background-reminder');
   await launch();
-  await page.see(/Ready for your next set\?/);
+  await page.see(/Ready for the next set/);
   await page.tap(/^Finish$/);
-  await page.tap(/^Back to Today/);
-  await page.see(/Workout days/);
+  await page.tap(/^Done$/);
+  await page.see(/Start workout/);
 }
 
 async function navigation(page, originalPid) {
   console.log('Testing Android Back after the system share sheet');
-  await page.tap(/^Settings$/);
-  await page.tap(/^Export backup/);
+  await page.tap(/^You$/);
+  await page.tap(/^Export and import/);
+  await page.tap(/^Export$/);
   // Export opens ACTION_SEND. Do not select Files or another share target.
   await until('system share sheet', () => /ChooserActivity|ResolverActivity|intentresolver/i.test(focus()));
   screenshot('share-sheet');
   await back();
-  await until('Settings after share', inApp);
-  await page.see(/Export backup/);
-  await page.tap(/^Back$/);
-  await page.tap(/^Exercises$/);
-  await page.tap(/^Squat\b/);
-  await page.tap(/^Edit animation/);
-  await page.see(/Add pose/);
-
-  const [x, y, scale] = await page.evaluate(async () => {
-    // The WebView is edge-to-edge under gesture and three-button navigation.
-    // Let the editor finish scrolling and apply the current system insets.
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    // DOTS in anim-ui/src/edit/stage.rs puts the near hand fifth.
-    const hand = document.querySelectorAll('.anim-canvas .anim-dot')[4].getBoundingClientRect();
-    return [hand.x + hand.width / 2, hand.y + hand.height / 2, devicePixelRatio];
-  });
-  const px = value => Math.round(value * scale);
-  input('swipe', px(x), px(y), px(x - 15), px(y - 60), 500);
-  await until('a recorded drag', () => page.evaluate(() =>
-    [...document.querySelectorAll('.anim-toolbar button')].some(b => b.innerText === 'Undo' && !b.disabled)));
+  await until('Burnout after share', inApp);
+  await page.see(/Import a file/);
   await back();
-  await page.see(/Keep editing/);
-  assert.ok(inApp());
-  await page.evaluate(() => document.querySelector('.anim-confirm').scrollIntoView({ block: 'center' }));
-  screenshot('back-guard');
+  await page.see(/Updates and about/);
   await back();
-  await until('Back dismissed the guard inside the editor', async () => {
-    const text = await page.text();
-    return text.includes('Add pose') && !text.includes('Keep editing');
-  });
-  assert.ok(inApp());
-  await page.tap(/^Save$/);
-  await page.see(/Edit animation/);
+  await page.see(/Start workout/);
+  await page.tap(/^Last workout/);
+  await page.tap(/^Edit set 1,/);
+  await page.see(/Delete set/);
   await back();
-  await page.see(/Recent/i);
+  await page.see(/Set 2/);
   await back();
-  await page.see(/Workout days/);
+  await page.see(/Start workout/);
   await back();
   // Focus changes before the first launcher frame. Wait for visible home-screen
   // content in an idle UIAutomator window before capturing the screenshot.
@@ -167,6 +144,166 @@ async function workoutAndNavigation() {
   }
 }
 
+const reset = () => assert.equal(shell('pm', 'clear', pkg), 'Success');
+
+async function fresh(check) {
+  reset();
+  await launch();
+  const page = await attach();
+  try {
+    await page.tap(/^Continue without an account/);
+    await check(page);
+  } finally {
+    page.close();
+  }
+}
+
+async function upgrade() {
+  reset();
+  // Install an actual v1 state, not an already converted backup. Do this
+  // before the first launch so no previous/recovery file can mask a failure.
+  const input = JSON.stringify(legacy);
+  adb(['shell', '-T', `run-as ${pkg} sh -c 'mkdir -p workouts && cat > workouts/state.json'`], { input });
+  await launch();
+  const page = await attach();
+  try {
+    await page.see(/Legacy curl/);
+    assert.equal(shell('run-as', pkg, 'cat', 'workouts/state.v1.json'), input);
+    migrated(readData('workouts/state.json'));
+    await page.tap(/^Moves$/);
+    await page.tap(/^Legacy curl/);
+    await page.see(/Adjust the figure/);
+    screenshot('upgraded');
+  } finally {
+    page.close();
+  }
+}
+
+async function keyboard(page) {
+  shell('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1');
+  await page.tap(/^Food$/);
+  await page.tap(/What did you eat/, ui.meal);
+  await until('Android IME open', () => page.evaluate(() => document.documentElement.classList.contains('kb')));
+  input('text', 'Toast');
+  await until('focused food field and enabled Next above IME', () => page.evaluate(ui => {
+    const text = document.querySelector(ui.meal);
+    const send = document.querySelector(ui.send);
+    const keyboard = parseFloat(document.documentElement.style.getPropertyValue('--keyboard'));
+    return keyboard > 100 && document.activeElement === text && text.value === 'Toast' && !send.disabled &&
+      [text, send].every(control => {
+        const r = control.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return r.y >= 0 && r.bottom <= innerHeight - keyboard + 1 && control.contains(hit);
+      });
+  }, ui));
+  screenshot('food-ime');
+  await back();
+  await until('IME dismissed without leaving Food', () => page.evaluate(ui =>
+    !document.documentElement.classList.contains('kb') &&
+    document.querySelector(ui.tab)?.textContent.trim() === 'Food' &&
+    document.querySelector(ui.meal)?.value === 'Toast', ui));
+  await page.tap(/^Next$/);
+  await page.see(/Add food/);
+  await back();
+  await page.see(/You enter the numbers/);
+  await back();
+  await page.see(/Start workout/);
+}
+
+async function editor(page) {
+  await page.tap(/^Moves$/);
+  await page.tap(/^Squat\b/);
+  await page.tap(/^Adjust the figure/);
+  await page.see(/Add pose/);
+  const [x, y, scale] = await page.evaluate(async ui => {
+    await Promise.allSettled(document.querySelector(ui.layer).getAnimations().map(a => a.finished));
+    const canvas = document.querySelector(ui.canvas);
+    canvas.scrollIntoView({ block: 'center' });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const hand = canvas.querySelectorAll(ui.dots)[4].getBoundingClientRect();
+    return [hand.x + hand.width / 2, hand.y + hand.height / 2, devicePixelRatio];
+  }, ui);
+  const px = v => Math.round(v * scale);
+  input('swipe', px(x), px(y), px(x - 15), px(y - 60), 500);
+  await until('drag recorded by editor', () => page.evaluate(selector =>
+    [...document.querySelector(selector).querySelectorAll('button')].some(b =>
+      b.innerText.trim() === 'Undo' && !b.disabled), ui.layer));
+  await back();
+  await page.see(/Discard your changes/);
+  await page.evaluate(selector => [...document.querySelectorAll(selector)]
+    .find(el => el.innerText.includes('Keep editing')).scrollIntoView({ block: 'center' }), ui.alert);
+  screenshot('back-guard');
+  await back();
+  await until('Back dismissed only the guard', async () => {
+    const text = await page.text();
+    return text.includes('Add pose') && !text.includes('Keep editing');
+  });
+  await page.tap(/^Save$/);
+  await page.see(/Adjust the figure/);
+  await back();
+  await until('Back to Moves', () => page.evaluate(ui =>
+    document.querySelector(ui.layer)?.querySelector(ui.tab)?.textContent.trim() === 'Moves', ui));
+  await back();
+  await page.see(/Start workout/);
+  assert.ok(inApp());
+}
+
+async function account() {
+  reset();
+  const email = 'android@example.org', password = 'AndroidTest7050';
+  // Start with an existing account. Only the APK signs in as a native client.
+  const result = await fetch('http://127.0.0.1:8080/v1/auth/register', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Burnout-Client': 'web' },
+    body: JSON.stringify({ email, password, device: 'CI' }), signal: AbortSignal.timeout(10000),
+  });
+  assert.ok(result.ok, 'Could not provision Android account: ' + result.status);
+  shell('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1');
+  // Forward to the real server. Keep only the disposable login value in
+  // runner memory for exact leak checks, never inject it into the WebView.
+  let session;
+  const relay = await proxy((_cookies, _headers, body) => {
+    if (body) session ||= JSON.parse(body).token;
+  }, 8082);
+  let page;
+  try {
+    await launch();
+    page = await attach();
+    await page.tap(/^Sign in$/);
+    for (const [type, value] of [['email', email], ['password', password]]) {
+      await page.tap(/.*/, ui[type]);
+      await until('keyboard for ' + type, () => page.evaluate(() => document.documentElement.classList.contains('kb')));
+      input('text', value);
+      await back();
+      await until('keyboard hidden', () => page.evaluate(() => !document.documentElement.classList.contains('kb')));
+    }
+    await page.tap(/^Sign in$/);
+    for (let launchNumber = 1; launchNumber <= 2; launchNumber++) {
+      await page.tap(/^You$/);
+      await page.see(/android@example\.org/);
+      await page.see(/Up to date/);
+      assert.ok(session?.length === 43, 'No native login response captured');
+      const snapshot = await page.evaluate(async () => ({
+        plain: JSON.stringify([localStorage, sessionStorage, document.cookie, document.body.innerText]),
+        databases: (await indexedDB.databases()).length,
+      }));
+      assert.equal(snapshot.databases, 0, 'Unexpected WebView database');
+      assert.ok(!snapshot.plain.includes(session) && !/Bearer |sk-or-/i.test(snapshot.plain), 'Secret in WebView');
+      const logs = adb(['logcat', '-b', 'all', '-d']);
+      assert.ok(!logs.includes(session), 'Native session in logcat');
+      if (launchNumber === 1) {
+        page.close();
+        shell('am', 'force-stop', pkg);
+        await launch();
+        page = await attach();
+      }
+    }
+    screenshot('signed-in');
+  } finally {
+    relay.close();
+    page?.close();
+  }
+}
+
 function widgets() {
   const host = `${pkg}.plugin.test`;
   adb(['install', '-t', `${process.env.RUNNER_TEMP}/device/widgets.apk`], { timeout: 20000 });
@@ -177,7 +314,7 @@ function widgets() {
   writeFileSync(`${out}/widgets.txt`, report);
   console.log(report);
   // am can exit zero for failed assertions and for an empty test suite.
-  assert.match(report, /^OK \(2 tests\)\s*$/m);
+  assert.match(report, /^OK \(3 tests\)\s*$/m);
   assert.match(report, /^INSTRUMENTATION_CODE: -1\s*$/m);
   for (const name of ['13-widgets', 'widgets-empty', 'widgets-done', 'widgets-pending', 'widgets-digits', 'widgets-expired']) {
     const bytes = adb(['exec-out', 'run-as', host, 'cat', `files/${name}.png`], { encoding: 'buffer' });
@@ -187,27 +324,26 @@ function widgets() {
 }
 
 function checkPixels(bytes) {
-  // Ignore system bars. Require both text and a light surface in the app.
+  // Exclude the system bars. A uniform splash or blank WebView fails
+  // regardless of the chosen theme or accent.
   const { width, height, data } = PNG.sync.read(bytes);
-  let light = 0, dark = 0;
-  for (let y = Math.floor(height * 0.12); y < height * 0.88; y++) {
-    for (let x = 0; x < width; x++) {
+  const shades = new Set();
+  for (let y = Math.floor(height * 0.1); y < height * 0.9; y += 2) {
+    for (let x = 0; x < width; x += 2) {
       const i = (y * width + x) * 4;
-      const sum = data[i] + data[i + 1] + data[i + 2];
-      if (sum < 300) dark++;
-      if (sum > 600) light++;
+      shades.add(Math.round((data[i] + data[i + 1] + data[i + 2]) / 3));
     }
   }
-  assert.ok(dark > width * height * 0.01 && light > width * height * 0.25,
-    `Blank welcome screen? ${dark} dark and ${light} light pixels`);
+  assert.ok(shades.size > 20, 'Blank welcome screen');
 }
 
 async function release() {
   console.log('Checking R8 release without a debug WebView');
   const originalPid = await launch();
-  await until('rendered welcome screen', () => inApp() && nativeFind(/Start my first workout/i), 30000);
+  await until('rendered welcome screen', () => inApp() && nativeFind(/Get started/i), 30000);
   checkPixels(screenshot('release-welcome'));
-  await nativeTap(/Start my first workout/i);
+  await nativeTap(/Get started/i);
+  await nativeTap(/^Start workout/i);
   await nativeTap(/^Bent-over row\b/i);
   await nativeTap(/^Log set/i);
   // This prompt comes from the Kotlin timerSchedule command. Granting it also
@@ -230,6 +366,18 @@ if (check === 'workout-navigation' || check === 'release') {
 switch (check) {
   case 'workout-navigation':
     await workoutAndNavigation();
+    break;
+  case 'keyboard':
+    await fresh(keyboard);
+    break;
+  case 'editor':
+    await fresh(editor);
+    break;
+  case 'account':
+    await account();
+    break;
+  case 'upgrade':
+    await upgrade();
     break;
   case 'ota':
     await updates();

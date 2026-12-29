@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { ui } from './selectors.mjs';
 import { adb, attach, launch, pkg, readData, screenshot, shell, until } from './device.mjs';
 
 const stop = () => shell('am', 'force-stop', pkg);
@@ -11,8 +12,10 @@ function stage(version) {
   const dir = `${process.env.RUNNER_TEMP}/device/${version}`;
   const active = JSON.parse(readFileSync(`${dir}/manifest.json`, 'utf8'));
   assert.equal(active.ui_version, version);
+  assert.equal(active.schema_version, 2);
+  assert.equal(active.min_host_api, 2);
   assert.match(active.sha256, /^[0-9a-f]{64}$/);
-  const previous = index().active;
+  const previous = version === '1.0.1' ? null : index().active;
   const write = (file, input) => adb(['shell', '-T', `run-as ${pkg} sh -c 'cat > ota/${file}'`], { input });
   write(`${active.sha256}.zip`, readFileSync(`${dir}/bundle.zip`));
   write('index.json', JSON.stringify({ active, previous, highest: version, attempts: 0 }));
@@ -23,10 +26,13 @@ async function checkInterface(name) {
   await launch();
   const page = await attach();
   try {
-    await page.tap(/^Settings$/);
+    await page.see(/Continue without an account|Start workout/);
+    if ((await page.text()).includes('Continue without')) await page.tap(/^Continue without/);
+    await page.tap(/^You$/);
+    await page.tap(/^Updates and about/);
     await page.see(/Interface 1\.0\.1\b/);
-    await page.evaluate(() => [...document.querySelectorAll('p')]
-      .find(p => p.textContent.includes('Interface 1.0.1')).scrollIntoView({ block: 'center' }));
+    await page.evaluate(selector => [...document.querySelectorAll(selector)]
+      .find(p => p.textContent.includes('Interface 1.0.1')).scrollIntoView({ block: 'center' }), ui.version);
     screenshot(name);
   } finally {
     page.close();
@@ -35,7 +41,9 @@ async function checkInterface(name) {
 
 export async function updates() {
   console.log('Confirming the signed WebView distribution');
-  stop();
+  // A migration or account failure must not poison the rollback scenario.
+  assert.equal(shell('pm', 'clear', pkg), 'Success');
+  shell('run-as', pkg, 'mkdir', '-p', 'ota');
   const good = stage('1.0.1');
   await checkInterface('ota-confirmed');
   // ota_check can hold the same lock as ota_ready for its 45s network timeout.

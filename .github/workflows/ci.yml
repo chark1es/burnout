@@ -57,7 +57,7 @@ jobs:
   browser:
     needs: ui
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 11
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: {persist-credentials: false}
@@ -75,14 +75,84 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit
           ./node_modules/.bin/playwright-core install --with-deps --only-shell chromium
-      - name: First workout, editor and backups at two phone sizes
-        timeout-minutes: 3
+      - name: Guest, diary, estimates, backups, gestures and SVG editor
+        timeout-minutes: 5
         run: node tests/e2e/browser.mjs
+      - name: Photograph both themes
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: node tests/e2e/screenshots.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: browser
           path: artifacts/browser
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: screenshots
+          path: artifacts/screenshots
+          if-no-files-found: error
+          retention-days: 7
+  e2e-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/linux
+      - run: cargo build --locked --profile ci -p burnout-server --bin burnout-server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-api
+          path: target/ci/burnout-server
+          if-no-files-found: error
+          retention-days: 2
+  full-stack:
+    needs: [ui, e2e-api]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 11
+    services:
+      db:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_PASSWORD: ci-owner
+          POSTGRES_DB: burnout
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d burnout"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: webview
+          path: crates/ui/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-api
+          path: ${{ runner.temp }}/api
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+      - name: Install headless Chromium
+        working-directory: tests/e2e
+        run: |
+          npm ci --ignore-scripts --no-audit
+          ./node_modules/.bin/playwright-core install --with-deps --only-shell chromium
+      - name: Real sessions, offline sync and gated estimates
+        timeout-minutes: 5
+        run: bash tests/e2e/stack.sh full-stack node tests/e2e/full-stack.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: full-stack
+          path: artifacts/full-stack
           if-no-files-found: error
           retention-days: 7
   android:
@@ -126,13 +196,25 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   android-device:
-    needs: android
+    needs: [android, e2e-api]
+    # Still run the other variant if one APK build fails.
+    if: ${{ !cancelled() && needs.android.result != 'skipped' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 23
     strategy:
       fail-fast: false
       matrix:
         variant: [debug, release]
+    services:
+      db:
+        image: ${{ matrix.variant == 'debug' && 'postgres:17-bookworm' || '' }}
+        env:
+          POSTGRES_PASSWORD: ci-owner
+          POSTGRES_DB: burnout
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d burnout"
+          --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: {persist-credentials: false}
@@ -140,6 +222,11 @@ jobs:
         with:
           name: device-input-${{ matrix.variant }}
           path: ${{ runner.temp }}/device
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: matrix.variant == 'debug' && needs.e2e-api.result == 'success'
+        with:
+          name: e2e-api
+          path: ${{ runner.temp }}/api
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
@@ -160,7 +247,7 @@ jobs:
           packages: emulator platform-tools system-images;android-35;google_apis;x86_64
           log-accepted-android-sdk-licenses: false
       - name: Cold boot and exercise ${{ matrix.variant }} on Android
-        timeout-minutes: 14
+        timeout-minutes: 19
         run: bash tests/e2e/emulator.sh ${{ matrix.variant }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
@@ -195,4 +282,14 @@ jobs:
           name: simulator-arm64
           path: src-tauri/gen/apple/Burnout-simulator.zip
           if-no-files-found: error
+          retention-days: 7
+      - name: Launch on an iPhone and verify the welcome screen
+        timeout-minutes: 4
+        run: bash tests/e2e/ios.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: ios-boot
+          path: artifacts/ios
+          if-no-files-found: ignore
           retention-days: 7
