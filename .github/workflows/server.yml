@@ -16,6 +16,9 @@ on:
       - 'compose.dev.yaml'
       - '.env.example'
       - '.dockerignore'
+      - 'site/**'
+      - 'docs/PRIVACY.md'
+      - 'docs/TERMS.md'
   push:
     branches: [main]
     paths: *paths
@@ -134,6 +137,14 @@ jobs:
           docker compose --profile https up -d --no-deps caddy
           curl -fsS --retry 10 --retry-all-errors --retry-delay 1 -H 'X-Forwarded-For: invalid' \
             http://localhost/v1/config | jq -e .sign_in
+          for page in / /privacy/ /terms/ /site.css /moves.json /screens/dark/rest.png; do
+            curl -fsS -o /dev/null "http://localhost$page"
+          done
+          curl -fsS http://localhost/privacy/ | grep -qF 'id="export-sign-out-and-delete"'
+          test "$(curl -s -o missing.html -w '%{http_code}' http://localhost/nothing-here)" = 404
+          grep -qF 'Rest day.' missing.html
+          # The service answers its own errors, not with the website's page.
+          curl -s http://localhost/v1/nothing-here | jq -e .error.code
           token=$(sed -n 's/^OTA_UPLOAD_TOKEN=//p' .env)
           base=http://localhost/updates
           bundle="$base/bundle-1.2.3.zip"

@@ -42,6 +42,17 @@ docker compose -f compose.dev.yaml run --rm migrate grant person@example.org est
 
 Run `docker compose -f compose.dev.yaml down` to stop the services. The database volume persists.
 
+## Website
+
+[site](site) is the public website with the [privacy policy](docs/PRIVACY.md) and [terms of service](docs/TERMS.md). Edit those two files and both the site and the app's own copy of the policy follow. The build needs only Node.
+
+```sh
+node site/build.mjs
+python3 -m http.server -d site/dist 8000
+```
+
+The Compose deployment builds the site into its Caddy image and serves it on your domain next to the API. To host it elsewhere, run the build with `SITE_URL=https://example.org` and upload `site/dist` to any static host. The figures in `site/static/moves.json` come from the app: `cargo run -p burnout-anim-ui --example site_moves > site/static/moves.json`.
+
 ## Deploy the service
 
 The default [compose.yaml](compose.yaml) uses real email delivery and a separate database. Both stacks bind port 8080, so stop the development stack first if you use the same host. Point your service domain at the host and open ports 80 and 443 for Caddy. From the repository root, make a private copy of the [environment template](.env.example).

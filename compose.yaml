@@ -62,7 +62,12 @@ services:
     stop_grace_period: 155s
   caddy:
     <<: *locked
-    image: caddy:2.10.2-alpine
+    image: burnout-web:production
+    build:
+      context: .
+      dockerfile: deploy/site.Dockerfile
+      args:
+        SITE_URL: https://${DOMAIN:?Set DOMAIN to your public DNS name}
     profiles: [https]
     cap_add: [NET_BIND_SERVICE]
     restart: unless-stopped
@@ -70,7 +75,6 @@ services:
       DOMAIN: ${DOMAIN:?Set DOMAIN to your public DNS name}
     ports: ['80:80', '443:443']
     volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - certificates:/data
       - caddy-config:/config
     depends_on:

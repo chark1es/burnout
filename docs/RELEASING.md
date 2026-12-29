@@ -153,7 +153,7 @@ Inspect Xcode’s privacy report for the actual archive and SDKs. Both manifests
 
 ## Privacy, deletion and review access
 
-Publish [the privacy policy](PRIVACY.md) as public HTML without a login. Fill in the operator, contact, hosting region and maximum backup lifetime. Link it from both store listings and the app. Confirm that the in-app explanation covers sync of saved meal text. A successful estimate adds a diary entry automatically.
+The [website](../README.md#website) publishes [the privacy policy](PRIVACY.md) at `/privacy/` and the [terms](TERMS.md) at `/terms/`. Fill in the operator, contact, hosting region and maximum backup lifetime. Link it from both store listings and the app. Confirm that the in-app explanation covers sync of saved meal text. A successful estimate adds a diary entry automatically.
 
 **Before enabling estimates**, show what will go to OpenRouter and its model provider. Get explicit permission before sending text or images. Include the text-only route and restored preferences. Allow refusal and manual entry. Camera permission alone cannot cover third-party AI processing. See [Apple guidelines 5.1.1 and 5.1.2](https://developer.apple.com/app-store/review/guidelines/#privacy) and [Google Play User Data](https://support.google.com/googleplay/android-developer/answer/10144311?hl=en).
 
@@ -183,7 +183,7 @@ Review the iOS backup policy against [Apple guideline 5.1.3(ii)](https://develop
 
 Keep **You → your email → Delete account → Delete my account** available in the app. Verify the emailed code and removal from the live service and this device. Explain how to export first. Revoking sessions leaves local copies on other devices. See [Apple’s account deletion guidance](https://developer.apple.com/support/offering-account-deletion-in-your-app/).
 
-The owner must also host a **public deletion page** and put its URL in Play Console’s Data safety form. Name Burnout and its developer. Provide a working request form or monitored email link that works without reinstalling the app. Explain identity verification, what is deleted, timing, backup retention and any exceptions. Never ask for a sign-in code. Assign an operator to verify requests, complete erasure and confirm the result. The service’s authenticated `DELETE /v1/me` endpoint alone does not provide this page. See [Google’s account deletion requirements](https://support.google.com/googleplay/android-developer/answer/13327111?hl=en).
+Put `https://YOUR-SERVER/privacy/#export-sign-out-and-delete` in Play Console’s Data safety form as the **public deletion page**. Name Burnout and its developer. Provide a working request form or monitored email link that works without reinstalling the app. Explain identity verification, what is deleted, timing, backup retention and any exceptions. Never ask for a sign-in code. Assign an operator to verify requests, complete erasure and confirm the result. The service’s authenticated `DELETE /v1/me` endpoint alone does not provide this page. See [Google’s account deletion requirements](https://support.google.com/googleplay/android-developer/answer/13327111?hl=en).
 
 ### Review accounts and future payments
 

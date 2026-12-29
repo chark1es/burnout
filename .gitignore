@@ -2,6 +2,7 @@
 /target-*
 /dist
 /crates/ui/dist
+/site/dist
 /artifacts
 node_modules
 *.jks
