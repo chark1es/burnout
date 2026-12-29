@@ -5,10 +5,6 @@ use crate::{
     error::{Error, Result},
     nutrition,
 };
-use argon2::{
-    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
-    password_hash::SaltString,
-};
 use axum::{
     Extension, Json,
     extract::{ConnectInfo, Request, State},
@@ -19,15 +15,12 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use burnout_api::{ErrorCode::*, *};
 use chrono::{DateTime, Utc};
-use lettre::{AsyncTransport, Message};
-use rand::{RngCore, rngs::OsRng};
+use email_address::{EmailAddress, Options};
+use rand::{Rng, RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-};
-use tokio::sync::Semaphore;
+use std::net::{IpAddr, SocketAddr};
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 const COOKIE: &str = "__Host-burnout";
@@ -77,19 +70,23 @@ pub async fn rate(pool: &PgPool, scope: &str, subject: &str, max: i32, seconds: 
     Ok(())
 }
 
-fn address(headers: &HeaderMap, peer: IpAddr, proxies: usize) -> Result<IpAddr> {
-    if proxies == 0 {
-        return Ok(peer.to_canonical());
-    }
-    headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .rev()
-        .flat_map(|h| h.to_str().unwrap_or("").rsplit(','))
-        .nth(proxies - 1)
-        .and_then(|ip| ip.trim().parse::<IpAddr>().ok())
-        .map(|ip| ip.to_canonical())
-        .ok_or_else(Error::invalid)
+pub fn address(headers: &HeaderMap, peer: IpAddr, proxies: usize) -> Result<IpAddr> {
+    let ip = if proxies == 0 {
+        peer
+    } else {
+        headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .rev()
+            .flat_map(|h| h.to_str().unwrap_or("").rsplit(','))
+            .nth(proxies - 1)
+            .and_then(|ip| ip.trim().parse::<IpAddr>().ok())
+            .ok_or_else(Error::invalid)?
+    };
+    Ok(match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & (u128::MAX << 64)).into()),
+        v4 => v4,
+    })
 }
 
 pub async fn client(
@@ -118,17 +115,21 @@ pub async fn client(
         Some(WEB_CLIENT) => false,
         _ if req.uri().path().ends_with("/config") => false,
         None if req.headers().contains_key(header::AUTHORIZATION)
-            && !req.uri().path().ends_with("/login")
-            && !req.uri().path().ends_with("/register") =>
+            && !req.uri().path().ends_with("/auth/code")
+            && !req.uri().path().ends_with("/auth/verify") =>
         {
             true
         }
         _ => return Err(Error(Forbidden, "The client header is required.", None)),
     };
     rate(&app.db, "ip", &ip.to_string(), 1200, 60).await?;
-    if req.uri().path().contains("/auth/") || req.method() == axum::http::Method::DELETE {
+    if req.uri().path().contains("/auth/")
+        || req.uri().path().ends_with("/delete-code")
+        || req.method() == axum::http::Method::DELETE
+    {
         rate(&app.db, "auth-ip", &ip.to_string(), 100, 900).await?;
     }
+    req.extensions_mut().insert(ip);
     req.extensions_mut().insert(Client { app: native });
     Ok(next.run(req).await)
 }
@@ -210,110 +211,18 @@ pub async fn authenticate(
 }
 
 pub fn normalize(email: &str) -> Option<String> {
-    let email = email.trim().to_lowercase();
-    let address = email.parse::<lettre::Address>().ok()?;
+    let email = email.trim().to_ascii_lowercase();
+    let options = Options::default()
+        .with_required_tld()
+        .without_domain_literal()
+        .without_display_text();
     (email.len() <= 254
-        && email.is_ascii()
-        && address.domain().contains('.')
-        && address.user().len() <= 64)
-        .then_some(email)
+        && email.bytes().all(|b| b.is_ascii_graphic())
+        && !email.contains(['<', '>', ',', ';', '"'])
+        && EmailAddress::parse_with_options(&email, options).is_ok())
+    .then_some(email)
 }
 
-fn strong(password: &str) -> Result<()> {
-    let common = [
-        "password",
-        "1234567890",
-        "qwerty",
-        "letmein",
-        "welcome",
-        "administrator",
-        "iloveyou",
-        "changeme",
-        "abc123",
-        "burnout",
-        "trustno1",
-        "football",
-        "monkey",
-        "dragon",
-    ];
-    let lower = password.trim().to_lowercase();
-    if password.len() > 256
-        || password.trim().chars().count() < 10
-        || lower.chars().all(|c| lower.starts_with(c))
-        || common.iter().any(|word| {
-            lower.starts_with(word) && lower[word.len()..].chars().all(|c| !c.is_alphabetic())
-        })
-    {
-        return Err(Error(
-            WeakPassword,
-            "Choose a less common password with at least 10 characters and at most 256 bytes.",
-            None,
-        ));
-    }
-    Ok(())
-}
-fn argon() -> Argon2<'static> {
-    Argon2::new(
-        Algorithm::Argon2id,
-        Version::V0x13,
-        Params::new(32768, 3, 1, None).unwrap(),
-    )
-}
-pub async fn hash(cpu: Arc<Semaphore>, password: String) -> Result<String> {
-    let permit = cpu.acquire_owned().await.map_err(|_| Error::internal())?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        argon()
-            .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
-            .map(|h| h.to_string())
-            .map_err(|_| Error::internal())
-    })
-    .await
-    .map_err(|_| Error::internal())?
-}
-fn bad() -> Error {
-    Error(BadCredentials, "The email or password is incorrect.", None)
-}
-async fn verify(app: &App, id: Option<Uuid>, password: String) -> Result<(Uuid, Tx)> {
-    let candidate = id.unwrap_or_else(Uuid::nil);
-    let mut tx = db::scoped(&app.db, candidate).await?;
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT password_hash FROM accounts WHERE user_id=$1")
-            .bind(candidate)
-            .fetch_optional(&mut *tx)
-            .await?;
-    tx.commit().await?;
-    let phc = stored.unwrap_or_else(|| app.dummy.clone());
-    let original = phc.clone();
-    let permit = app
-        .cpu
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| Error::internal())?;
-    let valid = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        PasswordHash::new(&phc)
-            .is_ok_and(|h| argon().verify_password(password.as_bytes(), &h).is_ok())
-    })
-    .await
-    .map_err(|_| Error::internal())?;
-    if !valid || id.is_none() {
-        return Err(bad());
-    }
-    // Recheck under the account lock. A simultaneous reset cannot leave a
-    // new session authenticated with an old password.
-    let mut tx = db::scoped(&app.db, candidate).await?;
-    let current: Option<String> =
-        sqlx::query_scalar("SELECT password_hash FROM accounts WHERE user_id=$1 FOR UPDATE")
-            .bind(candidate)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if current.as_ref() != Some(&original) {
-        return Err(bad());
-    }
-    Ok((candidate, tx))
-}
 async fn user(tx: &mut Tx, id: Uuid) -> Result<User> {
     let (email, created): (String, DateTime<Utc>) =
         sqlx::query_as("SELECT email,created_at FROM accounts WHERE user_id=$1")
@@ -345,41 +254,6 @@ async fn issue(mut tx: Tx, id: Uuid, client: Client) -> Result<Response> {
         set_cookie(&mut res, &token)
     }
     Ok(res)
-}
-async fn credentials(app: &App, body: &AuthRequest) -> Result<String> {
-    if body.device.len() > 200 || body.password.len() > 256 {
-        return Err(Error::invalid());
-    }
-    let email = normalize(&body.email).ok_or_else(Error::invalid)?;
-    rate(&app.db, "signin", &email, 15, 900).await?;
-    Ok(email)
-}
-pub async fn register(
-    State(app): State<App>,
-    Extension(client): Extension<Client>,
-    Body(body): Body<AuthRequest>,
-) -> Result<Response> {
-    let email = credentials(&app, &body).await?;
-    strong(&body.password)?;
-    let password = hash(app.cpu.clone(), body.password).await?;
-    let id = Uuid::new_v4();
-    let mut tx = db::scoped(&app.db, id).await?;
-    let created=sqlx::query("INSERT INTO accounts(user_id,email,password_hash) VALUES($1,$2,$3) ON CONFLICT(email) DO NOTHING")
-        .bind(id).bind(email).bind(password).execute(&mut *tx).await?;
-    if created.rows_affected() == 0 {
-        return Err(Error(EmailTaken, "This email is already registered.", None));
-    }
-    issue(tx, id, client).await
-}
-pub async fn login(
-    State(app): State<App>,
-    Extension(client): Extension<Client>,
-    Body(body): Body<AuthRequest>,
-) -> Result<Response> {
-    let email = credentials(&app, &body).await?;
-    let id = db::lookup(&app.db, &email).await?;
-    let (id, tx) = verify(&app, id, body.password).await?;
-    issue(tx, id, client).await
 }
 pub async fn me(State(app): State<App>, Extension(s): Extension<Session>) -> Result<Json<Me>> {
     let mut tx = db::scoped(&app.db, s.id).await?;
@@ -419,60 +293,156 @@ pub async fn logout_all(
 ) -> Result<Response> {
     end(app, s, true).await
 }
-async fn replace(
-    mut tx: Tx,
-    id: Uuid,
-    password: String,
-    keep: Option<Vec<u8>>,
-) -> Result<StatusCode> {
-    sqlx::query("UPDATE accounts SET password_hash=$1 WHERE user_id=$2")
-        .bind(password)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id=$1 AND digest IS DISTINCT FROM $2")
-        .bind(id)
-        .bind(keep)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM resets WHERE user_id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+
+fn code_hash(challenge: &str, code: &str) -> Vec<u8> {
+    Sha256::new()
+        .chain_update(b"burnout:email-code:v1\0")
+        .chain_update(challenge)
+        .chain_update(code)
+        .finalize()
+        .to_vec()
 }
-pub async fn password(
+
+async fn send(
+    app: &App,
+    ip: IpAddr,
+    email: String,
+    delete_for: Option<Uuid>,
+) -> Result<Json<CodeSent>> {
+    let review = app.cfg.review.as_ref().filter(|(addr, _)| addr == &email);
+    if review.is_none() && app.cfg.mail.is_none() {
+        return Err(crate::mail::unavailable());
+    }
+    rate(&app.db, "send-ip", &ip.to_string(), 20, 3600).await?;
+    rate(&app.db, "send", &email, 5, 900).await?;
+    rate(&app.db, "send-hour", &email, 10, 3600).await?;
+    let code = match review {
+        Some((_, code)) => code.clone(),
+        None => format!(
+            "{:0CODE_DIGITS$}",
+            OsRng.gen_range(0..10u32.pow(CODE_DIGITS as u32))
+        ),
+    };
+    let challenge = random::<32>();
+    sqlx::query(
+        "INSERT INTO challenges(challenge_hash,code_hash,email,delete_for) VALUES($1,$2,$3,$4)",
+    )
+    .bind(digest(&challenge))
+    .bind(code_hash(&challenge, &code))
+    .bind(&email)
+    .bind(delete_for)
+    .execute(&app.db)
+    .await?;
+    if review.is_none() {
+        crate::mail::send(app, &email, &code, delete_for.is_some()).await?;
+    }
+    Ok(Json(CodeSent {
+        challenge,
+        expires_in_s: 600,
+        resend_in_s: 30,
+    }))
+}
+
+pub async fn code(
     State(app): State<App>,
-    Extension(s): Extension<Session>,
-    Body(body): Body<ChangePassword>,
-) -> Result<StatusCode> {
-    rate(&app.db, "password", &s.id.to_string(), 10, 900).await?;
-    strong(&body.new)?;
-    let password = hash(app.cpu.clone(), body.new).await?;
-    let (_, tx) = verify(&app, Some(s.id), body.current).await?;
-    replace(tx, s.id, password, Some(s.digest)).await
+    Extension(ip): Extension<IpAddr>,
+    Body(body): Body<CodeRequest>,
+) -> Result<Json<CodeSent>> {
+    let email = normalize(&body.email).ok_or_else(Error::invalid)?;
+    send(&app, ip, email, None).await
 }
+
+pub async fn delete_code(
+    State(app): State<App>,
+    Extension(ip): Extension<IpAddr>,
+    Extension(s): Extension<Session>,
+) -> Result<Json<CodeSent>> {
+    let mut tx = db::scoped(&app.db, s.id).await?;
+    let email = user(&mut tx, s.id).await?.email;
+    tx.commit().await?;
+    send(&app, ip, email, Some(s.id)).await
+}
+
+async fn consume(
+    app: &App,
+    challenge: &str,
+    code: &str,
+    delete_for: Option<Uuid>,
+) -> Result<(Tx, String)> {
+    let invalid = || Error(InvalidCode, "This code is invalid or has expired.", None);
+    let key = digest(challenge);
+    // Commit the attempt before comparing, independently of the claim transaction.
+    let mut attempt = app.db.begin().await?;
+    let (email, expected): (String, Vec<u8>) = sqlx::query_as("SELECT * FROM try_code($1,$2)")
+        .bind(&key)
+        .bind(delete_for)
+        .fetch_optional(&mut *attempt)
+        .await?
+        .ok_or_else(invalid)?;
+    attempt.commit().await?;
+    let code = code.replace([' ', '-'], "");
+    if code.len() != CODE_DIGITS
+        || !code.bytes().all(|b| b.is_ascii_digit())
+        || !bool::from(expected.ct_eq(&code_hash(challenge, &code)))
+    {
+        return Err(invalid());
+    }
+    let mut tx = app.db.begin().await?;
+    let claimed: bool = sqlx::query_scalar("SELECT consume_code($1,$2)")
+        .bind(&key)
+        .bind(&email)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !claimed {
+        return Err(invalid());
+    }
+    Ok((tx, email))
+}
+
+pub async fn verify(
+    State(app): State<App>,
+    Extension(client): Extension<Client>,
+    Body(body): Body<CodeSignIn>,
+) -> Result<Response> {
+    if body.device.len() > 200 {
+        return Err(Error::invalid());
+    }
+    let (mut tx, email) = consume(&app, &body.challenge, &body.code, None).await?;
+    let existing: Option<Uuid> = sqlx::query_scalar("SELECT account_for_email($1)")
+        .bind(&email)
+        .fetch_one(&mut *tx)
+        .await?;
+    let id = existing.unwrap_or_else(Uuid::new_v4);
+    db::scope(&mut tx, id).await?;
+    if existing.is_none() {
+        sqlx::query("INSERT INTO accounts(user_id,email) VALUES($1,$2)")
+            .bind(id)
+            .bind(email)
+            .execute(&mut *tx)
+            .await?;
+    }
+    issue(tx, id, client).await
+}
+
 pub async fn delete(
     State(app): State<App>,
     Extension(s): Extension<Session>,
     Body(body): Body<DeleteAccount>,
 ) -> Result<Response> {
     let id = s.id.to_string();
-    rate(&app.db, "password", &id, 10, 900).await?;
-    let (_, mut tx) = verify(&app, Some(s.id), body.password).await?;
-    let email = user(&mut tx, s.id).await?.email;
+    rate(&app.db, "delete", &id, 10, 900).await?;
+    let (mut tx, email) = consume(&app, &body.challenge, &body.code, Some(s.id)).await?;
+    db::scope(&mut tx, s.id).await?;
     sqlx::query("DELETE FROM accounts WHERE user_id=$1")
         .bind(s.id)
         .execute(&mut *tx)
         .await?;
     for (scope, key) in [
-        ("password", &id),
+        ("delete", &id),
         ("user", &id),
-        ("signin", &email),
-        ("reset", &email),
-        ("confirm", &email),
         ("estimate", &id),
+        ("send", &email),
+        ("send-hour", &email),
     ] {
         sqlx::query("DELETE FROM rate_limits WHERE bucket=$1")
             .bind(bucket(scope, key))
@@ -481,90 +451,4 @@ pub async fn delete(
     }
     tx.commit().await?;
     Ok(cleared(&s))
-}
-
-fn smtp(app: &App) -> Result<&crate::config::Mail> {
-    app.cfg.smtp.as_ref().ok_or(Error(
-        ResetUnavailable,
-        "Password reset is unavailable on this server.",
-        None,
-    ))
-}
-pub async fn request_reset(
-    State(app): State<App>,
-    Body(body): Body<ResetRequest>,
-) -> Result<StatusCode> {
-    smtp(&app)?;
-    let email = normalize(&body.email).ok_or_else(Error::invalid)?;
-    rate(&app.db, "reset", &email, 3, 900).await?;
-    let permit = app.mail.clone().try_acquire_owned().map_err(|_| {
-        Error(
-            ResetUnavailable,
-            "Mail delivery is busy. Try again later.",
-            None,
-        )
-    })?;
-    // Delivery and account lookup both happen after the generic response.
-    tokio::spawn(async move {
-        let _permit = permit;
-        if send_code(&app, &email).await.is_err() {
-            tracing::warn!("reset delivery failed");
-        }
-    });
-    Ok(StatusCode::ACCEPTED)
-}
-async fn send_code(app: &App, email: &str) -> Result<()> {
-    let Some(id) = db::lookup(&app.db, email).await? else {
-        return Ok(());
-    };
-    // Use uppercase letters and digits that are easy to distinguish on a phone.
-    let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
-    let code: String = bytes
-        .iter()
-        .map(|b| b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[(b & 31) as usize] as char)
-        .collect();
-    let mut tx = db::scoped(&app.db, id).await?;
-    db::lock(&mut tx, id).await?;
-    sqlx::query(
-        "INSERT INTO resets(user_id,digest,expires_at) VALUES($1,$2,now()+interval '15 minutes')
-        ON CONFLICT(user_id) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at",
-    )
-    .bind(id)
-    .bind(digest(&code))
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let smtp = smtp(app)?;
-    let msg=Message::builder().from(smtp.from.clone()).to(email.parse().map_err(|_|Error::invalid())?)
-        .subject("Burnout password reset").body(format!("Your reset code is {code}\nIt expires in 15 minutes. If you did not request this, ignore this email.")).map_err(|_|Error::internal())?;
-    smtp.transport
-        .send(msg)
-        .await
-        .map_err(|_| Error::internal())?;
-    Ok(())
-}
-pub async fn confirm_reset(
-    State(app): State<App>,
-    Body(body): Body<ResetConfirm>,
-) -> Result<StatusCode> {
-    smtp(&app)?;
-    let email = normalize(&body.email).ok_or_else(Error::invalid)?;
-    rate(&app.db, "confirm", &email, 8, 900).await?;
-    strong(&body.new)?;
-    let password = hash(app.cpu.clone(), body.new).await?;
-    let invalid = || Error(InvalidCode, "This code is invalid or has expired.", None);
-    let id = db::lookup(&app.db, &email).await?.ok_or_else(invalid)?;
-    let mut tx = db::scoped(&app.db, id).await?;
-    db::lock(&mut tx, id).await?;
-    let used =
-        sqlx::query("DELETE FROM resets WHERE user_id=$1 AND digest=$2 AND expires_at>now()")
-            .bind(id)
-            .bind(digest(body.code.trim().to_ascii_uppercase()))
-            .execute(&mut *tx)
-            .await?;
-    if used.rows_affected() == 0 {
-        return Err(invalid());
-    }
-    replace(tx, id, password, None).await
 }

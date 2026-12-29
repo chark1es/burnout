@@ -187,6 +187,15 @@ pub async fn pull(
         cursor = rev;
     }
     drop(stream);
+    if records.is_empty() && since > 0 {
+        // A restore can put the server behind a device. Never skip a concurrent write.
+        let revision: i64 = sqlx::query_scalar("SELECT revision FROM accounts WHERE user_id=$1")
+            .bind(s.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(Error::signed_out)?;
+        cursor = since.min(revision);
+    }
     tx.commit().await?;
     Ok(Json(PullResponse {
         records,

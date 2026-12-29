@@ -3,8 +3,10 @@ kind: Ingress
 metadata:
   name: burnout
   annotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: 8m
+    nginx.ingress.kubernetes.io/proxy-body-size: 24m
     nginx.ingress.kubernetes.io/proxy-read-timeout: "150"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "150"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
 spec:
   ingressClassName: nginx
@@ -16,6 +18,10 @@ spec:
       http:
         paths:
           - path: /v1
+            pathType: Prefix
+            backend:
+              service: {name: burnout, port: {name: http}}
+          - path: /updates
             pathType: Prefix
             backend:
               service: {name: burnout, port: {name: http}}

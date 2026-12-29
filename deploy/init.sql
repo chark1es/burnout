@@ -1,0 +1,2 @@
+\getenv app_password APP_PASSWORD
+CREATE ROLE burnout_app LOGIN PASSWORD :'app_password' NOSUPERUSER NOCREATEROLE NOBYPASSRLS;

@@ -1,0 +1,12 @@
+{$DOMAIN} {
+    header Strict-Transport-Security "max-age=31536000"
+    request_body {
+        max_size 25165824
+    }
+    reverse_proxy server:8080 {
+        header_up X-Forwarded-For {remote_host}
+        transport http {
+            response_header_timeout 155s
+        }
+    }
+}

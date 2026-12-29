@@ -13,9 +13,11 @@ on:
       - 'server/**'
       - 'deploy/**'
       - 'compose.yaml'
+      - 'compose.dev.yaml'
+      - '.env.example'
       - '.dockerignore'
   push:
-    branches: [main, redesign-accounts-food]
+    branches: [main]
     paths: *paths
   workflow_dispatch:
 
@@ -59,7 +61,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: {persist-credentials: false}
       - run: |
-          docker compose config --quiet
+          docker compose -f compose.dev.yaml config --quiet
           kubectl kustomize deploy/overlays/production >/dev/null
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
@@ -84,3 +86,70 @@ jobs:
           kubectl get pods,pvc,events
           kubectl logs deployment/burnout -c migrate --tail=20
           kubectl logs deployment/burnout -c server --tail=20
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - name: Configure a disposable deployment
+        run: |
+          umask 077
+          cat >.env <<ENV
+          DOMAIN=http://localhost
+          COMPOSE_PROFILES=
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          APP_PASSWORD=$(openssl rand -hex 24)
+          RESEND_API_KEY=unused
+          EMAIL_FROM=Burnout <signin@example.org>
+          REVIEW_EMAIL=review@example.org
+          REVIEW_CODE=03826914
+          OTA_UPLOAD_TOKEN=$(openssl rand -hex 32)
+          ENV
+          docker compose config --quiet
+          DOMAIN=app.example.org docker compose --profile https config --quiet
+          DOMAIN=app.example.org docker compose --profile https run --rm --no-deps caddy \
+            caddy validate --config /etc/caddy/Caddyfile
+      - name: Start with no public database and check persistence across recreation
+        run: |
+          docker compose up -d --build --wait --wait-timeout 120
+          test -z "$(docker port "$(docker compose ps -q postgres)")"
+          test -z "$(docker compose --profile https ps -q caddy)"
+          api=http://127.0.0.1:8080
+          curl -fsS "$api/readyz"
+          headers=(-H 'X-Forwarded-For: 192.0.2.1' -H 'X-Burnout-Client: app' -H 'Content-Type: application/json')
+          curl -fsS "${headers[@]}" "$api/v1/config" | jq -e '.sign_in and (.estimates == false)'
+          challenge=$(curl -fsS "${headers[@]}" "$api/v1/auth/code" -d '{"email":"review@example.org"}' | jq -er .challenge)
+          token=$(curl -fsS "${headers[@]}" "$api/v1/auth/verify" \
+            -d "{\"challenge\":\"$challenge\",\"code\":\"03826914\",\"device\":\"ci\"}" | jq -er .token)
+          # A compatible newer migration must not block startup after a rollback.
+          docker compose exec -T postgres psql -U postgres -d burnout -v ON_ERROR_STOP=1 \
+            -c "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES (99999,'future',true,'x',1)"
+          docker compose down
+          docker compose up -d --wait --wait-timeout 120
+          curl -fsS "$api/readyz"
+          curl -fsS "${headers[@]}" -H "Authorization: Bearer $token" "$api/v1/me" | jq -e '.user.email == "review@example.org"'
+      - name: Check forwarding and publish an update through Caddy
+        run: |
+          docker compose --profile https up -d --no-deps caddy
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -H 'X-Forwarded-For: invalid' \
+            http://localhost/v1/config | jq -e .sign_in
+          token=$(sed -n 's/^OTA_UPLOAD_TOKEN=//p' .env)
+          base=http://localhost/updates
+          bundle="$base/bundle-1.2.3.zip"
+          head -c 25165824 /dev/zero >bundle.zip
+          printf '%s' '{"bundle_url":"https://localhost/updates/bundle-1.2.3.zip"}' >manifest.json
+          put() {
+            local status
+            status=$(curl --silent --show-error --fail --max-time 120 \
+              -H "Authorization: Bearer $token" -o /dev/null -w '%{http_code}' "$@")
+            [[ "$status" == 2?? ]]
+          }
+          put -H 'If-None-Match: *' -H 'Content-Type: application/zip' -T bundle.zip "$bundle"
+          curl -fsS --max-time 120 "$bundle" | cmp bundle.zip -
+          put -H 'Cache-Control: no-cache' -H 'Content-Type: application/json' -T manifest.json "$base/manifest.json"
+          curl -fsS "$base/manifest.json" | cmp manifest.json -
+      - if: failure()
+        run: docker compose --profile https logs --tail=30
+      - if: always()
+        run: docker compose --profile https down -v

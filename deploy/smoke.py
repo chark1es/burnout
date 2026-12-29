@@ -1,7 +1,7 @@
 """Exercise only the disposable local overlay in CI. Never print response bodies."""
 import contextlib
 import json
-import secrets
+import urllib.parse
 import subprocess
 import time
 import urllib.error
@@ -16,9 +16,9 @@ def kube(*args, data=None):
 
 
 @contextlib.contextmanager
-def forward():
+def forward(service="burnout", port=18080, target=80, check="/readyz"):
     proc = subprocess.Popen(
-        ["kubectl", "port-forward", "service/burnout", "18080:80"],
+        ["kubectl", "port-forward", f"service/{service}", f"{port}:{target}"],
         stdout=subprocess.DEVNULL,
     )
     try:
@@ -26,7 +26,7 @@ def forward():
             if proc.poll() is not None:
                 raise RuntimeError("port-forward exited early")
             try:
-                with urllib.request.urlopen("http://127.0.0.1:18080/readyz", timeout=2):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{check}", timeout=2):
                     break
             except OSError:
                 time.sleep(0.5)
@@ -53,10 +53,18 @@ def request(path, body=None, token=None, status=200):
         return json.load(response)
 
 
-def register(email):
-    return request("auth/register", {
-        "email": email, "password": secrets.token_urlsafe(24), "device": "kind",
-    })["token"]
+def sign_in(email):
+    sent = request("auth/code", {"email": email})
+    assert sent["expires_in_s"] == 600 and sent["resend_in_s"] == 30
+    url = "http://127.0.0.1:18081/emails?" + urllib.parse.urlencode({"to": email})
+    with urllib.request.urlopen(url, timeout=5) as inbox:
+        message = json.load(inbox)[0]
+    code = message["subject"].split()[0]
+    assert len(code) == 8 and code.isdigit() and code in message["text"]
+    body = {"challenge": sent["challenge"], "code": code, "device": "kind"}
+    token = request("auth/verify", body)["token"]
+    assert request("auth/verify", body, status=422)["error"]["code"] == "invalid_code"
+    return token
 
 
 def grant(email):
@@ -78,9 +86,10 @@ def grant(email):
 for resource in ["statefulset/postgres", "deployment/fake", "deployment/burnout"]:
     kube("rollout", "status", resource, "--timeout=240s")
 
-with forward():
+with forward(), forward("fake", 18081, 8080, "/emails"):
+    assert request("config")["sign_in"]
     email = "one@example.org"
-    first = register(email)
+    first = sign_in(email)
     change = {
         "kind": "exercise", "id": "same", "base_rev": 0,
         "data": {"id": "same", "name": "Squat", "kind": "bodyweight", "measure": "reps",
@@ -90,7 +99,7 @@ with forward():
     assert request("sync", {"changes": [change]}, first)["results"][0]["status"] == "ok"
     records = request("sync?since=0", token=first)["records"]
     assert len(records) == 1 and records[0]["data"]["name"] == "Squat"
-    second = register("two@example.org")
+    second = sign_in("two@example.org")
     assert request("sync?since=0", token=second)["records"] == []
     meal = {"text": "toast", "locale": "en"}
     path = "nutrition/estimate"

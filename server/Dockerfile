@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 FROM rust:1-bookworm AS build
+ENV CARGO_BUILD_JOBS=2
 WORKDIR /work
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/

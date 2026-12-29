@@ -20,4 +20,4 @@ spec:
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: kube-system}
       ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
-    - ports: [{port: 5432}, {port: 443}, {port: 465}]
+    - ports: [{port: 5432}, {port: 443}]

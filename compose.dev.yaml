@@ -1,0 +1,55 @@
+name: burnout-dev
+x-service: &service
+  image: burnout-server:local
+  build:
+    context: .
+    dockerfile: server/Dockerfile
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+services:
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: burnout
+      POSTGRES_PASSWORD: local-owner
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/overlays/local/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports: ['127.0.0.1:5432:5432']
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'postgres', '-d', 'burnout', '-h', '127.0.0.1']
+      interval: 3s
+      timeout: 2s
+      retries: 30
+  migrate:
+    <<: *service
+    command: [migrate]
+    environment:
+      DATABASE_URL: postgres://postgres:local-owner@postgres/burnout
+    healthcheck: {disable: true}
+    depends_on:
+      postgres: {condition: service_healthy}
+  fake:
+    <<: *service
+    command: [fake]
+    ports: ['127.0.0.1:8081:8080']
+    healthcheck: {disable: true}
+  server:
+    <<: *service
+    environment:
+      DATABASE_URL: postgres://burnout_app:local-app@postgres/burnout
+      OPENROUTER_BASE_URL: http://fake:8080/ok
+      OPENROUTER_API_KEY: fake
+      RESEND_BASE_URL: http://fake:8080
+      RESEND_API_KEY: fake
+      EMAIL_FROM: Burnout <signin@example.org>
+      OTA_UPLOAD_TOKEN: public-development-upload-token-only
+      ESTIMATES_DAILY_LIMIT: '20'
+    ports: ['127.0.0.1:8080:8080']
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      fake: {condition: service_started}
+    stop_grace_period: 70s
+volumes:
+  pgdata:

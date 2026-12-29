@@ -33,7 +33,7 @@ enum Command {
         feature: Feature,
     },
     Healthcheck,
-    FakeOpenrouter,
+    Fake,
 }
 #[derive(Clone, ValueEnum)]
 enum Feature {
@@ -49,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
     match Cli::parse().command {
         Command::Serve => serve().await?,
-        Command::FakeOpenrouter => {
+        Command::Fake => {
             axum::serve(TcpListener::bind(config::address()?).await?, fake::router())
                 .with_graceful_shutdown(shutdown())
                 .await?;
@@ -146,7 +146,6 @@ async fn serve() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(shutdown())
     .await?;
-    app.drain_mail().await;
     pool.close().await;
     Ok(())
 }

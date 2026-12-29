@@ -1,17 +1,22 @@
+use crate::auth::normalize;
 use anyhow::{Context, bail, ensure};
-use lettre::{AsyncSmtpTransport, Tokio1Executor, message::Mailbox};
+use burnout_api::CODE_DIGITS;
+use email_address::{EmailAddress, Options};
 use std::{env, fs, net::SocketAddr, str::FromStr, time::Duration};
 
 pub struct Mail {
-    pub transport: AsyncSmtpTransport<Tokio1Executor>,
-    pub from: Mailbox,
+    pub endpoint: String,
+    pub key: String,
+    pub from: String,
 }
 
 pub struct Settings {
     pub addr: SocketAddr,
     pub metrics: Option<SocketAddr>,
     pub proxies: usize,
-    pub smtp: Option<Mail>,
+    pub mail: Option<Mail>,
+    pub review: Option<(String, String)>,
+    pub ota_token: Option<String>,
     pub key: Option<String>,
     pub endpoint: String,
     pub model: String,
@@ -52,42 +57,91 @@ pub fn database() -> anyhow::Result<String> {
 pub fn address() -> anyhow::Result<SocketAddr> {
     value("LISTEN_ADDR", "0.0.0.0:8080")
 }
+fn provider(name: &str, default: &str) -> anyhow::Result<(Option<String>, String)> {
+    let key = optional(&format!("{name}_API_KEY"))?;
+    let base: String = value(&format!("{name}_BASE_URL"), default)?;
+    let url = reqwest::Url::parse(&base).with_context(|| format!("Invalid {name}_BASE_URL"))?;
+    ensure!(
+        url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && (url.scheme() == "https"
+                || (url.scheme() == "http" && key.as_deref() == Some("fake"))),
+        "{name}_BASE_URL requires HTTPS (HTTP allowed only with the development key fake)"
+    );
+    if let Some(key) = &key {
+        ensure!(
+            key.bytes().all(|b| b.is_ascii_graphic()),
+            "Invalid {name}_API_KEY"
+        );
+    }
+    Ok((key, base.trim_end_matches('/').to_owned()))
+}
+
+fn review_code(code: &str) -> bool {
+    let digits = code.as_bytes();
+    digits.len() == CODE_DIGITS
+        && digits.iter().all(u8::is_ascii_digit)
+        && !digits
+            .iter()
+            .any(|d| digits.iter().filter(|other| *other == d).count() >= 6)
+        && !digits.as_chunks::<2>().0.iter().all(|[a, b]| a == b)
+        && !(1..=CODE_DIGITS / 2).any(|n| digits[n..] == digits[..CODE_DIGITS - n])
+        && ![1, 9].iter().any(|step| {
+            digits
+                .windows(2)
+                .all(|w| (w[0] - b'0' + step) % 10 == w[1] - b'0')
+        })
+}
+
 impl Settings {
     pub fn load() -> anyhow::Result<Self> {
-        let smtp = match (optional("SMTP_URL")?, optional("SMTP_FROM")?) {
+        let (resend, base) = provider("RESEND", "https://api.resend.com")?;
+        let mail = match (resend, optional("EMAIL_FROM")?) {
             (None, None) => None,
-            (Some(url), Some(from)) => {
-                ensure!(url.starts_with("smtps://"), "SMTP_URL must use smtps://");
-                let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(&url)
-                    .map_err(|_| anyhow::anyhow!("Invalid SMTP_URL"))?
-                    .timeout(Some(Duration::from_secs(10)))
-                    .build();
+            (Some(key), Some(from)) => {
+                let sender = EmailAddress::parse_with_options(
+                    &from,
+                    Options::default()
+                        .with_required_tld()
+                        .without_domain_literal(),
+                )
+                .map_err(|_| anyhow::anyhow!("Invalid EMAIL_FROM"))?;
+                ensure!(
+                    !from.chars().any(char::is_control)
+                        && !from.contains([',', ';'])
+                        && normalize(sender.email()).is_some(),
+                    "Invalid EMAIL_FROM"
+                );
                 Some(Mail {
-                    transport,
-                    from: from.parse().context("Invalid SMTP_FROM")?,
+                    key,
+                    from,
+                    endpoint: format!("{base}/emails"),
                 })
             }
-            _ => bail!("Set SMTP_URL and SMTP_FROM together"),
+            _ => bail!("Set RESEND_API_KEY and EMAIL_FROM together"),
         };
-        let base: String = value("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")?;
-        let url = reqwest::Url::parse(&base).context("Invalid OPENROUTER_BASE_URL")?;
-        let key = optional("OPENROUTER_API_KEY")?;
-        ensure!(
-            url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && (url.scheme() == "https"
-                    || (url.scheme() == "http" && key.as_deref() == Some("fake"))),
-            "OPENROUTER_BASE_URL requires HTTPS (HTTP allowed only with the development key fake)"
-        );
-        if let Some(key) = &key {
+        let review = match (optional("REVIEW_EMAIL")?, optional("REVIEW_CODE")?) {
+            (None, None) => None,
+            (Some(email), Some(code)) => {
+                ensure!(
+                    review_code(&code),
+                    "Use {CODE_DIGITS} random digits for REVIEW_CODE"
+                );
+                Some((normalize(&email).context("Invalid REVIEW_EMAIL")?, code))
+            }
+            _ => bail!("Set REVIEW_EMAIL and REVIEW_CODE together"),
+        };
+        let ota_token = optional("OTA_UPLOAD_TOKEN")?;
+        if let Some(token) = &ota_token {
             ensure!(
-                key.bytes().all(|b| b.is_ascii_graphic()),
-                "Invalid OPENROUTER_API_KEY"
+                token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
+                "Use at least 32 printable non-space ASCII characters for OTA_UPLOAD_TOKEN"
             );
         }
+        let (key, base) = provider("OPENROUTER", "https://openrouter.ai/api/v1")?;
         let timeout: u64 = value("OPENROUTER_TIMEOUT_S", "20")?;
         let limit = value("ESTIMATES_DAILY_LIMIT", "20")?;
         let pool_size = value("DB_POOL_SIZE", "12")?;
@@ -112,13 +166,29 @@ impl Settings {
                 .transpose()
                 .context("Invalid METRICS_ADDR")?,
             proxies,
-            smtp,
+            mail,
+            review,
+            ota_token,
             key,
-            endpoint: format!("{}/chat/completions", base.trim_end_matches('/')),
+            endpoint: format!("{base}/chat/completions"),
             model: value("OPENROUTER_MODEL", "openai/gpt-4.1-mini")?,
             timeout: Duration::from_secs(timeout),
             limit,
             pool_size,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reviewer_uses_random_digits() {
+        for weak in [
+            "11111112", "11223344", "1234567", "12345678", "98765432", "89012345", "11111111",
+            "12121212", "02130213", "1234 567", "1234567a",
+        ] {
+            assert!(!super::review_code(weak));
+        }
+        assert!(super::review_code("03826914"));
     }
 }
