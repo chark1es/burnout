@@ -30,6 +30,25 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
     private var generation = 0
     private var requesting: Int? = null
 
+    private fun pictures() = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+
+    init {
+        val started = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) {
+            runCatching { Captures.sweep(pictures(), started) }
+        }
+    }
+
+    @Command
+    fun photoRead(invoke: Invoke) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                Captures.remove(pictures(), invoke.getArgs().getString("name"))
+                invoke.resolve()
+            } catch (_: Exception) { invoke.reject("Could not remove the photo.") }
+        }
+    }
+
     // Host-only commands. No corresponding WebView permissions are declared.
     @Command
     fun readToken(invoke: Invoke) {
@@ -62,10 +81,7 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
                 withContext(Dispatchers.IO) {
                     Widgets.clear(context)
                     check(File(context.cacheDir, "exports").deleteRecursively())
-                    // Wry stages camera captures in this app-private directory.
-                    context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)?.listFiles()
-                        ?.filter { it.name.startsWith("JPEG_") && it.extension == "jpg" }
-                        ?.forEach { check(it.delete()) }
+                    Captures.sweep(pictures())
                 }
                 invoke.resolve()
             } catch (_: Exception) { invoke.reject("Could not clear device data.") }
@@ -157,7 +173,8 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
     private fun schedule(invoke: Invoke, enabled: Boolean) {
         val args = invoke.getArgs()
         val scheduled = enabled && runCatching {
-            RestReceiver.schedule(context, args.getLong("atMs"), args.getString("title"), args.getString("body"))
+            RestReceiver.schedule(context, args.getLong("atMs"), args.getString("title"),
+                args.getString("body"), args.optBoolean("sound", true))
         }.getOrDefault(false)
         invoke.resolve(JSObject().put("scheduled", scheduled))
     }

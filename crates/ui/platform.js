@@ -8,6 +8,8 @@
   const root = document.documentElement;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let audio;
+  let acknowledge;
+  const confirmed = new Promise(resolve => { acknowledge = resolve; });
 
   const queues = {save: Promise.resolve(), timer: Promise.resolve()};
   const serial = (slot, operation) => {
@@ -20,7 +22,14 @@
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".json,application/json";
-    input.oncancel = () => resolve({});
+    if ("oncancel" in input) {
+      input.oncancel = () => resolve({});
+    } else {
+      // Older browsers return focus without dispatching a cancel event.
+      window.addEventListener("focus", () => setTimeout(() => {
+        if (!input.files.length) resolve({});
+      }, 300), {once: true});
+    }
     input.onchange = async () => {
       try {
         const file = input.files[0];
@@ -37,38 +46,48 @@
   // The browser build talks to its own origin with an HttpOnly cookie. Phones
   // go through the Rust host, which keeps the session out of this page.
   const wire = async ({method, path, body}) => {
-    const response = await fetch(path, {
-      method,
-      credentials: "same-origin",
-      headers: {"X-Burnout-Client": "web", ...(body ? {"Content-Type": "application/json"} : {})},
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(path.includes("/nutrition/") ? 60000 : 20000),
-    });
-    const text = await response.text();
-    let json = null;
-    try { json = text ? JSON.parse(text) : null; } catch (_) { throw Error("Not the Burnout service"); }
-    return {status: response.status, body: json};
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), path.includes("/nutrition/") ? 60000 : 20000);
+    try {
+      const response = await fetch(path, {
+        method,
+        credentials: "same-origin",
+        headers: {"X-Burnout-Client": "web", ...(body ? {"Content-Type": "application/json"} : {})},
+        body: body ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let json = null;
+      try { json = text ? JSON.parse(text) : null; } catch (_) { throw Error("Not the Burnout service"); }
+      return {status: response.status, body: json};
+    } finally { clearTimeout(timeout); }
   };
 
   // Sample account for ?demo previews only. Never reachable in the app.
+  let revision = 0;
   const sample = async ({method, path, body}) => {
     const wait = ms => new Promise(done => setTimeout(done, ms));
     const reply = (status, body) => ({status, body});
     const me = {user: {id: "demo", email: "sam@example.com", created_at: "2026-11-02T09:00:00Z"},
       entitlements: demo === "1" ? [{feature: "estimates"}] : [], estimates: {used: 3, limit: 40, resets_at: "2026-12-30T00:00:00Z"}};
-    if (path === "/v1/config") return reply(200, {min_client: 1, password_reset: true, estimates: true});
+    if (path === "/v1/config") return reply(200, {min_client: 1, sign_in: true, estimates: true});
     if (path === "/v1/me" && method === "GET") return sessionStorage.demoAccount === "out" || (demo !== "1" && sessionStorage.demoAccount !== "in")
       ? reply(401, {error: {code: "signed_out", message: "Sign in to continue."}}) : reply(200, me);
-    if (/\/auth\/(login|register)$/.test(path)) {
+    if (/\/(auth\/code|me\/delete-code)$/.test(path)) {
       await wait(500);
-      if (body.password === "wrong-password") return reply(401, {error: {code: "bad_credentials", message: "That email and password don’t match."}});
+      return reply(200, {challenge: "demo", expires_in_s: 600, resend_in_s: 30});
+    }
+    if ((path === "/v1/auth/verify" || path === "/v1/me") && body?.code === "00000000")
+      return reply(422, {error: {code: "invalid_code", message: "This code is invalid or has expired."}});
+    if (path === "/v1/auth/verify") {
+      await wait(500);
       sessionStorage.demoAccount = "in";
       return reply(200, {user: me.user});
     }
     if (path.startsWith("/v1/auth/") || path === "/v1/me") { sessionStorage.demoAccount = "out"; return reply(200, {}); }
     if (path.startsWith("/v1/sync")) return method === "GET"
-      ? reply(200, {records: [], cursor: 1, more: false})
-      : reply(200, {results: body.changes.map(c => ({status: "ok", kind: c.kind, id: c.id, rev: 1})), cursor: 1});
+      ? reply(200, {records: [], cursor: revision, more: false})
+      : reply(200, {results: body.changes.map(c => ({status: "ok", kind: c.kind, id: c.id, rev: ++revision})), cursor: revision});
     if (path === "/v1/nutrition/estimate") {
       await wait(1600);
       const text = (body.text + " " + (body.detail || "")).toLowerCase();
@@ -116,6 +135,13 @@
   window.visualViewport?.addEventListener("resize", () => { layout(); requestAnimationFrame(reveal); });
   window.visualViewport?.addEventListener("scroll", layout);
   document.addEventListener("focusin", () => setTimeout(reveal, 280));
+  if (!CSS.supports("field-sizing", "content")) {
+    document.addEventListener("input", ({target}) => {
+      if (!target.matches(".composer textarea")) return;
+      target.style.height = "auto";
+      if (target.value) target.style.height = target.scrollHeight + "px";
+    });
+  }
   // One class for "keyboard open", whoever reported it.
   new MutationObserver(() => {
     const open = parseFloat(root.style.getPropertyValue("--keyboard")) > 40;
@@ -125,7 +151,20 @@
   // --------------------------------------------------------------- gestures
 
   const EDGE = 22;
-  const top = () => [...document.querySelectorAll(".layer:not(.leaving)")].at(-1);
+  const top = () => document.querySelector(".layer:not([inert]):not(.leaving)");
+  const focusTarget = layer => layer?.querySelector(".discard button, .sheet, .pane:not([hidden]), .screen") || layer;
+  // Older WebViews ignore inert. CSS and aria-hidden cover taps and readers.
+  if (!("inert" in HTMLElement.prototype)) {
+    document.addEventListener("focusin", event => {
+      if (event.target.closest("[inert]")) focusTarget(top())?.focus({preventScroll: true});
+    }, true);
+  }
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Tab" || !event.target.closest(".discard")) return;
+    const buttons = top().querySelectorAll("button");
+    event.preventDefault();
+    buttons[event.target === buttons[0] ? 1 : 0].focus();
+  });
   const below = element => {
     let node = element.previousElementSibling;
     while (node && (node.classList.contains("leaving") || node.classList.contains("sheet-layer"))) node = node.previousElementSibling;
@@ -145,14 +184,14 @@
     while (g.points.length > 2 && time - g.points[0][1] > 90) g.points.shift();
   };
   const speed = g => {
-    const [a, b] = [g.points[0], g.points.at(-1)];
+    const [a, b] = [g.points[0], g.points[g.points.length - 1]];
     return b[1] > a[1] ? (b[0] - a[0]) / (b[1] - a[1]) : 0;
   };
 
   const begin = event => {
     if (event.touches.length !== 1) return cancel();
     const touch = event.touches[0], layer = top();
-    if (!layer) return;
+    if (!layer || document.querySelector(".busy")) return;
     const start = {x: touch.clientX, y: touch.clientY, layer, points: [], claimed: false};
     if (layer.classList.contains("sheet-layer")) {
       const panel = layer.querySelector(".sheet");
@@ -203,7 +242,7 @@
       if (g.kind === "sheet" && parts[1]) parts[1].style.opacity = 1;
       setTimeout(() => clear(parts), reduced.matches ? 0 : 270);
     };
-    if (!done) return home();
+    if (!done || document.querySelector(".busy")) return home();
     settle(parts, 220);
     parts[0].style.transform = g.kind === "edge" ? "translate3d(100%,0,0)" : "translate3d(0,100%,0)";
     if (g.kind === "edge" && parts[1]) parts[1].style.transform = "translate3d(0,0,0)";
@@ -243,13 +282,17 @@
     },
     // Resize before upload: smaller, faster, and without the photo's location.
     async photo(file) {
-      const image = await createImageBitmap(file, {imageOrientation: "from-image"});
-      const scale = Math.min(1, 1280 / Math.max(image.width, image.height));
+      const image = new Image();
+      const url = URL.createObjectURL(file);
       const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(image.width * scale));
-      canvas.height = Math.max(1, Math.round(image.height * scale));
-      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-      image.close();
+      try {
+        image.src = url;
+        await image.decode();
+        const scale = Math.min(1, 1280 / Math.max(image.naturalWidth, image.naturalHeight));
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      } finally { URL.revokeObjectURL(url); }
       for (const quality of [0.82, 0.65, 0.45]) {
         const data = canvas.toDataURL("image/jpeg", quality);
         if (data.length < 2000000) return data;
@@ -257,6 +300,8 @@
       throw Error("Photo too large");
     },
     async invoke(command, args) {
+      if (command === "plugin:burnout|photo_read" && !android) return "null";
+      if (command === "ota_check" && !await confirmed) throw Error("Startup not confirmed");
       const run = () => window.__TAURI__.core.invoke(command, JSON.parse(args));
       const ordered = /^(save_state|save_restore_point|load_restore_point|save_sync|wipe_account_data|plugin:burnout\|timer_)/.test(command);
       return JSON.stringify((await (ordered ? serial(command.includes("timer_") ? "timer" : "save", run) : run())) ?? null);
@@ -264,15 +309,39 @@
     async browser(command, args) {
       if (native) throw Error("Browser storage is disabled.");
       const data = JSON.parse(args);
+      // Stage Undo in the unused slot. The one atomic diary write selects
+      // it, even if the tab closes or localStorage runs out of space.
+      const slot = () => JSON.parse(localStorage.getItem(key))?._restore === 1;
+      const point = second => key + (second ? ".restore.next" : ".restore");
       switch (command) {
-        case "load_state": return JSON.stringify(localStorage.getItem(key));
-        case "save_state": localStorage.setItem(key, data.json); break;
-        case "save_restore_point": localStorage.setItem(key + ".restore", data.json); break;
-        case "load_restore_point": return JSON.stringify(localStorage.getItem(key + ".restore"));
+        case "load_state": {
+          const state = localStorage.getItem(key);
+          if (state === null) {
+            const owner = JSON.parse(localStorage.getItem(key + ".sync"))?.user_id;
+            if (owner) localStorage.setItem(key + ".sync", JSON.stringify({user_id: owner, cursor: 0, known: {}, rebuild: "account"}));
+          }
+          return JSON.stringify(state);
+        }
+        case "save_state": {
+          const next = data.restore ? !slot() : slot();
+          if (data.restore) localStorage.setItem(point(next), data.restore);
+          try {
+            localStorage.setItem(key, next ? '{"_restore":1,' + data.json.slice(1) : data.json);
+          } catch (error) {
+            if (data.restore) localStorage.removeItem(point(next));
+            throw error;
+          }
+          localStorage.removeItem(point(!next));
+          break;
+        }
+        case "save_restore_point": localStorage.setItem(point(slot()), data.json); break;
+        case "load_restore_point": return JSON.stringify(localStorage.getItem(point(slot())));
         case "load_sync": return JSON.stringify(localStorage.getItem(key + ".sync"));
         case "save_sync": localStorage.setItem(key + ".sync", data.json); break;
         case "clear_sync": localStorage.removeItem(key + ".sync"); break;
-        case "wipe_account_data": for (const end of ["", ".restore", ".sync"]) localStorage.removeItem(key + end); break;
+        case "wipe_account_data":
+          for (const end of ["", ".restore", ".restore.next", ".sync", ".service"]) localStorage.removeItem(key + end);
+          break;
         case "account_info": return JSON.stringify(await accountInfo());
         case "account_request": return JSON.stringify(await accountRequest(data));
         case "account_forget": break;
@@ -293,13 +362,16 @@
       return "null";
     },
     ready() {
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (native) window.__TAURI__.core.invoke("ota_ready").catch(console.error);
+      requestAnimationFrame(() => requestAnimationFrame(async () => {
+        try {
+          if (native) await window.__TAURI__.core.invoke("ota_ready");
+          acknowledge(true);
+        } catch (error) { acknowledge(false); console.error(error); }
       }));
     },
     prime() {
       try {
-        audio ||= new (window.AudioContext || window.webkitAudioContext)();
+        if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
         audio.resume().catch(() => {});
       } catch (_) {}
     },
@@ -318,7 +390,7 @@
     focusScreen() {
       requestAnimationFrame(() => {
         const layer = top();
-        const target = layer?.querySelector(".sheet, .pane:not([hidden]), .screen") || layer;
+        const target = focusTarget(layer);
         if (!layer?.contains(document.activeElement) || document.activeElement === document.body) target?.focus({preventScroll: true});
       });
     },

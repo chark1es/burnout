@@ -37,7 +37,6 @@ struct Editor {
     playing: RwSignal<bool>,
     selected: RwSignal<usize>,
     error: RwSignal<String>,
-    confirm: RwSignal<bool>,
 }
 
 impl Editor {
@@ -47,9 +46,6 @@ impl Editor {
         }
         if !self.error.with_untracked(String::is_empty) {
             self.error.set(String::new());
-        }
-        if self.confirm.get_untracked() {
-            self.confirm.set(false);
         }
     }
 
@@ -171,7 +167,7 @@ pub fn editor(
     mut initial: Animation,
     on_save: Callback<Animation>,
     on_cancel: Callback<()>,
-    back_guard: Option<crate::BackGuard>,
+    back_guard: crate::BackGuard,
 ) -> impl IntoView {
     if initial.keyframes.is_empty() {
         initial.keyframes.push(Keyframe::default());
@@ -186,31 +182,11 @@ pub fn editor(
         playing: RwSignal::new(false),
         selected: RwSignal::new(0),
         error: RwSignal::new(String::new()),
-        confirm: RwSignal::new(false),
     };
-    let request_back = move |()| {
+    back_guard.set(Some(Callback::new(move |()| {
         e.playing.set(false);
-        if e.confirm.get_untracked() {
-            e.confirm.set(false);
-            return true;
-        }
-        if original.with_value(|a| e.draft.with_untracked(|d| *a == d.animation)) {
-            return false;
-        }
-        e.confirm.set(true);
-        true
-    };
-    if let Some(guard) = back_guard {
-        guard.set(Some(Callback::new(request_back)));
-        on_cleanup(move || {
-            guard.try_set(None);
-        });
-    }
-    let cancel = move |_| {
-        if !request_back(()) {
-            on_cancel.run(());
-        }
-    };
+        original.with_value(|a| e.draft.with_untracked(|d| *a != d.animation))
+    })));
     let save = move |_| {
         let mut a = e.draft.get_untracked().animation;
         a.name = a.name.trim().to_string();
@@ -228,7 +204,7 @@ pub fn editor(
     view! {
         <section class="anim-editor" aria-label="Animation editor">
             <div class="anim-bar">
-                <button type="button" on:click=cancel>"Cancel"</button>
+                <button type="button" on:click=move |_| on_cancel.run(())>"Cancel"</button>
                 <strong>{move || e.draft.with(|d|d.animation.name.clone())}</strong>
                 <button type="button" class="anim-primary" on:click=save>"Save"</button>
                 <div role="alert" class="anim-danger">{move || e.error.get()}</div>
@@ -260,13 +236,6 @@ pub fn editor(
                     on:blur=move |_| e.end_group() />
             </label>
             {controls::figure(e)}
-            <Show when=move || e.confirm.get()>
-                <div class="anim-confirm" role="alert">
-                    <h3>"Discard your changes?"</h3>
-                    <button type="button" class="anim-primary" on:click=move |_| e.confirm.set(false)>"Keep editing"</button>
-                    <button type="button" class="anim-danger" on:click=move |_| on_cancel.run(())>"Discard changes"</button>
-                </div>
-            </Show>
         </section>
     }
 }

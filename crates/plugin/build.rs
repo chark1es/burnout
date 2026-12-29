@@ -9,6 +9,7 @@ fn main() {
         "timer_cancel",
         "share_file",
         "pick_file",
+        "photo_read",
         "haptic",
     ])
     .android_path("android")

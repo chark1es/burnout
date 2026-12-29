@@ -34,7 +34,15 @@ class RestReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        private const val channel = "rest"
+        // Keep the existing audible channel and its user choices. Channel sound
+        // is immutable after creation, so quiet reminders need a separate ID.
+        private fun channel(sound: Boolean) = if (sound) "rest" else "rest_silent"
+        internal fun reminderChannel(sound: Boolean): NotificationChannel {
+            val label = if (sound) "Rest timer" else "Rest timer (silent)"
+            val reminder = NotificationChannel(channel(sound), label, NotificationManager.IMPORTANCE_HIGH)
+            if (!sound) reminder.setSound(null, null)
+            return reminder
+        }
         private const val id = 11
         private var delivery: Job? = null
         private fun prefs(context: Context) = context.getSharedPreferences("burnout_rest", 0)
@@ -60,16 +68,17 @@ class RestReceiver : BroadcastReceiver() {
         }
 
         @Synchronized
-        fun schedule(context: Context, at: Long, title: String, body: String): Boolean {
+        fun schedule(context: Context, at: Long, title: String, body: String, sound: Boolean): Boolean {
             cancel(context)
             val delayMs = at - System.currentTimeMillis()
             if (delayMs !in 1L..3_600_000L) return false
-            notices(context).createNotificationChannel(NotificationChannel(channel, "Rest timer", NotificationManager.IMPORTANCE_HIGH))
+            val reminder = reminderChannel(sound)
+            notices(context).createNotificationChannel(reminder)
             if (!notices(context).areNotificationsEnabled() ||
-                notices(context).getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+                notices(context).getNotificationChannel(reminder.id)?.importance == NotificationManager.IMPORTANCE_NONE) return false
             val token = UUID.randomUUID().toString()
             val intent = Intent(context, RestReceiver::class.java)
-                .putExtra("token", token).putExtra("at", at)
+                .putExtra("token", token).putExtra("at", at).putExtra("sound", sound)
                 .putExtra("title", title.take(100)).putExtra("body", body.take(240))
             val pending = PendingIntent.getBroadcast(context, id, intent, PendingIntent.FLAG_IMMUTABLE)
             prefs(context).edit().putString("token", token).apply()
@@ -89,7 +98,7 @@ class RestReceiver : BroadcastReceiver() {
             if (prefs(context).getString("token", null) != token) return
             clear(context)
             if (System.currentTimeMillis() - intent.getLongExtra("at", 0) > 300_000) return
-            val notification = Notification.Builder(context, channel)
+            val notification = Notification.Builder(context, channel(intent.getBooleanExtra("sound", true)))
                 .setSmallIcon(R.drawable.rest_icon)
                 .setContentTitle(intent.getStringExtra("title"))
                 .setContentText(intent.getStringExtra("body"))

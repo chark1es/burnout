@@ -2,9 +2,9 @@
 
 ## Accounts and sync
 
-A guest can record workouts and food offline. The phone and browser each have their own log. One local log belongs to one person. Creating an account or signing in can merge existing guest records into that account. Export first if you want a separate copy. A known sync owner prevents automatic uploads to a different account.
+A guest can record workouts and food offline. The phone and browser each have their own log. One local log belongs to one person. Signing in can merge existing guest records into the account. Export first if you want a separate copy. A known sync owner prevents automatic uploads to a different account.
 
-Native builds use a fixed service origin and protected session storage. The browser uses its own origin and a secure cookie. Account access and network availability are optional for logging. A connected sign-in form can check reset availability before authentication.
+Native builds use a fixed service origin and protected session storage. The browser uses its own origin and a secure cookie. Account access and network availability are optional for logging. Sign-in requires access to the mailbox. Resend delivers an 8-digit code. Enter it on the device that requested it within 10 minutes. The first successful sign-in creates the account. Deletion requires a separate code requested while signed in.
 
 Edits save locally first. Sync batches quick edits, pulls records by server revision and then pushes changes. It runs on sign-in, after edits or through **You → your email → Sync now**. Active workouts, health readings, health opt-in, update preference and onboarding status stay out of sync. The [wire format](DATA_FORMAT.md#account-sync) and [merge code](../crates/core/src/sync.rs) define the following rules.
 

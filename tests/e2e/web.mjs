@@ -107,7 +107,7 @@ export async function suite(cases, origin = null, audit = null) {
           await page.clock.setFixedTime(new Date('2026-12-29T18:00:00Z'));
         }
         // Account discovery can replace the initial form. Let the signed-out
-        // response arrive before filling either field in a fresh context.
+        // response arrive before filling the email field in a fresh context.
         await Promise.all([
           origin && page.waitForResponse(r => r.url() === origin + 'v1/me').then(r => r.finished()),
           page.goto((origin || 'http://localhost/') + query),

@@ -1,4 +1,6 @@
+use burnout_core::sync::{Prefer, SyncState};
 use burnout_core::{AppState, MAX_FILE_BYTES, validate};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -118,13 +120,32 @@ fn quarantine(path: &Path) -> Result<()> {
 }
 
 pub fn load(dir: &Path, name: &str) -> Result<Option<Box<Saved>>> {
+    if name == RESTORE {
+        finish_import(dir)?;
+    }
     let main = dir.join(format!("{name}.json"));
     let current = inspect(&main)?;
     if let Copy::Good(saved) = current {
         return Ok(Some(saved));
     }
     let backup = dir.join(format!("{name}.previous.json"));
-    match inspect(&backup)? {
+    let previous = inspect(&backup)?;
+    // Do this before promoting a previous copy, quarantining a bad one or
+    // starting empty. On failure the next launch must take this path again.
+    if name == STATE
+        && let Some(json) = load_sync(dir)?
+    {
+        let mut meta: SyncState = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        match &previous {
+            Copy::Good(saved) => meta.recover(&saved.state),
+            _ => meta.reset(Prefer::Account),
+        }
+        save_sync(
+            dir,
+            &serde_json::to_string(&meta).map_err(|e| e.to_string())?,
+        )?;
+    }
+    match previous {
         Copy::Good(saved) => {
             if matches!(current, Copy::Corrupt) {
                 quarantine(&main)?;
@@ -149,7 +170,57 @@ pub fn load(dir: &Path, name: &str) -> Result<Option<Box<Saved>>> {
     }
 }
 
+// The state rename commits an import. Until then the existing Undo point
+// remains live. Resolve an interrupted transaction before the next write
+// (or Undo), while the state still identifies which copy committed.
+fn stage_import(dir: &Path, json: &str, restore: &str) -> Result<()> {
+    decode(restore)?;
+    let mut pending = Sha256::digest(json.as_bytes()).to_vec();
+    pending.extend_from_slice(restore.as_bytes());
+    atomic(&dir.join("pre-import.pending"), &pending).map_err(|e| e.to_string())
+}
+
+fn finish_import(dir: &Path) -> Result<()> {
+    let path = dir.join("pre-import.pending");
+    let pending = match read(&path, MAX_FILE_BYTES + 32) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let (target, restore) = pending
+        .split_at_checked(32)
+        .ok_or("Invalid restore point.")?;
+    match read(&dir.join("state.json"), MAX_FILE_BYTES) {
+        Ok(bytes) if Sha256::digest(&bytes)[..] == *target => {
+            let json = std::str::from_utf8(restore).map_err(|e| e.to_string())?;
+            write_copy(dir, RESTORE, json)?;
+        }
+        Ok(_) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.to_string()),
+    }
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    File::open(dir)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn save_state(dir: &Path, json: &str, restore: Option<&str>) -> Result<AppState> {
+    finish_import(dir)?;
+    if let Some(restore) = restore {
+        stage_import(dir, json, restore)?;
+    }
+    write_copy(dir, STATE, json)
+}
+
 pub fn save(dir: &Path, name: &str, json: &str) -> Result<AppState> {
+    finish_import(dir)?;
+    write_copy(dir, name, json)
+}
+
+fn write_copy(dir: &Path, name: &str, json: &str) -> Result<AppState> {
     #[derive(serde::Deserialize)]
     struct Version {
         schema_version: u32,
@@ -357,6 +428,74 @@ mod tests {
         wipe(&dir).unwrap();
         assert!(!dir.exists());
         assert!(folder.path().is_dir());
+    }
+
+    #[test]
+    fn fallback_resets_only_the_diarys_sync_before_promotion() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let original = serde_json::to_string(&AppState::default()).unwrap();
+        let metadata = r#"{"user_id":"me","cursor":8,"known":{"food/a":{"rev":8,"hash":"new"}}}"#;
+        save_sync(dir, metadata).unwrap();
+        fs::write(dir.join("pre-import.previous.json"), &original).unwrap();
+        load(dir, RESTORE).unwrap();
+        assert_eq!(load_sync(dir).unwrap().unwrap(), metadata);
+        fs::write(dir.join("state.previous.json"), &original).unwrap();
+        fs::write(dir.join("state.json"), "bad").unwrap();
+        // Simulate a failed atomic write of the reset.
+        fs::create_dir(dir.join("sync.json.tmp")).unwrap();
+        assert!(load(dir, STATE).is_err());
+        assert_eq!(fs::read_to_string(dir.join("state.json")).unwrap(), "bad");
+        fs::remove_dir(dir.join("sync.json.tmp")).unwrap();
+        assert_eq!(load(dir, STATE).unwrap().unwrap().json, original);
+        assert_eq!(load(dir, STATE).unwrap().unwrap().json, original);
+        let meta: SyncState = serde_json::from_str(&load_sync(dir).unwrap().unwrap()).unwrap();
+        assert_eq!(meta.user_id, "me");
+        assert_eq!(meta.rebuild, Some(Prefer::Account));
+        assert_eq!(meta.cursor, 0);
+        assert!(meta.known.is_empty());
+        assert!(meta.sent.is_empty());
+        // Missing both files also cannot mean "delete the whole account".
+        save_sync(dir, metadata).unwrap();
+        for name in ["state.json", "state.previous.json"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        assert!(load(dir, STATE).unwrap().is_none());
+        let reset: SyncState = serde_json::from_str(&load_sync(dir).unwrap().unwrap()).unwrap();
+        assert_eq!(reset.user_id, meta.user_id);
+        assert_eq!(reset.rebuild, Some(Prefer::Account));
+        assert!(reset.known.is_empty());
+        assert_eq!(reset.cursor, 0);
+    }
+
+    #[test]
+    fn only_a_committed_import_can_replace_the_undo_point() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let state = |n| {
+            let mut s = AppState::default();
+            s.settings.default_rest_secs = n;
+            serde_json::to_string(&s).unwrap()
+        };
+        let (original, first, second) = (state(10), state(20), state(30));
+        save_state(dir, &original, None).unwrap();
+        save_state(dir, &first, Some(&original)).unwrap();
+        // The second import fails after staging but before the diary rename.
+        fs::create_dir(dir.join("state.json.tmp")).unwrap();
+        assert!(save_state(dir, &second, Some(&first)).is_err());
+        fs::remove_dir(dir.join("state.json.tmp")).unwrap();
+        assert_eq!(load(dir, STATE).unwrap().unwrap().json, first);
+        assert_eq!(load(dir, RESTORE).unwrap().unwrap().json, original);
+        // Termination with just the staged copy on disk.
+        stage_import(dir, &second, &first).unwrap();
+        assert_eq!(load(dir, RESTORE).unwrap().unwrap().json, original);
+        // Termination just after the state rename. Even a new edit before
+        // opening Undo must preserve the new restore point.
+        save_state(dir, &second, Some(&first)).unwrap();
+        assert_eq!(load(dir, STATE).unwrap().unwrap().json, second);
+        save_state(dir, &state(40), None).unwrap();
+        assert_eq!(load(dir, RESTORE).unwrap().unwrap().json, first);
+        assert!(!dir.join("pre-import.pending").exists());
     }
 
     #[test]

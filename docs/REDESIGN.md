@@ -14,9 +14,9 @@ Existing behaviour stays: workouts, streak rules, timer, health, widgets, import
 
 | Topic | Decision | Why |
 |---|---|---|
-| Accounts | Optional. "Continue without an account" keeps today's offline app. | Nobody loses access to an app that works offline. AI estimates need an account. |
+| Accounts | Optional. Resend delivers an 8-digit code for sign-in. The first verification creates the account. | Nobody loses access to an app that works offline. AI estimates need an account. |
 | Backend | Rust, axum, sqlx, PostgreSQL 17 | Shares the domain types and validation with the app. |
-| Sessions | Opaque random 256-bit tokens, stored hashed, revocable, 30-day sliding expiry. Native: Bearer, kept in Keychain / Keystore by the host, never visible to the WebView. Browser: HttpOnly, Secure, SameSite=Strict cookie plus a required custom header. | Revocation and "sign out everywhere" without JWT pitfalls. |
+| Sessions | Opaque random 256-bit tokens, stored hashed, revocable, 30-day sliding expiry and a 180-day lifetime. Native: Bearer, kept in Keychain / Keystore by the host, never visible to the WebView. Browser: HttpOnly, Secure, SameSite=Strict cookie plus a required custom header. | Revocation and "sign out everywhere" without JWT pitfalls. |
 | Sync | Record level, local first, revision based | Local edits are instant and work offline; two devices do not overwrite each other. |
 | Nutrition | OpenRouter, server only, strict JSON schema, totals computed by the server | Key never reaches the client; no trust in model arithmetic. |
 | Paid access | `entitlements` table checked on the server; grants come from a source (`admin` now, a payment provider later) | A provider can be added as one more source without touching the feature. |
@@ -54,7 +54,7 @@ Theme follows the phone, with an override under You.
 
 | Area | Paths |
 |---|---|
-| Backend | `crates/api`, `server/`, `deploy/`, `compose.yaml`, `docs/BACKEND.md`, server jobs in CI |
+| Backend | `crates/api`, `server/`, `deploy/`, `compose.yaml`, `compose.dev.yaml`, `docs/BACKEND.md`, server jobs in CI |
 | Core + native | `crates/core`, `src-tauri`, `crates/plugin`, `docs/DATA_FORMAT.md`, native parts of CI |
 | Figure | `crates/anim`, `crates/anim-ui` |
 | UI | `crates/ui` |
@@ -95,36 +95,37 @@ Signing out syncs first, then removes that account's data from the device; unsyn
 
 ## HTTP API (`crates/api` holds the serde types used by server and app)
 
-Base `/v1`. JSON. Errors: `{ "error": { "code", "message", "retry_after_s"? } }`; `code` is a stable enum, `message` is plain language.
+The base path is `/v1`. Requests and replies use JSON. Client revision 3 uses `X-Burnout-Client: app` for native clients and `X-Burnout-Client: web` for browsers. Errors have the shape `{ "error": { "code", "message", "retry_after_s"? } }`. The code is stable and the message is plain language.
 
 | Method and path | Body -> result |
 |---|---|
-| `GET /config` | `{ min_client, password_reset: bool, estimates: bool }` |
-| `POST /auth/register` | `{ email, password, device }` -> `{ user, token? }` (`token` only for Bearer clients: header `X-Burnout-Client: app`) |
-| `POST /auth/login` | same shape |
-| `POST /auth/logout`, `POST /auth/logout-all` | |
-| `POST /auth/password` | `{ current, new }`, revokes the other sessions |
-| `POST /auth/reset/request`, `POST /auth/reset/confirm` | email code; only if SMTP is configured |
+| `GET /config` | `{ min_client, sign_in: bool, estimates: bool }`. The `sign_in` flag indicates whether email delivery is configured. |
+| `POST /auth/code` | `{ email }` -> `{ challenge, expires_in_s, resend_in_s }` for new and existing addresses alike |
+| `POST /auth/verify` | `{ challenge, code, device }` -> `{ user, token? }`. Creates the account on first use. Only native clients receive a token in the body. |
+| `POST /auth/logout`, `POST /auth/logout-all` | Revoke the current session or all sessions (204) |
 | `GET /me` | `{ user: { id, email, created_at }, entitlements: [{ feature, expires_at? }], estimates: { used, limit, resets_at } }` |
-| `DELETE /me` | `{ password }`; deletes everything (both app stores require this) |
+| `POST /me/delete-code` | Signed in, no body -> `{ challenge, expires_in_s, resend_in_s }`. Sends a separate deletion code to the account email. |
+| `DELETE /me` | Signed in, `{ challenge, code }` from the deletion flow -> account and associated records deleted (204) |
 | `GET /sync?since=<cursor>&limit=` | `{ records: [Record], cursor, more }` |
 | `POST /sync` | `{ changes: [Change] }` (max 500) -> `{ results: [PushResult], cursor }` |
 | `POST /nutrition/estimate` | `{ text, detail?, image? (data URL, max 2 MB, jpeg/png/webp), locale }` -> see below |
 
+The requesting device keeps the random challenge. Enter the 8-digit code as a string, including any leading zeroes. Each challenge allows five attempts and expires after 10 minutes. Successful verification consumes the code and invalidates other outstanding codes for the address. The app offers a resend after 30 seconds. Delivery limits are 5 per address in 15 minutes, 10 per address per hour and 20 per IP per hour.
+
 `Record { kind, id, rev, deleted, data }`, `Change { kind, id, base_rev, data | null }`, `PushResult = ok { rev } | conflict { record } | rejected { reason }`.
 
 Estimate result: `{ "status": "ok", "estimate": { name, items: [FoodItem], total: Nutrition, confidence: "low"|"medium"|"high", assumptions: [string] } }` or `{ "status": "unclear", "question": string }`.
-Error codes include `entitlement_required` (402), `quota_reached` (429), `rate_limited` (429), `estimate_unavailable` (503), `estimate_timeout` (504), `invalid_image` (422), `email_taken` (409), `bad_credentials` (401), `signed_out` (401), `client_outdated` (426).
+Error codes include `entitlement_required` (402), `quota_reached` (429), `rate_limited` (429), `estimate_unavailable` (503), `estimate_timeout` (504), `invalid_image` (422), `email_unavailable` (503), `invalid_code` (422 for a wrong, used, expired or exhausted code), `signed_out` (401), `client_outdated` (426).
 
-## Host commands added (`HOST_API = 2`)
+## Account and sync host commands
 
 | Command | Behaviour |
 |---|---|
 | `account_info` | `{ configured: bool, signed_in: bool }`; base URL from build-time `BURNOUT_API_URL` |
-| `account_request { method, path, body? }` | `{ status, body }`. The host adds the token. It stores the `token` of a register/login response in secure storage and removes it before replying. 401 `signed_out` clears it. Only paths under `/v1` on the configured origin. |
+| `account_request { method, path, body? }` | `{ status, body }`. Only paths under `/v1` on the configured origin. The host adds the session token except for requesting and verifying sign-in codes. It stores the token after successful verification, strips the top-level `token` from replies and passes the challenge to the UI. An authenticated 401 `signed_out` clears the token. |
 | `account_forget` | removes the token |
 | `load_sync`, `save_sync { json }`, `clear_sync` | sync metadata next to the state file |
-| `wipe_account_data` | removes state, restore points, sync metadata and the widget snapshot |
+| `wipe_account_data` | Forgets the session before removing state, restore points and sync metadata. If token removal fails, the diary stays intact. Returns `{ cleanup: bool }` to report whether extra device cleanup, including widgets and temporary exports, also succeeded. |
 
 The browser build uses `fetch` on the same origin with the cookie.
 

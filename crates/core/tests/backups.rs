@@ -92,3 +92,50 @@ fn merge_detects_conflicting_set_ids_on_copy() {
     assert!(import(&mut local, &file, ImportMode::Merge).is_err());
     assert_eq!(before, backup(&local));
 }
+
+#[test]
+fn device_permissions_never_travel_with_a_backup_or_an_undo() {
+    let fields = [
+        "estimate_consent",
+        "health_enabled",
+        "onboarded",
+        "auto_update",
+    ];
+    let mut source = sample();
+    source.settings.estimate_consent = true;
+    source.settings.health_enabled = true;
+    source.settings.onboarded = true;
+    source.settings.auto_update = false;
+    let file = backup(&source);
+    let exported: Value = serde_json::from_str(&file).unwrap();
+    for key in fields {
+        assert!(exported["data"]["settings"].get(key).is_none());
+    }
+    for allow in [true, false] {
+        let mut local = AppState::default();
+        local.settings.estimate_consent = allow;
+        local.settings.health_enabled = allow;
+        local.settings.onboarded = allow;
+        local.settings.auto_update = allow;
+        let legacy = mutate(|v| {
+            for key in fields {
+                v["settings"][key] = json!(!allow);
+            }
+        });
+        for data in [&legacy, &file] {
+            for mode in [ImportMode::Merge, ImportMode::Replace] {
+                let next = preview_import(data).unwrap().applied(&local, mode).unwrap();
+                for key in fields {
+                    assert_eq!(json!(next.settings)[key], allow);
+                }
+            }
+        }
+        // Undo reads an internal state copy which still has its old flags.
+        let mut restored = source.clone();
+        restored.settings.keep_device(&local.settings);
+        for key in fields {
+            assert_eq!(json!(restored.settings)[key], allow);
+        }
+        assert_eq!(restored.settings.unit, Unit::Lb);
+    }
+}

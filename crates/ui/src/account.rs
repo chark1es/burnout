@@ -57,7 +57,11 @@ pub(crate) fn restore(app: App) {
         } else if info["signed_in"] == true {
             load(app).await
         } else {
-            app.session.set(Session::Guest)
+            app.session.set(Session::Guest);
+            // The phone may close Burnout while someone reads their email.
+            if remembered().is_some() && app.route() == Route::Home {
+                app.push(Route::SignIn)
+            }
         }
     });
 }
@@ -68,13 +72,27 @@ fn has_data(app: App) -> bool {
 }
 /// Return to a clean install, keeping nothing of the account on the phone.
 async fn wipe(app: App) -> Result<(), String> {
-    call("wipe_account_data", json!({})).await?;
+    let busy = app.busy.get_untracked();
+    app.busy.set(true);
+    app.sync.forget();
+    let result = call("wipe_account_data", json!({})).await;
+    app.busy.set(busy);
+    let reply = result?;
     let mut fresh = AppState::default();
     fresh.settings.unit = backend::guessed_unit();
     app.state.set(fresh);
-    app.sync.forget();
+    app.preview.set(None);
     app.meals.clear();
     app.unsaved.set(String::new());
+    remember(None);
+    if reply["cleanup"] == false {
+        // Show this after navigation, which dismisses the previous notice.
+        spawn_local(async move {
+            app.error(
+                "Your diary was removed. Some widget or export data may still be on this phone.",
+            );
+        });
+    }
     Ok(())
 }
 
@@ -89,7 +107,7 @@ pub(super) fn Welcome(app: App) -> impl IntoView {
             </section>
             {move || if accounts() {
                 view! {
-                    <AuthForm app create=true/>
+                    <AuthForm app/>
                     <div style="flex:1"></div>
                     <button class="quiet-btn" on:click=move |_| app.onboard()>"Continue without an account"</button>
                 }.into_any()
@@ -112,20 +130,89 @@ pub(crate) fn units(app: App) -> impl IntoView {
     )
 }
 
-fn secret(
-    label: &'static str,
-    value: RwSignal<String>,
-    autocomplete: &'static str,
+/// A code on its way, kept so that reading the email can’t lose the place.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Pending {
+    email: String,
+    challenge: String,
+    until: i64,
+    resend_at: i64,
+}
+impl Pending {
+    fn new(email: String, sent: api::CodeSent) -> Self {
+        Self {
+            email,
+            challenge: sent.challenge,
+            until: now() + i64::from(sent.expires_in_s) * 1000,
+            resend_at: now() + i64::from(sent.resend_in_s) * 1000,
+        }
+    }
+}
+const PENDING: &str = "burnout.pending-code";
+fn remember(pending: Option<&Pending>) {
+    if let Ok(Some(store)) = window().local_storage() {
+        let _ = match pending.and_then(|p| serde_json::to_string(p).ok()) {
+            Some(json) => store.set_item(PENDING, &json),
+            None => store.remove_item(PENDING),
+        };
+    }
+}
+fn remembered() -> Option<Pending> {
+    let json = window().local_storage().ok()??.get_item(PENDING).ok()??;
+    serde_json::from_str::<Pending>(&json)
+        .ok()
+        .filter(|p| p.until > now())
+}
+fn code_problem(e: api::ApiError) -> String {
+    if e.code == api::ErrorCode::InvalidCode {
+        "That code didn’t work. Check it, or send a new one.".into()
+    } else {
+        e.message
+    }
+}
+
+/// Where the code went, the field for it, and a way to get another.
+fn code_entry(
+    pending: RwSignal<Option<Pending>>,
+    code: RwSignal<String>,
+    full: impl Fn() + Copy + 'static,
 ) -> impl IntoView {
-    let shown = RwSignal::new(false);
+    let field = NodeRef::<leptos::html::Input>::new();
+    field.on_load(|input| {
+        let _ = input.focus();
+    });
     view! {
-        <label class="field"><span>{label}</span><span class="peek">
-            <input type=move || if shown.get() { "text" } else { "password" } autocomplete=autocomplete
-                autocapitalize="off" spellcheck="false" maxlength="128" enterkeyhint="go"
-                prop:value=move || value.get() on:input=move |ev| value.set(event_target_value(&ev))/>
-            <button type="button" aria-label=move || if shown.get() { "Hide password" } else { "Show password" }
-                on:click=move |_| shown.update(|s| *s = !*s)>{move || if shown.get() { "Hide" } else { "Show" }}</button>
-        </span></label>
+        <p role="status">{move || pending.with(|p| p.as_ref().map(|p| format!("We sent an 8-digit code to {}.", p.email)))}</p>
+        <label class="field code"><span>"Code"</span>
+            <input node_ref=field type="text" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go"
+                prop:value=move || code.get()
+                on:input=move |ev| {
+                    let input = event_target::<web_sys::HtmlInputElement>(&ev);
+                    let typed = input.value();
+                    let digits: String = typed.chars().filter(char::is_ascii_digit).take(api::CODE_DIGITS).collect();
+                    if digits != typed { input.set_value(&digits) }
+                    let done = digits.len() == api::CODE_DIGITS && code.with_untracked(|c| *c != digits);
+                    code.set(digits);
+                    if done { full() }
+                }/></label>
+    }
+}
+fn again(
+    app: App,
+    pending: RwSignal<Option<Pending>>,
+    busy: RwSignal<bool>,
+    send: impl Fn() + Copy + 'static,
+) -> impl IntoView {
+    let wait = move || {
+        let clock = app.clock.get();
+        pending.with(|p| {
+            p.as_ref()
+                .map_or(0, |p| (p.resend_at - clock + 999).max(0) / 1000)
+        })
+    };
+    view! {
+        <button type="button" class="quiet-btn" disabled=move || busy.get() || wait() != 0 on:click=move |_| send()>
+            {move || match wait() { 0 => "Send a new code".into(), s => format!("Send a new code in {s} s") }}</button>
     }
 }
 fn mail(value: RwSignal<String>) -> impl IntoView {
@@ -136,132 +223,152 @@ fn mail(value: RwSignal<String>) -> impl IntoView {
                 on:input=move |ev| value.set(event_target_value(&ev))/></label>
     }
 }
-const SHORT: &str = "Use at least 10 characters for your password.";
+fn address(email: RwSignal<String>) -> Option<String> {
+    let address = email.get_untracked().trim().to_owned();
+    (address.contains('@') && address.len() >= 5).then_some(address)
+}
 
 #[component]
-pub(super) fn SignIn(app: App, create: bool) -> impl IntoView {
+pub(super) fn SignIn(app: App) -> impl IntoView {
     view! {
         <Screen app>
-            <h1 style="margin-top:6px">{if create { "Create your account" } else { "Welcome back" }}</h1>
-            <AuthForm app create/>
+            <h1 style="margin-top:6px">"Sign in or create an account"</h1>
+            <AuthForm app/>
         </Screen>
     }
 }
 
-/// Create an account or sign in, in the same two fields.
+/// One form for everyone: an email address, then the code sent to it.
+/// Showing it must not contact the service on its own.
 #[component]
-fn AuthForm(app: App, create: bool) -> impl IntoView {
-    let create = RwSignal::new(create);
-    let email = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
+fn AuthForm(app: App) -> impl IntoView {
+    let pending = RwSignal::new(remembered());
+    let email = RwSignal::new(pending.get_untracked().map(|p| p.email).unwrap_or_default());
+    let code = RwSignal::new(String::new());
     let problem = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let mixed = RwSignal::new(false);
-    let reset = RwSignal::new(false);
-    // Ask only once someone wants to sign in. Showing this form must not
-    // contact the service on its own.
-    Effect::new(move |asked: Option<bool>| {
-        let asked = asked.unwrap_or(false);
-        if create.get() || asked {
-            return asked;
-        }
-        spawn_local(async move {
-            if let Ok(c) = backend::request::<api::Config>("GET", "/v1/config", &()).await {
-                reset.try_set(c.password_reset);
-            }
-        });
-        true
-    });
-    let submit = move || {
+    let send = move || {
         if busy.get_untracked() {
             return;
         }
         problem.set(String::new());
-        let address = email.get_untracked().trim().to_owned();
-        if !address.contains('@') || address.len() < 5 {
+        let Some(email) = address(email) else {
             return problem.set("Enter your email address.".into());
+        };
+        busy.set(true);
+        spawn_local(async move {
+            let body = api::CodeRequest {
+                email: email.clone(),
+            };
+            match backend::request::<api::CodeSent>("POST", "/v1/auth/code", &body).await {
+                Ok(sent) => {
+                    let sent = Pending::new(email, sent);
+                    remember(Some(&sent));
+                    code.try_set(String::new());
+                    pending.try_set(Some(sent));
+                }
+                Err(e) => {
+                    problem.try_set(e.message);
+                }
+            }
+            busy.try_set(false);
+        });
+    };
+    let verify = move || {
+        let Some(sent) = pending.get_untracked() else {
+            return;
+        };
+        if busy.get_untracked() {
+            return;
         }
-        if password.with_untracked(|p| p.is_empty()) {
-            return problem.set("Enter your password.".into());
-        }
-        if create.get_untracked() && password.with_untracked(|p| p.chars().count() < 10) {
-            return problem.set(SHORT.into());
+        problem.set(String::new());
+        if code.with_untracked(|c| c.len() != api::CODE_DIGITS) {
+            return problem.set("Enter all 8 digits.".into());
         }
         busy.set(true);
         spawn_local(async move {
-            let body = api::AuthRequest {
-                email: address,
-                password: password.get_untracked(),
+            let body = api::CodeSignIn {
+                challenge: sent.challenge,
+                code: code.get_untracked(),
                 device: backend::device(),
             };
-            let path = if create.get_untracked() {
-                "/v1/auth/register"
-            } else {
-                "/v1/auth/login"
-            };
-            match backend::request::<api::AuthResponse>("POST", path, &body).await {
+            match backend::request::<api::AuthResponse>("POST", "/v1/auth/verify", &body).await {
                 Err(e) => {
-                    busy.set(false);
-                    problem.set(e.message)
+                    if e.code == api::ErrorCode::InvalidCode {
+                        code.try_set(String::new());
+                    }
+                    problem.try_set(code_problem(e));
                 }
                 Ok(reply) => {
+                    // The code is spent, whatever happens next.
+                    remember(None);
                     // Never blend two people's diaries.
                     if app.sync.owner().await.is_some_and(|o| o != reply.user.id) {
                         let _ = backend::request::<Value>("POST", "/v1/auth/logout", &()).await;
                         let _ = call("account_forget", json!({})).await;
-                        busy.set(false);
-                        mixed.set(true);
-                        return;
+                        pending.try_set(None);
+                        mixed.try_set(true);
+                    } else {
+                        load(app).await;
+                        app.state.update(|s| s.settings.onboarded = true);
+                        app.persist();
+                        app.finish_sign_in();
                     }
-                    load(app).await;
-                    busy.set(false);
-                    app.state.update(|s| s.settings.onboarded = true);
-                    app.persist();
-                    app.finish_sign_in();
                 }
             }
+            busy.try_set(false);
         });
+    };
+    let submit = move || {
+        if pending.with_untracked(Option::is_some) {
+            verify()
+        } else if !mixed.get_untracked() {
+            send()
+        }
     };
     let clear = move |_| {
         spawn_local(async move {
             match wipe(app).await {
                 Ok(()) => {
                     mixed.set(false);
-                    submit()
+                    send()
                 }
                 Err(e) => problem.set(e),
             }
         })
     };
-    let note = move || {
-        if has_data(app) {
-            "What’s already on this phone is added to your account."
-        } else if create.get() {
-            "Keeps your workouts and food diary safe, on every device."
-        } else {
-            "Your workouts and food diary come back when you sign in."
-        }
+    let restart = move |_| {
+        remember(None);
+        problem.set(String::new());
+        mixed.set(false);
+        pending.set(None)
     };
+    let waiting = Memo::new(move |_| pending.with(Option::is_some));
     view! {
         <form class="form" novalidate on:submit=move |ev| { ev.prevent_default(); submit() }>
-            {mail(email)}
-            {move || secret("Password", password, if create.get() { "new-password" } else { "current-password" })}
+            {move || if waiting.get() { code_entry(pending, code, verify).into_any() } else { mail(email).into_any() }}
             <p class="problem" role="alert">{move || problem.get()}</p>
             <Show when=move || mixed.get()>
-                <div class="stack" role="alert"><p>"This phone still holds data from a different account. Sign in to that account to keep it, or remove it from this phone and continue."</p>
-                    <button type="button" class="btn soft" on:click=clear>"Remove it and continue"</button></div>
+                <div class="stack" role="alert"><p>"This phone still holds data from a different account. Sign in to that account to keep it, or remove it from this phone and get a new code."</p>
+                    <button type="button" class="btn soft" on:click=clear>"Remove it and continue"</button>
+                    <button type="button" class="quiet-btn" on:click=restart>"Use a different email"</button></div>
             </Show>
-            <button class="btn" aria-busy=move || busy.get().to_string() disabled=move || busy.get()>
-                {move || if busy.get() { "One moment…" } else if create.get() { "Create account" } else { "Sign in" }}</button>
-            <p class="quiet" style="text-align:center;margin-inline:auto">{note}</p>
+            <Show when=move || !mixed.get()>
+                <button class="btn" aria-busy=move || busy.get().to_string() disabled=move || busy.get()>
+                    {move || if busy.get() { "One moment…" } else if waiting.get() { "Continue" } else { "Email me a code" }}</button>
+            </Show>
+            <Show when=move || !waiting.get()>
+                <p class="quiet" style="text-align:center;margin-inline:auto">{move || if has_data(app) {
+                    "No password needed. What’s already on this phone is added to your account."
+                } else { "No password needed. If you’re new, this creates your account." }}</p>
+            </Show>
         </form>
-        <button class="quiet-btn" style="color:var(--ink)" on:click=move |_| { problem.set(String::new()); create.update(|c| *c = !*c) }>
-            {move || if create.get() { "I already have an account" } else { "Create an account instead" }}</button>
-        <Show when=move || create.get()>
+        <Show when=move || waiting.get() fallback=move || view! {
             <button class="quiet-btn" on:click=move |_| app.push(Route::Privacy)>"Privacy policy"</button>
-        </Show>
-        <Show when=move || !create.get() && reset.get()>
-            <button class="quiet-btn" on:click=move |_| app.push(Route::Reset)>"Forgot password"</button>
+        }>
+            {again(app, pending, busy, send)}
+            <button class="quiet-btn" on:click=restart>"Use a different email"</button>
         </Show>
     }
 }
@@ -275,71 +382,6 @@ impl App {
             self.replace(Route::Home)
         }
         self.success("You’re signed in.");
-    }
-}
-
-#[component]
-pub(super) fn Reset(app: App) -> impl IntoView {
-    let email = RwSignal::new(String::new());
-    let code = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
-    let sent = RwSignal::new(false);
-    let problem = RwSignal::new(String::new());
-    let submit = move |ev: web_sys::SubmitEvent| {
-        ev.prevent_default();
-        problem.set(String::new());
-        spawn_local(async move {
-            let address = email.get_untracked().trim().to_owned();
-            if !sent.get_untracked() {
-                match backend::request::<Value>(
-                    "POST",
-                    "/v1/auth/reset/request",
-                    &api::ResetRequest { email: address },
-                )
-                .await
-                {
-                    Ok(_) => sent.set(true),
-                    Err(e) => problem.set(e.message),
-                }
-                return;
-            }
-            if password.with_untracked(|p| p.chars().count() < 10) {
-                return problem.set(SHORT.into());
-            }
-            let body = api::ResetConfirm {
-                email: address,
-                code: code.get_untracked().trim().to_owned(),
-                new: password.get_untracked(),
-            };
-            match backend::request::<Value>("POST", "/v1/auth/reset/confirm", &body).await {
-                Ok(_) => {
-                    app.back();
-                    gloo_timers::callback::Timeout::new(60, move || {
-                        app.success("Password changed. Sign in with the new one.")
-                    })
-                    .forget();
-                }
-                Err(e) => problem.set(e.message),
-            }
-        });
-    };
-    view! {
-        <Screen app>
-            <h1 style="margin-top:6px">"New password"</h1>
-            <p class="quiet" style="margin-top:10px">{move || if sent.get() {
-                "If that address has an account, a code is on its way. It works for a short time."
-            } else { "We’ll email you a code." }}</p>
-            <form class="form" novalidate on:submit=submit>
-                {mail(email)}
-                <Show when=move || sent.get()>
-                    <label class="field"><span>"Code"</span><input type="text" autocomplete="one-time-code" autocapitalize="characters" maxlength="64"
-                        on:input=move |ev| code.set(event_target_value(&ev))/></label>
-                    {secret("New password", password, "new-password")}
-                </Show>
-                <p class="problem" role="alert">{move || problem.get()}</p>
-                <button class="btn">{move || if sent.get() { "Change password" } else { "Send code" }}</button>
-            </form>
-        </Screen>
     }
 }
 
@@ -373,7 +415,6 @@ pub(super) fn Account(app: App) -> impl IntoView {
                         format!("{} of {} used today", m.estimates.used, m.estimates.limit),
                     _ => "Not included".into(),
                 }}</span></div>
-                {link_row(app, "Change password", "", Route::Password)}
             </div>
             <div class="group rows">
                 <button class="row" on:click=move |_| app.push(Route::SignOut)><span>"Sign out"</span></button>
@@ -396,18 +437,39 @@ pub(super) fn Account(app: App) -> impl IntoView {
 pub(super) fn SignOut(app: App) -> impl IntoView {
     let busy = RwSignal::new(true);
     let unsent = RwSignal::new(false);
+    let active = move || app.state.with(burnout_core::sync::active_sets);
     // Send what is left before offering to remove it from the phone.
     spawn_local(async move {
-        app.sync.run(app).await;
-        unsent.try_set(app.sync.unsent(app));
+        unsent.try_set(app.sync.flush(app).await);
         busy.try_set(false);
     });
     let leave = move |_| {
+        if busy.get_untracked() || app.busy.get_untracked() {
+            return;
+        }
+        if !unsent.get_untracked() && app.sync.unsent(app) {
+            unsent.set(true);
+            return;
+        }
         busy.set(true);
+        app.busy.set(true);
+        app.sync.pause();
         spawn_local(async move {
-            let _ = backend::request::<Value>("POST", "/v1/auth/logout", &()).await;
-            let _ = call("account_forget", json!({})).await;
-            match wipe(app).await {
+            let result = async {
+                let logout = backend::request::<Value>("POST", "/v1/auth/logout", &()).await;
+                // Native wipe clears the token first. Only the service can
+                // clear a browser's HttpOnly session.
+                if !backend::native() && logout.is_err_and(|e| e.code != api::ErrorCode::SignedOut)
+                {
+                    return Err(
+                        "Connect to the internet to sign out. Your data is still here.".to_owned(),
+                    );
+                }
+                wipe(app).await
+            }
+            .await;
+            app.busy.set(false);
+            match result {
                 Ok(()) => {
                     app.session.set(Session::Guest);
                     app.home();
@@ -415,8 +477,9 @@ pub(super) fn SignOut(app: App) -> impl IntoView {
                     app.replace(Route::Welcome);
                 }
                 Err(e) => {
-                    busy.set(false);
-                    app.error(e)
+                    busy.try_set(false);
+                    app.error(e);
+                    app.sync.soon(app);
                 }
             }
         });
@@ -424,66 +487,65 @@ pub(super) fn SignOut(app: App) -> impl IntoView {
     view! {
         <SheetHead app title="Sign out?"/>
         <div class="sheet-body">
-            <p>{move || if busy.get() { "Saving your latest changes to your account…" } else if unsent.get() {
+            <p>{move || if app.busy.get() { "Signing out…" } else if busy.get() {
+                "Saving your latest changes to your account…"
+            } else if active() {
+                "Finish your workout first to keep your sets. Signing out now deletes your unfinished workout and any other unsaved changes."
+            } else if unsent.get() {
                 "Some changes haven’t reached your account. Signing out now deletes them for good. Connect to the internet first to keep them."
             } else { "Everything is saved to your account. It will be removed from this phone until you sign in again." }}</p>
             <div class="stack" style="margin-top:22px">
                 <button class="btn" disabled=move || busy.get() on:click=leave>
-                    {move || if unsent.get() && !busy.get() { "Sign out and lose changes" } else { "Sign out" }}</button>
-                <button class="btn soft" on:click=move |_| app.back()>"Stay signed in"</button>
+                    {move || if (unsent.get() || active()) && !busy.get() { "Sign out and lose changes" } else { "Sign out" }}</button>
+                <button class="btn soft" disabled=move || app.busy.get() on:click=move |_| app.back()>"Stay signed in"</button>
             </div>
         </div>
     }
 }
 
 #[component]
-pub(super) fn Password(app: App) -> impl IntoView {
-    let current = RwSignal::new(String::new());
-    let new = RwSignal::new(String::new());
+pub(super) fn Delete(app: App) -> impl IntoView {
+    let pending = RwSignal::new(None::<Pending>);
+    let code = RwSignal::new(String::new());
     let problem = RwSignal::new(String::new());
-    let submit = move |ev: web_sys::SubmitEvent| {
-        ev.prevent_default();
-        if new.with_untracked(|p| p.chars().count() < 10) {
-            return problem.set(SHORT.into());
+    let busy = RwSignal::new(false);
+    let send = move || {
+        if busy.get_untracked() {
+            return;
         }
+        problem.set(String::new());
+        busy.set(true);
         spawn_local(async move {
-            let body = api::ChangePassword {
-                current: current.get_untracked(),
-                new: new.get_untracked(),
-            };
-            match backend::request::<Value>("POST", "/v1/auth/password", &body).await {
-                Ok(_) => {
-                    app.back();
-                    gloo_timers::callback::Timeout::new(60, move || {
-                        app.success("Password changed. Other devices are signed out.")
-                    })
-                    .forget();
+            match backend::request::<api::CodeSent>("POST", "/v1/me/delete-code", &()).await {
+                Ok(sent) => {
+                    let email = app
+                        .session
+                        .with_untracked(Session::user)
+                        .map_or_else(|| "your email".into(), |u| u.email);
+                    code.try_set(String::new());
+                    pending.try_set(Some(Pending::new(email, sent)));
                 }
-                Err(e) => problem.set(e.message),
+                Err(e) => {
+                    problem.try_set(e.message);
+                }
             }
+            busy.try_set(false);
         });
     };
-    view! {
-        <Screen app title="Change password">
-            <form class="form" novalidate on:submit=submit>
-                {secret("Current password", current, "current-password")}
-                {secret("New password", new, "new-password")}
-                <p class="problem" role="alert">{move || problem.get()}</p>
-                <button class="btn">"Change password"</button>
-            </form>
-        </Screen>
-    }
-}
-
-#[component]
-pub(super) fn Delete(app: App) -> impl IntoView {
-    let password = RwSignal::new(String::new());
-    let problem = RwSignal::new(String::new());
     let submit = move |ev: web_sys::SubmitEvent| {
         ev.prevent_default();
+        let Some(sent) = pending.get_untracked() else {
+            return send();
+        };
+        if busy.get_untracked() || code.with_untracked(|c| c.len() != api::CODE_DIGITS) {
+            return;
+        }
+        problem.set(String::new());
+        busy.set(true);
         spawn_local(async move {
             let body = api::DeleteAccount {
-                password: password.get_untracked(),
+                challenge: sent.challenge,
+                code: code.get_untracked(),
             };
             match backend::request::<Value>("DELETE", "/v1/me", &body).await {
                 Ok(_) => {
@@ -498,20 +560,32 @@ pub(super) fn Delete(app: App) -> impl IntoView {
                         Err(e) => app.error(e),
                     }
                 }
-                Err(e) => problem.set(e.message),
+                Err(e) => {
+                    if e.code == api::ErrorCode::InvalidCode {
+                        code.try_set(String::new());
+                    }
+                    problem.try_set(code_problem(e));
+                }
             }
+            busy.try_set(false);
         });
     };
+    let waiting = Memo::new(move |_| pending.with(Option::is_some));
     view! {
         <Screen app title="Delete account">
             <h1 style="margin-top:6px">"This can’t be undone"</h1>
             <p style="margin-top:12px">"Your account, workouts, food diary and custom moves are deleted from the service and from this phone. Export a copy first if you want to keep them."</p>
             <div class="rows" style="margin-top:18px">{link_row(app, "Export a copy", "", Route::Data)}</div>
             <form class="form" novalidate on:submit=submit>
-                {secret("Your password", password, "current-password")}
+                {move || if waiting.get() { code_entry(pending, code, || ()).into_any() } else {
+                    view! { <p class="quiet">"We’ll email you a code to make sure it’s you."</p> }.into_any()
+                }}
                 <p class="problem" role="alert">{move || problem.get()}</p>
-                <button class="btn" disabled=move || password.with(String::is_empty)>"Delete my account"</button>
+                <button class="btn" aria-busy=move || busy.get().to_string()
+                    disabled=move || busy.get() || waiting.get() && code.with(|c| c.len() != api::CODE_DIGITS)>
+                    {move || if busy.get() { "One moment…" } else if waiting.get() { "Delete my account" } else { "Email me a code" }}</button>
             </form>
+            <Show when=move || waiting.get()>{again(app, pending, busy, send)}</Show>
         </Screen>
     }
 }

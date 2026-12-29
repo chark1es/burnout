@@ -287,6 +287,20 @@ jobs:
           path: src-tauri/gen/apple/Burnout-simulator.zip
           if-no-files-found: error
           retention-days: 7
+      - name: Import signing files made on Linux
+        run: |
+          export BURNOUT_SIGNING_DIR="$RUNNER_TEMP/signing" PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          chain="$RUNNER_TEMP/import.keychain-db"
+          scripts/signing.sh apple
+          openssl x509 -req -in "$BURNOUT_SIGNING_DIR/apple.certSigningRequest" -signkey "$BURNOUT_SIGNING_DIR/apple.key" \
+            -days 1 -outform DER -out "$RUNNER_TEMP/test.cer"
+          scripts/signing.sh apple "$RUNNER_TEMP/test.cer"
+          security create-keychain -p test "$chain"
+          security import "$BURNOUT_SIGNING_DIR/apple.p12" -k "$chain" -f pkcs12 -t agg \
+            -P "$(cat "$BURNOUT_SIGNING_DIR/apple-password.txt")" -T /usr/bin/codesign
+          security find-identity "$chain" | grep -F '1 identities found'
+          security delete-keychain "$chain"
+          rm -rf "$BURNOUT_SIGNING_DIR"
       - name: Launch on an iPhone and verify the welcome screen
         timeout-minutes: 4
         run: bash tests/e2e/ios.sh

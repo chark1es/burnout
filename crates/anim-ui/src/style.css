@@ -320,19 +320,3 @@
     border-radius: 10px;
     background: var(--accent);
 }
-
-/* Always in view, wherever the page was scrolled to when Back was pressed. */
-.anim-editor .anim-confirm {
-    position: fixed;
-    z-index: 5;
-    inset: auto 0 0;
-    width: min(100%, var(--column, 560px));
-    margin: auto;
-    display: grid;
-    gap: 10px;
-    padding: 20px var(--gutter, 20px) max(16px, var(--safe-bottom, 0px));
-    background: var(--ground);
-    border-top: 1px solid var(--line);
-    border-radius: var(--radius-panel, 26px) var(--radius-panel, 26px) 0 0;
-    box-shadow: 0 -12px 40px rgb(0 0 0 / .16);
-}

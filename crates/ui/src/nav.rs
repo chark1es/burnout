@@ -21,10 +21,8 @@ pub(crate) enum Route {
     EditSet(String),
     Detail(String),
     Editor(String),
-    SignIn { create: bool },
-    Reset,
+    SignIn,
     Account,
-    Password,
     DeleteAccount,
     Health,
     Data,
@@ -39,7 +37,7 @@ pub(crate) enum Route {
     Food(food::Draft),
     Targets(String),
     Estimates,
-    Consent,
+    Consent(food::Prepare),
     SignOut,
 }
 
@@ -53,7 +51,7 @@ impl Route {
                 | Route::Food(_)
                 | Route::Targets(_)
                 | Route::Estimates
-                | Route::Consent
+                | Route::Consent(_)
                 | Route::SignOut
         )
     }
@@ -71,6 +69,7 @@ impl Route {
 pub(crate) struct Entry {
     pub key: u32,
     pub route: Route,
+    pub guard: burnout_anim_ui::BackGuard,
     /// No longer part of the stack, kept only until its exit has been drawn.
     pub leaving: bool,
     /// Replaced by the screen above: stays put while that slides over it.
@@ -118,11 +117,15 @@ impl App {
         Entry {
             key,
             route,
+            guard: ArcRwSignal::new(None),
             leaving: false,
             swapped: false,
         }
     }
     pub(crate) fn push(self, route: Route) {
+        if self.busy.get_untracked() {
+            return;
+        }
         self.dismiss();
         let _ = history().push_state_with_url(&JsValue::NULL, "", None);
         let entry = self.entry(route);
@@ -131,6 +134,9 @@ impl App {
     }
     /// Swap the top screen without adding a step to go back through.
     pub(crate) fn replace(self, route: Route) {
+        if self.busy.get_untracked() {
+            return;
+        }
         self.dismiss();
         let entry = self.entry(route);
         let mut old = None;
@@ -154,13 +160,65 @@ impl App {
         })
         .forget();
     }
-    pub(crate) fn pop(self) {
-        let swiped = backend::swiped();
+    // Each mounted layer owns its guard, including during exit animations.
+    fn top_guard(self) -> burnout_anim_ui::BackGuard {
+        self.stack
+            .with_untracked(|s| s.iter().rev().find(|e| !e.leaving).unwrap().guard.clone())
+    }
+    pub(crate) fn guard_form(self, changed: impl Fn() -> bool + Send + Sync + 'static) {
+        expect_context::<burnout_anim_ui::BackGuard>()
+            .set(Some(Callback::new(move |()| changed())));
+    }
+    pub(crate) fn done(self) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.top_guard().set(None);
+        self.confirm.set(false);
+        self.restore_focus.set_value(None);
+        self.back()
+    }
+    pub(crate) fn keep_editing(self) {
+        self.confirm.set(false);
+        let target = self.restore_focus.try_update_value(Option::take).flatten();
+        request_animation_frame(move || {
+            if let Some(el) = target.filter(|el| el.is_connected()) {
+                let _ = el.focus();
+            } else {
+                focus_screen()
+            }
+        });
+    }
+    fn blocked(self) -> bool {
+        if self.busy.get_untracked() {
+            return true;
+        }
+        if self.confirm.get_untracked() {
+            self.keep_editing();
+            return true;
+        }
         if self
-            .guard
+            .top_guard()
             .get_untracked()
             .is_some_and(|guard| guard.run(()))
         {
+            let focus = document()
+                .active_element()
+                .filter(|el| {
+                    el.closest(".layer").ok().flatten().is_some()
+                        && !el.has_attribute("aria-hidden")
+                })
+                .and_then(|el| el.dyn_into().ok());
+            self.restore_focus.set_value(focus);
+            self.confirm.set(true);
+            focus_screen();
+            return true;
+        }
+        false
+    }
+    pub(crate) fn pop(self) {
+        let swiped = backend::swiped();
+        if self.blocked() {
             // Popstate has already consumed the entry. Put it back if we stayed.
             let _ = history().push_state_with_url(&JsValue::NULL, "", None);
             return;
@@ -200,12 +258,15 @@ impl App {
         }
     }
     pub(crate) fn back(self) {
-        if history().back().is_err() {
+        if !self.busy.get_untracked() && history().back().is_err() {
             self.pop()
         }
     }
     /// Close everything above the tabs.
     pub(crate) fn home(self) {
+        if self.busy.get_untracked() {
+            return;
+        }
         self.dismiss();
         let steps = self.depth() - 1;
         if steps == 0 {
@@ -231,6 +292,9 @@ impl App {
         focus_screen();
     }
     pub(crate) fn go(self, tab: Tab) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let from = self.tab.get_untracked();
         if from == tab {
             backend::scroll_top();
@@ -295,7 +359,10 @@ pub(crate) fn listen(app: App) {
         return;
     };
     let swipeable = Closure::<dyn Fn() -> bool>::new(move || {
-        app.depth() > 1 && !app.route().sheet() && !app.busy.get_untracked()
+        app.depth() > 1
+            && !app.route().sheet()
+            && !app.busy.get_untracked()
+            && !app.confirm.get_untracked()
     });
     let _ = js_sys::Reflect::set(&platform, &"swipeable".into(), &swipeable.into_js_value());
     // Android backgrounds the task only on an explicit false. Use the same

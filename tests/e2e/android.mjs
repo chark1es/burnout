@@ -6,6 +6,7 @@ import {
   pkg, readData, screenshot, shell, until,
 } from './device.mjs';
 import { ui } from './selectors.mjs';
+import { latestCode } from './email.mjs';
 import { legacy, migrated } from './legacy.mjs';
 import { proxy } from './proxy.mjs';
 import { updates } from './ota.mjs';
@@ -265,13 +266,18 @@ async function editor(page) {
 
 async function account() {
   reset();
-  const email = 'android@example.org', password = 'AndroidTest7050';
+  const email = 'android@example.org';
   // Start with an existing account. Only the APK signs in as a native client.
-  const result = await fetch('http://127.0.0.1:8080/v1/auth/register', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Burnout-Client': 'web' },
-    body: JSON.stringify({ email, password, device: 'CI' }), signal: AbortSignal.timeout(10000),
-  });
-  assert.ok(result.ok, 'Could not provision Android account: ' + result.status);
+  async function provision(path, body) {
+    const result = await fetch('http://127.0.0.1:8080/v1/auth/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Burnout-Client': 'web' },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
+    });
+    assert.ok(result.ok, 'Could not provision Android account: ' + result.status);
+    return result.json();
+  }
+  const { challenge } = await provision('code', { email });
+  await provision('verify', { challenge, code: await latestCode(email), device: 'CI' });
   shell('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1');
   // Forward to the real server. Keep only the disposable login value in
   // runner memory for exact leak checks, never inject it into the WebView.
@@ -283,15 +289,19 @@ async function account() {
   try {
     await launch();
     page = await attach();
-    await page.tap(/^I already have an account$/);
-    for (const [type, value] of [['email', email], ['password', password]]) {
-      await page.tap(/.*/, ui[type]);
-      await until('keyboard for ' + type, () => page.evaluate(() => document.documentElement.classList.contains('kb')));
-      input('text', value);
-      await back();
-      await until('keyboard hidden', () => page.evaluate(() => !document.documentElement.classList.contains('kb')));
-    }
-    await page.tap(/^Sign in$/);
+    const keyboard = () => page.evaluate(() => document.documentElement.classList.contains('kb'));
+    await page.tap(/.*/, ui.email);
+    await until('keyboard for email', keyboard);
+    input('text', email);
+    await back();
+    await until('keyboard hidden', async () => !await keyboard());
+    await page.tap(/^Email me a code$/);
+    await page.see(/We sent an 8-digit code to android@example\.org\./);
+    await page.tap(/.*/, ui.code);
+    await until('keyboard for code', keyboard);
+    input('text', await latestCode(email));
+    await page.see(/Pick another move/);
+    await until('keyboard hidden', async () => !await keyboard());
     for (let launchNumber = 1; launchNumber <= 2; launchNumber++) {
       await page.tap(/^You$/);
       await page.see(/android@example\.org/);
@@ -323,13 +333,14 @@ function widgets() {
   const host = `${pkg}.plugin.test`;
   adb(['install', '-t', `${process.env.RUNNER_TEMP}/device/widgets.apk`], { timeout: 20000 });
   const report = adb([
-    'shell', 'am', 'instrument', '-w', '-r', '-e', 'class', `${pkg}.plugin.WidgetRenderingTest`,
+    'shell', 'am', 'instrument', '-w', '-r', '-e', 'class',
+    `${pkg}.plugin.WidgetRenderingTest,${pkg}.plugin.DeviceTest`,
     `${host}/androidx.test.runner.AndroidJUnitRunner`,
   ], { timeout: 40000 });
   writeFileSync(`${out}/widgets.txt`, report);
   console.log(report);
   // am can exit zero for failed assertions and for an empty test suite.
-  assert.match(report, /^OK \(3 tests\)\s*$/m);
+  assert.match(report, /^OK \(5 tests\)\s*$/m);
   assert.match(report, /^INSTRUMENTATION_CODE: -1\s*$/m);
   const states = ['empty', 'done', 'pending', 'rest', 'due', 'legacy', 'digits', 'expired'];
   for (const name of ['13-widgets', ...states.map(state => 'widgets-' + state)]) {

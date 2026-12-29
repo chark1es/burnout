@@ -1,6 +1,7 @@
 //! Keeps the phone and the account in step. Local edits never wait for it.
 use super::*;
-use burnout_core::sync::{SyncState, acknowledge, apply, changes};
+use burnout_core::sync::{PAGE, Prefer, SyncState, acknowledge, apply_page, batch_len, changes};
+use std::task::{Poll, Waker};
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Status {
@@ -15,28 +16,36 @@ pub(crate) struct Engine {
     meta: StoredValue<Option<SyncState>>,
     running: StoredValue<bool>,
     again: StoredValue<bool>,
+    waiters: StoredValue<Vec<Waker>>,
+    /// A replacement or wipe invalidates every outstanding reply.
+    generation: StoredValue<u32>,
     /// Only the latest request to sync soon survives the pause.
     ticket: StoredValue<u32>,
+    backoff: StoredValue<u32>,
     pub(crate) status: RwSignal<Status>,
 }
 enum Halt {
     Offline,
     SignedOut,
+    Retry,
+    Cancelled,
     Problem(String),
 }
 impl From<api::ApiError> for Halt {
     fn from(e: api::ApiError) -> Self {
+        use api::ErrorCode::*;
         match e.code {
-            api::ErrorCode::SignedOut => Halt::SignedOut,
-            api::ErrorCode::ClientOutdated => {
-                Halt::Problem("Update Burnout to keep syncing.".into())
+            SignedOut => Halt::SignedOut,
+            ClientOutdated => Halt::Problem("Update Burnout to keep syncing.".into()),
+            Unknown if e.message == backend::user_message("account_request") => Halt::Offline,
+            RateLimited => {
+                Halt::Problem("Too many requests. Try syncing again in a minute.".into())
             }
-            _ => Halt::Offline,
+            Timeout => Halt::Problem("Sync timed out. Try again.".into()),
+            _ => Halt::Problem("Couldn’t sync with your account. Try again later.".into()),
         }
     }
 }
-
-const PAGE: usize = 200;
 
 impl Engine {
     pub(crate) fn new() -> Self {
@@ -44,46 +53,59 @@ impl Engine {
             meta: StoredValue::new(None),
             running: StoredValue::new(false),
             again: StoredValue::new(false),
+            waiters: StoredValue::new(Vec::new()),
+            generation: StoredValue::new(0),
             ticket: StoredValue::new(0),
+            backoff: StoredValue::new(0),
             status: RwSignal::new(Status::Idle),
         }
     }
     /// Batch quick edits, such as several sets or a corrected number.
     pub(crate) fn soon(self, app: App) {
         match app.session.get_untracked() {
-            Session::SignedIn(_) => {}
+            Session::SignedIn(_) => self.schedule(app, 1500),
             // Started without a connection. Loading the account syncs too.
-            Session::Offline => return account::refresh(app),
-            _ => return,
+            Session::Offline => account::refresh(app),
+            _ => (),
         }
+    }
+    fn schedule(self, app: App, delay: u32) {
         self.ticket.update_value(|t| *t = t.wrapping_add(1));
         let mine = self.ticket.get_value();
-        gloo_timers::callback::Timeout::new(1500, move || {
+        gloo_timers::callback::Timeout::new(delay, move || {
             if self.ticket.get_value() == mine {
                 spawn_local(async move { self.run(app).await })
             }
         })
         .forget();
     }
-    async fn load(self) -> Result<SyncState, Halt> {
+    async fn load(self) -> Result<SyncState, String> {
         if let Some(meta) = self.meta.get_value() {
             return Ok(meta);
         }
-        let stored = call("load_sync", json!({})).await.map_err(Halt::Problem)?;
-        // Unreadable metadata is safe to drop: the next pull rebuilds it and
-        // matching records are recognised by their content.
-        Ok(stored
-            .as_str()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default())
+        match call("load_sync", json!({})).await? {
+            Value::Null => Ok(SyncState::default()),
+            Value::String(s) => {
+                serde_json::from_str(&s).map_err(|_| backend::user_message("load_sync").into())
+            }
+            _ => Err(backend::user_message("load_sync").into()),
+        }
     }
-    async fn store(self, meta: &SyncState) -> Result<(), Halt> {
-        self.meta.set_value(Some(meta.clone()));
+    async fn store(self, meta: &SyncState, generation: u32) -> Result<(), Halt> {
+        self.check(generation)?;
         let json = serde_json::to_string(meta).map_err(|e| Halt::Problem(e.to_string()))?;
         call("save_sync", json!({"json":json}))
             .await
-            .map(|_| ())
-            .map_err(Halt::Problem)
+            .map_err(Halt::Problem)?;
+        self.check(generation)?;
+        self.meta.set_value(Some(meta.clone()));
+        Ok(())
+    }
+    fn check(self, generation: u32) -> Result<(), Halt> {
+        if self.generation.get_value() != generation {
+            return Err(Halt::Cancelled);
+        }
+        Ok(())
     }
     /// The account this phone's data already belongs to, if any.
     pub(crate) async fn owner(self) -> Option<String> {
@@ -93,18 +115,59 @@ impl Engine {
             .map(|m| m.user_id)
             .filter(|id| !id.is_empty())
     }
-    pub(crate) fn forget(self) {
-        self.meta.set_value(None);
+    pub(crate) fn pause(self) {
+        self.generation.update_value(|n| *n = n.wrapping_add(1));
+        self.ticket.update_value(|n| *n = n.wrapping_add(1));
+        self.backoff.set_value(0);
         self.status.set(Status::Idle);
     }
-    /// True when something here has not reached the account yet.
+    pub(crate) fn forget(self) {
+        self.pause();
+        self.meta.set_value(None);
+    }
+    /// Called under app.busy, before the new diary can become durable.
+    pub(crate) async fn replace(self, app: App) -> Result<(), String> {
+        let mut meta = self.load().await?;
+        if meta.user_id.is_empty() {
+            let Some(user) = app.session.with_untracked(Session::user) else {
+                return Ok(());
+            };
+            meta.user_id = user.id;
+        }
+        meta.reset(Prefer::Phone);
+        self.store(&meta, self.generation.get_value())
+            .await
+            .map_err(|_| backend::user_message("save_sync").to_string())
+    }
+    /// Sign-out must also wait for an already running sync.
+    pub(crate) async fn flush(self, app: App) -> bool {
+        self.run(app).await;
+        std::future::poll_fn(|cx| {
+            if !self.running.get_value() {
+                return Poll::Ready(());
+            }
+            self.waiters.update_value(|waiters| {
+                if !waiters.iter().any(|w| w.will_wake(cx.waker())) {
+                    waiters.push(cx.waker().clone());
+                }
+            });
+            Poll::Pending
+        })
+        .await;
+        self.unsent(app)
+    }
     pub(crate) fn unsent(self, app: App) -> bool {
         self.meta.with_value(|m| {
-            m.as_ref()
-                .is_none_or(|m| app.state.with_untracked(|s| !changes(s, m).is_empty()))
+            m.as_ref().is_none_or(|m| {
+                app.state
+                    .with_untracked(|s| burnout_core::sync::unsent(s, m))
+            })
         })
     }
     pub(crate) async fn run(self, app: App) {
+        if app.busy.get_untracked() || !app.session.with_untracked(Session::signed_in) {
+            return;
+        }
         if self.running.get_value() {
             self.again.set_value(true);
             return;
@@ -112,76 +175,147 @@ impl Engine {
         self.running.set_value(true);
         loop {
             self.again.set_value(false);
+            self.ticket.update_value(|n| *n = n.wrapping_add(1));
             self.status.set(Status::Busy);
-            let result = self.pass(app).await;
-            self.status.set(match result {
-                Ok(()) => Status::Done,
-                Err(Halt::Offline) => Status::Offline,
-                Err(Halt::Problem(message)) => {
-                    leptos::logging::warn!("Sync stopped: {message}");
-                    Status::Problem(message)
+            let generation = self.generation.get_value();
+            let result = self.pass(app, generation).await;
+            if self.check(generation).is_ok() {
+                self.status.set(match result {
+                    Ok(()) => {
+                        self.backoff.set_value(0);
+                        Status::Done
+                    }
+                    Err(Halt::Retry) => {
+                        self.backoff
+                            .update_value(|n| *n = (*n * 2).clamp(3000, 60000));
+                        self.schedule(app, self.backoff.get_value());
+                        Status::Busy
+                    }
+                    Err(Halt::Offline) => Status::Offline,
+                    Err(Halt::Problem(message)) => {
+                        leptos::logging::warn!("Sync stopped: {message}");
+                        Status::Problem(message)
+                    }
+                    Err(Halt::SignedOut) => {
+                        app.session.set(Session::Guest);
+                        Status::Problem("Sign in again to keep syncing.".into())
+                    }
+                    Err(Halt::Cancelled) => Status::Idle,
+                });
+                if self.status.get_untracked() != Status::Done {
+                    break;
                 }
-                Err(Halt::SignedOut) => {
-                    app.session.set(Session::Guest);
-                    Status::Problem("Sign in again to keep syncing.".into())
-                }
-            });
-            if !self.again.get_value() || self.status.get_untracked() != Status::Done {
+            }
+            if !self.again.get_value()
+                || app.busy.get_untracked()
+                || !app.session.with_untracked(Session::signed_in)
+            {
                 break;
             }
         }
         self.running.set_value(false);
+        for w in self
+            .waiters
+            .try_update_value(std::mem::take)
+            .unwrap_or_default()
+        {
+            w.wake();
+        }
     }
-    async fn pass(self, app: App) -> Result<(), Halt> {
+    async fn pass(self, app: App, generation: u32) -> Result<(), Halt> {
         let Some(user) = app.session.with_untracked(Session::user) else {
             return Ok(());
         };
-        let mut meta = self.load().await?;
+        let mut meta = self.load().await.map_err(Halt::Problem)?;
+        self.check(generation)?;
         if meta.user_id.is_empty() {
             meta.user_id = user.id;
+            self.store(&meta, generation).await?;
         } else if meta.user_id != user.id {
             return Err(Halt::Problem(
                 "This phone holds data from another account.".into(),
             ));
         }
-        // Each round pulls first, so a conflict is settled against the newest
-        // copy. Two devices editing at once need a second round, rarely more.
-        for _ in 0..4 {
+        // Pull before every retry. Never adopt a push cursor.
+        'round: for _ in 0..4 {
             loop {
                 let path = format!("/v1/sync?since={}&limit={PAGE}", meta.cursor);
                 let page = backend::request::<api::PullResponse>("GET", &path, &()).await?;
-                let more = page.more;
-                if !page.records.is_empty() {
+                self.check(generation)?;
+                if !page.more && meta.behind(page.cursor) {
+                    meta.reset(Prefer::Phone);
+                    self.store(&meta, generation).await?;
+                    continue 'round;
+                }
+                if !page.records.is_empty()
+                    || meta.has_pending()
+                    || meta.rebuild.is_some()
+                    || !meta.sent.is_empty()
+                {
                     let next = app
                         .state
-                        .with_untracked(|s| apply(s, &mut meta, page.records))
+                        .with_untracked(|s| apply_page(s, &mut meta, page.records, page.more))
                         .map_err(Halt::Problem)?;
                     let json = backend::encode(&next).map_err(Halt::Problem)?;
                     app.state.set(next);
-                    // State first: after a crash here the same page is applied
-                    // again, which changes nothing.
+                    // State first. After a crash the page is applied again.
                     call("save_state", json!({"json":json}))
                         .await
                         .map_err(Halt::Problem)?;
                 }
                 meta.cursor = meta.cursor.max(page.cursor);
-                self.store(&meta).await?;
-                if !more {
+                self.store(&meta, generation).await?;
+                if !page.more {
                     break;
                 }
             }
             let sent = app.state.get_untracked();
             let pending = changes(&sent, &meta);
-            if pending.is_empty() {
-                return Ok(());
+            if !pending.is_empty() {
+                // Do not acknowledge a change whose local save failed. An older
+                // file on restart would otherwise look like a new deletion.
+                let json = backend::encode(&sent).map_err(Halt::Problem)?;
+                call("save_state", json!({"json":json}))
+                    .await
+                    .map_err(Halt::Problem)?;
             }
             let (mut conflict, mut rejected) = (false, 0);
-            for batch in pending.chunks(PAGE) {
+            let mut rest = pending.as_slice();
+            let mut limit = PAGE;
+            while !rest.is_empty() {
+                let n = batch_len(&rest[..rest.len().min(limit)]);
+                if n == 0 {
+                    rejected += 1;
+                    rest = &rest[1..];
+                    continue;
+                }
+                let batch = &rest[..n];
+                meta.begin_push(batch);
+                self.store(&meta, generation).await?;
                 let body = api::PushRequest {
                     changes: batch.to_vec(),
                 };
-                let reply =
-                    backend::request::<api::PushResponse>("POST", "/v1/sync", &body).await?;
+                let result = backend::request::<api::PushResponse>("POST", "/v1/sync", &body).await;
+                self.check(generation)?;
+                let reply = match result {
+                    Err(e) if e.code == api::ErrorCode::TooLarge => {
+                        meta.sent.clear();
+                        if n > 1 {
+                            limit = n / 2;
+                        } else {
+                            rejected += 1;
+                            rest = &rest[1..];
+                        }
+                        self.store(&meta, generation).await?;
+                        continue;
+                    }
+                    other => other?,
+                };
+                if meta.rolled_back(&reply) {
+                    meta.reset(Prefer::Phone);
+                    self.store(&meta, generation).await?;
+                    continue 'round;
+                }
                 for r in &reply.results {
                     match r {
                         api::PushResult::Conflict { .. } => conflict = true,
@@ -193,18 +327,23 @@ impl Engine {
                     }
                 }
                 acknowledge(&mut meta, &sent, reply.results);
-                self.store(&meta).await?;
+                self.store(&meta, generation).await?;
+                rest = &rest[n..];
             }
             if rejected > 0 {
                 return Err(Halt::Problem(format!(
-                    "{} couldn’t be saved to your account. It’s still on this phone.",
+                    "{} couldn’t be saved to your account. Your changes are still on this phone.",
                     quantity(rejected, "item")
                 )));
             }
             if !conflict {
-                return Ok(());
+                return if meta.has_pending() {
+                    Err(Halt::Retry)
+                } else {
+                    Ok(())
+                };
             }
         }
-        Ok(())
+        Err(Halt::Retry)
     }
 }

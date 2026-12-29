@@ -7,11 +7,13 @@ import { readFileSync } from 'node:fs';
 export const backup = readFileSync(new URL('./v1.json', import.meta.url));
 export const legacy = JSON.parse(backup).data;
 
-export function migrated(data) {
+export const deviceSettings = ['health_enabled', 'estimate_consent', 'auto_update', 'onboarded'];
+export function migrated(data, device = {}) {
   assert.equal(data.schema_version, 2);
   assert.deepEqual(data.workouts, legacy.workouts);
   assert.deepEqual(data.exercises, legacy.exercises);
-  for (const [key, value] of Object.entries(legacy.settings)) assert.equal(data.settings[key], value, key);
+  // An import keeps these from the phone it runs on.
+  for (const [key, value] of Object.entries({ ...legacy.settings, ...device })) assert.equal(data.settings[key], value, key);
   assert.deepEqual(data.foods, []);
   assert.deepEqual(data.animations, legacy.animations);
 }

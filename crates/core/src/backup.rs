@@ -181,6 +181,40 @@ pub(crate) fn checksum(data: &mut Value) -> Result<String, String> {
         Sha256::digest(serde_json::to_vec(data).map_err(|e| e.to_string())?)
     ))
 }
+const DEVICE_SETTINGS: [&str; 4] = [
+    "health_enabled",
+    "estimate_consent",
+    "auto_update",
+    "onboarded",
+];
+
+pub(crate) fn shared(s: &Settings) -> Value {
+    let mut data = json!(s);
+    for key in DEVICE_SETTINGS {
+        data.as_object_mut().unwrap().remove(key);
+    }
+    data
+}
+
+impl Settings {
+    pub(crate) fn insert_device(&self, data: &mut Value) -> Result<(), String> {
+        let settings = data.as_object_mut().ok_or("Invalid preferences.")?;
+        let device = json!(self);
+        for key in DEVICE_SETTINGS {
+            settings.insert(key.into(), device[key].clone());
+        }
+        Ok(())
+    }
+
+    /// Device permissions and first-run choices never travel with a diary.
+    pub fn keep_device(&mut self, device: &Self) {
+        self.health_enabled = device.health_enabled;
+        self.estimate_consent = device.estimate_consent;
+        self.auto_update = device.auto_update;
+        self.onboarded = device.onboarded;
+    }
+}
+
 pub fn export(state: &AppState, now: i64, app_version: &str) -> Result<String, String> {
     validate(state)?;
     local_day(now, 0)?;
@@ -190,6 +224,7 @@ pub fn export(state: &AppState, now: i64, app_version: &str) -> Result<String, S
     )?;
     let mut data = serde_json::to_value(state).map_err(|e| e.to_string())?;
     data.as_object_mut().unwrap().remove("active");
+    data["settings"] = shared(&state.settings);
     let digest = checksum(&mut data)?;
     let file=json!({"format":"burnout-export","version":SCHEMA_VERSION,"exported_at_ms":now,"app_version":app_version,"checksum":digest,"data":data}).to_string();
     require(file.len() <= MAX_FILE_BYTES, "Backup exceeds 20 MB.")?;
@@ -287,6 +322,9 @@ pub fn preview_import(file: &str) -> Result<ImportPreview, String> {
         env.data.get("active").is_none(),
         "Backups cannot contain an active workout.",
     )?;
+    // Verify the original checksum before ignoring legacy device preferences.
+    Settings::default()
+        .insert_device(env.data.get_mut("settings").ok_or("Invalid preferences.")?)?;
     let data = migrate(env.version, env.data)?;
     validate(&data)?;
     Ok(ImportPreview {
@@ -347,6 +385,7 @@ impl ImportPreview {
                 next
             }
         };
+        next.settings.keep_device(&local.settings);
         next.workouts.sort_by_key(|w| w.started_at_ms);
         validate(&next)?;
         Ok(next)

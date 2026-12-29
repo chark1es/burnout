@@ -1,7 +1,7 @@
 //! Revisions are per record. Only a complete pull page advances the cursor.
 //! A push acknowledgement must refer to the snapshot used to build that push.
 use super::*;
-use burnout_api::{Change, Kind, PushResult, Record};
+use burnout_api::{Change, Kind, PushResponse, PushResult, Record};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
@@ -10,6 +10,98 @@ pub struct SyncState {
     pub user_id: String,
     pub cursor: i64,
     pub known: BTreeMap<String, Known>,
+    /// A different copy of the diary is in use. Absences tell us nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuild: Option<Prefer>,
+    /// Only until the recovery pull finishes. A person can keep logging
+    /// offline before we see the account's copy.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recovered: BTreeMap<String, String>,
+    /// Just the outstanding request, including per-set hashes for Undo.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sent: BTreeMap<String, Known>,
+}
+
+choices!(Prefer, Phone, Account);
+
+impl SyncState {
+    pub fn reset(&mut self, prefer: Prefer) {
+        self.cursor = 0;
+        self.known.clear();
+        self.recovered.clear();
+        self.sent.clear();
+        self.rebuild = Some(prefer);
+    }
+
+    pub fn recover(&mut self, state: &AppState) {
+        self.reset(Prefer::Account);
+        self.recovered = rows(state)
+            .into_iter()
+            .map(|((kind, id), value)| (key(kind, &id), hash(&value)))
+            .collect();
+    }
+
+    pub fn begin_push(&mut self, batch: &[Change]) {
+        self.sent = batch
+            .iter()
+            .map(|c| {
+                (
+                    key(c.kind, &c.id),
+                    baseline(c.kind, c.base_rev, c.data.as_ref()),
+                )
+            })
+            .collect();
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.known.values().any(|k| k.pending.is_some())
+    }
+
+    // Acknowledgements can be ahead of the read cursor. Even with no new
+    // edits to push, a completed pull must have reached those revisions.
+    pub fn behind(&self, cursor: i64) -> bool {
+        cursor < self.cursor || self.known.values().any(|k| k.rev > cursor)
+    }
+
+    pub fn rolled_back(&self, reply: &PushResponse) -> bool {
+        self.behind(reply.cursor)
+            || reply.results.iter().any(|r| match r {
+                PushResult::Ok { rev, .. } => *rev <= self.cursor,
+                PushResult::Conflict { record } => record.rev <= self.cursor,
+                PushResult::Rejected { .. } => false,
+            })
+    }
+}
+
+pub fn active_sets(state: &AppState) -> bool {
+    state
+        .active
+        .as_ref()
+        .is_some_and(|a| !a.workout.sets.is_empty())
+}
+
+pub fn unsent(state: &AppState, sync: &SyncState) -> bool {
+    active_sets(state)
+        || sync.rebuild.is_some()
+        || !sync.sent.is_empty()
+        || sync.has_pending()
+        || !changes(state, sync).is_empty()
+}
+
+pub const PAGE: usize = 200;
+pub const PUSH_BYTES: usize = 7 * 1024 * 1024;
+
+/// Count the JSON envelope, commas and actual encoded bytes, including escapes.
+/// Zero means the first change alone exceeds the budget.
+pub fn batch_len(changes: &[Change]) -> usize {
+    let mut bytes = br#"{"changes":[]}"#.len();
+    for (i, c) in changes.iter().take(PAGE).enumerate() {
+        bytes += usize::from(i != 0) + serde_json::to_vec(c).expect("serializable change").len();
+        if bytes > PUSH_BYTES {
+            return i;
+        }
+    }
+    changes.len().min(PAGE)
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,27 +123,10 @@ fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
 
 fn settings(data: &Value, device: &Settings) -> Result<Settings, String> {
     let mut value = data.clone();
-    let obj = value.as_object_mut().ok_or("Invalid settings.")?;
-    obj.insert("health_enabled".into(), json!(device.health_enabled));
-    obj.insert("estimate_consent".into(), json!(device.estimate_consent));
-    obj.insert("auto_update".into(), json!(device.auto_update));
-    obj.insert("onboarded".into(), json!(device.onboarded));
+    device.insert_device(&mut value)?;
     let value = decode(&value)?;
     check_settings(&value)?;
     Ok(value)
-}
-
-fn shared(s: &Settings) -> Value {
-    let mut data = json!(s);
-    for key in [
-        "health_enabled",
-        "estimate_consent",
-        "auto_update",
-        "onboarded",
-    ] {
-        data.as_object_mut().unwrap().remove(key);
-    }
-    data
 }
 
 /// Check one wire record independently of other records or page order.
@@ -138,6 +213,9 @@ fn rows(state: &AppState) -> Rows {
 }
 
 pub fn changes(state: &AppState, sync: &SyncState) -> Vec<Change> {
+    if sync.rebuild.is_some() {
+        return Vec::new();
+    }
     let mut rows = rows(state);
     let mut result = Vec::new();
     for (key, old) in &sync.known {
@@ -174,7 +252,8 @@ pub fn changes(state: &AppState, sync: &SyncState) -> Vec<Change> {
 /// Conflicts must go through apply (which also needs the local state). Rejections
 /// stay dirty. Never skip unseen pull revisions by adopting a push cursor.
 pub fn acknowledge(sync: &mut SyncState, sent: &AppState, results: Vec<PushResult>) {
-    let rows = rows(sent);
+    let mut batch = std::mem::take(&mut sync.sent);
+    let snapshot = std::cell::OnceCell::new();
     for result in results {
         if let PushResult::Ok { kind, id, rev } = result {
             let key = key(kind, &id);
@@ -183,23 +262,36 @@ pub fn acknowledge(sync: &mut SyncState, sent: &AppState, results: Vec<PushResul
                 .get(&key)
                 .is_none_or(|k| k.rev < rev && k.pending.is_none())
             {
-                sync.known
-                    .insert(key, baseline(kind, rev, rows.get(&(kind, id))));
+                let mut ack = batch.remove(&key).unwrap_or_else(|| {
+                    let rows = snapshot.get_or_init(|| rows(sent));
+                    baseline(kind, rev, rows.get(&(kind, id)))
+                });
+                ack.rev = rev;
+                sync.known.insert(key, ack);
             }
         }
     }
 }
 
-fn merge(local: &Value, remote: &Value, base: &Known) -> Result<Value, String> {
+fn merge(
+    local: &Value,
+    remote: &Value,
+    base: &Known,
+    sent: Option<&Known>,
+) -> Result<Value, String> {
     let mut local: Workout = decode(local)?;
     let remote: Workout = decode(remote)?;
     let mut sets: BTreeMap<_, _> = local.sets.into_iter().map(|s| (s.id.clone(), s)).collect();
+    let unchanged = |id: &String, set: &SetEntry| {
+        let old = base.sets.get(id);
+        old == Some(&hash(&json!(set))) && sent.is_none_or(|s| s.sets.get(id) == old)
+    };
     let mut unseen: HashSet<_> = base.sets.keys().collect();
     for set in remote.sets {
         unseen.remove(&set.id);
         let old = base.sets.get(&set.id);
         let take = match sets.get(&set.id) {
-            Some(ours) => old == Some(&hash(&json!(ours))),
+            Some(ours) => unchanged(&set.id, ours),
             None => old != Some(&hash(&json!(set))),
         };
         if take {
@@ -207,10 +299,7 @@ fn merge(local: &Value, remote: &Value, base: &Known) -> Result<Value, String> {
         }
     }
     for id in unseen {
-        if sets
-            .get(id)
-            .is_some_and(|s| base.sets[id] == hash(&json!(s)))
-        {
+        if sets.get(id).is_some_and(|s| unchanged(id, s)) {
             sets.remove(id);
         }
     }
@@ -309,6 +398,15 @@ pub fn apply(
     sync: &mut SyncState,
     pulled: Vec<Record>,
 ) -> Result<AppState, String> {
+    apply_page(local, sync, pulled, false)
+}
+
+pub fn apply_page(
+    local: &AppState,
+    sync: &mut SyncState,
+    pulled: Vec<Record>,
+    more: bool,
+) -> Result<AppState, String> {
     let mut state = local.clone();
     let mut next = sync.clone();
     // A fresh installation's built-in library and default preferences are
@@ -338,7 +436,12 @@ pub fn apply(
     let mut queue: Vec<_> = next
         .known
         .values_mut()
-        .filter(|k| k.pending.is_some())
+        .filter(|k| {
+            k.pending.as_ref().is_some_and(|r| {
+                // A later page may remove the last dependant.
+                !(more && r.deleted && matches!(r.kind, Kind::Exercise | Kind::Animation))
+            })
+        })
         .collect();
     queue.sort_by_key(|known| {
         let r = known.pending.as_ref().unwrap();
@@ -357,30 +460,62 @@ pub fn apply(
         let row = (kind, id.clone());
         let ours = local_rows.get(&row);
         let theirs = record.data.as_ref();
-        let pristine = known.rev == 0
+        let key = key(kind, id);
+        let sent = next.sent.get(&key);
+        let pristine = next.rebuild.is_none()
+            && sent.is_none()
+            && known.rev == 0
             && theirs.is_some()
             && ours.is_some()
             && matches!(kind, Kind::Settings | Kind::Exercise | Kind::Animation)
             && defaults
-                .get_or_init(|| rows(&AppState::default()))
+                .get_or_init(|| {
+                    let mut defaults = AppState::default();
+                    defaults.settings.unit = local.settings.unit;
+                    rows(&defaults)
+                })
                 .get(&row)
                 == ours;
-        let dirty = !pristine && ours.is_some_and(|v| hash(v) != known.hash);
+        let ours_hash = ours.map(hash);
+        let dirty = !pristine
+            && ours_hash
+                .as_ref()
+                .is_some_and(|h| *h != known.hash || sent.is_some_and(|s| s.hash != *h));
         let incoming = baseline(kind, record.rev, theirs);
+        let account = known.rev == 0
+            && next.rebuild == Some(Prefer::Account)
+            && (next.recovered.is_empty() || next.recovered.get(&key) == ours_hash.as_ref());
         let merged;
         let candidate = match (ours, theirs) {
+            // The reply was lost, but this is exactly what we sent. Treat
+            // it as acknowledged, preserving even a return to the old hash.
+            _ if sent.is_some_and(|s| s.hash == incoming.hash) => ours,
             (Some(a), Some(b)) if dirty && kind == Kind::Workout && a != b => {
-                merged = merge(a, b, known)?;
+                merged = if account {
+                    merge(b, a, known, None)?
+                } else {
+                    merge(a, b, known, sent)?
+                };
                 Some(&merged)
             }
+            (_, Some(_)) if account => theirs,
             _ if dirty => ours,
             _ => theirs,
         };
         if candidate == ours || apply_one(&mut state, kind, id, candidate)? {
             *known = incoming;
+            next.sent.remove(&key);
         } else {
             known.pending = Some(record);
         }
+    }
+    if !more {
+        next.rebuild = None;
+        next.recovered.clear();
+        // Nothing newer for the remaining keys. Their acknowledged baselines
+        // still apply and changes() will retry any outstanding local edits.
+        next.sent
+            .retain(|key, _| next.known.get(key).is_some_and(|k| k.pending.is_some()));
     }
     state
         .workouts

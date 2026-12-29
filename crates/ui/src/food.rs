@@ -94,7 +94,18 @@ fn from_wire(n: api::Nutrition) -> Nutrition {
     }
 }
 
-fn estimate(app: App, key: String) {
+// The consent route alone carries permission to resume this action. Dismissing
+// it leaves the composer or answer intact, with no preference watcher to send it.
+pub(crate) type Prepare = StoredValue<Box<dyn Fn() -> String + Send + Sync>>;
+
+fn estimate(app: App, prepare: Prepare) {
+    if !app.state.with_untracked(|s| s.settings.estimate_consent) {
+        app.push(Route::Consent(prepare));
+        return;
+    }
+    let Some(key) = prepare.try_with_value(|run| run()) else {
+        return;
+    };
     let Some(meal) = app.meals.get(&key) else {
         return;
     };
@@ -308,6 +319,22 @@ fn Row(app: App, entry: FoodEntry) -> impl IntoView {
 fn Waiting(app: App, meal: Meal) -> impl IntoView {
     let key = StoredValue::new(meal.key.clone());
     let answer = RwSignal::new(String::new());
+    let prepare: Prepare = StoredValue::new(Box::new(move || {
+        let key = key.get_value();
+        let text = answer.get_untracked();
+        if !text.trim().is_empty() {
+            app.meals.list.update(|l| {
+                if let Some(m) = l.iter_mut().find(|m| m.key == key) {
+                    if !m.detail.is_empty() {
+                        m.detail.push_str(". ")
+                    }
+                    m.detail.push_str(text.trim());
+                    m.detail = m.detail.chars().take(1000).collect();
+                }
+            });
+        }
+        key
+    }));
     let name = if meal.text.trim().is_empty() {
         "Photo of a meal".to_owned()
     } else {
@@ -341,14 +368,9 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
                 <p>{question.clone()}</p>
                 <form on:submit=move |ev| {
                     ev.prevent_default();
-                    let text = answer.get_untracked();
-                    if text.trim().is_empty() { return }
-                    app.meals.list.update(|l| if let Some(m) = l.iter_mut().find(|m| m.key == key.get_value()) {
-                        if !m.detail.is_empty() { m.detail.push_str(". ") }
-                        m.detail.push_str(text.trim());
-                        m.detail = m.detail.chars().take(1000).collect();
-                    });
-                    estimate(app, key.get_value());
+                    if !answer.with_untracked(|t| t.trim().is_empty()) {
+                        estimate(app, prepare);
+                    }
                 }>
                     <input type="text" aria-label=question placeholder="Your answer" maxlength="300"
                         on:input=move |ev| answer.set(event_target_value(&ev))/>
@@ -364,9 +386,9 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
                 <div class="ask" role="alert">
                     <p>{message}</p>
                     <div class="acts">
-                        {retry.then(|| view! { <button class="link" on:click=move |_| estimate(app, key.get_value())>"Try again"</button> })}
+                        {retry.then(|| view! { <button class="link" on:click=move |_| estimate(app, prepare)>"Try again"</button> })}
                         {locked.then(|| view! { <button class="link" on:click=move |_| app.push(Route::Estimates)>"About estimates"</button> })}
-                        {(code == api::ErrorCode::SignedOut).then(|| view! { <button class="link" on:click=move |_| app.push(Route::SignIn { create: false })>"Sign in"</button> })}
+                        {(code == api::ErrorCode::SignedOut).then(|| view! { <button class="link" on:click=move |_| app.push(Route::SignIn)>"Sign in"</button> })}
                         <button class="link" on:click=by_hand>"Enter it myself"</button>
                     </div>
                 </div>
@@ -392,63 +414,65 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
     });
     let ready =
         move || !text.with(|t| t.trim().is_empty()) || (ai.get() && photo.with(Option::is_some));
-    let waiting = RwSignal::new(false);
-    let send = move || {
-        if !ready() {
-            return;
-        }
-        let name = text.get_untracked().trim().to_owned();
-        if ai.get_untracked() && !app.state.with_untracked(|s| s.settings.estimate_consent) {
-            // Keep what was typed, ask once, then carry on by itself.
-            waiting.set(true);
-            app.push(Route::Consent);
-            return;
-        }
-        if ai.get_untracked() {
-            let key = id();
-            app.meals.list.update(|l| {
-                l.push(Meal {
-                    key: key.clone(),
-                    day: day.get_untracked(),
-                    text: name,
-                    detail: detail.get_untracked().trim().to_owned(),
-                    photo: photo.get_untracked(),
-                    stage: Stage::Working,
-                })
-            });
-            app.tap("tap");
-            estimate(app, key);
-            backend::show_latest();
-        } else {
-            let entry = blank(app, &day.get_untracked(), &name);
-            app.push(Route::Food(Draft { entry, new: true }));
-        }
+    let clear = move || {
         text.set(String::new());
         detail.set(String::new());
         detailed.set(false);
         photo.set(None);
         if let Some(el) = field.get_untracked() {
             el.set_value("");
+            let _ = el.remove_attribute("style");
             let _ = el.blur();
         }
     };
-    let allowed = Memo::new(move |_| app.state.with(|s| s.settings.estimate_consent));
-    Effect::new(move |_| {
-        if allowed.get() && waiting.get_untracked() {
-            waiting.set(false);
-            send();
+    let prepare: Prepare = StoredValue::new(Box::new(move || {
+        let key = id();
+        app.meals.list.update(|l| {
+            l.push(Meal {
+                key: key.clone(),
+                day: day.get_untracked(),
+                text: text.get_untracked().trim().to_owned(),
+                detail: detail.get_untracked().trim().to_owned(),
+                photo: photo.get_untracked(),
+                stage: Stage::Working,
+            })
+        });
+        clear();
+        app.tap("tap");
+        backend::show_latest();
+        key
+    }));
+    let send = move || {
+        if !ready() {
+            return;
         }
-    });
+        if ai.get_untracked() {
+            estimate(app, prepare);
+        } else {
+            let entry = blank(app, &day.get_untracked(), &text.get_untracked());
+            app.push(Route::Food(Draft { entry, new: true }));
+            clear();
+        }
+    };
     let choose = move |ev: web_sys::Event| {
         let input = event_target::<HtmlInputElement>(&ev);
         let Some(file) = input.files().and_then(|f| f.get(0)) else {
             return;
         };
+        let capture = (backend::native() && input.has_attribute("capture")).then(|| file.name());
         input.set_value("");
         choosing.set(false);
         spawn_local(async move {
-            match backend::photo(file.into()).await {
-                Ok(data) => photo.set(data.as_string()),
+            let copy = backend::photo(file.into()).await;
+            // Wry owns the original until the WebView has finished reading it,
+            // including when decoding or resizing fails.
+            if let Some(name) = capture {
+                let _ = plugin("photo_read", json!({"name":name})).await;
+            }
+            match copy {
+                Ok(data) => {
+                    photo.try_set(data.as_string());
+                }
                 Err(_) => app.error("Couldn’t read that photo. Try another one."),
             }
         });
@@ -475,7 +499,7 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
                     <button type="button" on:click=move |_| detailed.set(true)>"Add more detail"</button>
                 </Show>
                 <Show when=blank_line>
-                    <For each=move || recents.get() key=|f| f.id.clone() let:food>
+                    <For each=move || recents.get() key=|f| format!("{f:?}") let:food>
                         {
                             let label = format!("Add {} again, {} kilocalories", food.name, food.nutrition.kcal);
                             let name = food.name.clone();
@@ -533,16 +557,31 @@ fn Composer(app: App, day: Memo<String>) -> impl IntoView {
 }
 
 /// Read "12", "12.5" or "12,5" as thousandths. Blank is None.
-fn milli(text: &str) -> Result<Option<u32>, ()> {
+fn milli(text: &str, max: u32) -> Result<Option<u32>, ()> {
     let text = text.trim().replace(',', ".");
     if text.is_empty() {
         return Ok(None);
     }
     let value = text.parse::<f64>().map_err(|_| ())?;
-    if !(0. ..=10_000.).contains(&value) {
+    if !(0. ..=f64::from(max) / 1000.).contains(&value) {
         return Err(());
     }
     Ok(Some((value * 1000.).round() as u32))
+}
+
+// Inputs show all stored milligrams. The diary can round for readability.
+fn exact_grams(mg: u32) -> String {
+    let digits = format!("{}.{:03}", mg / 1000, mg % 1000);
+    digits.trim_end_matches('0').trim_end_matches('.').into()
+}
+
+fn targets(kcal: &str, protein: &str) -> Result<(Option<u32>, Option<u32>), &'static str> {
+    let k = milli(kcal, MAX_KCAL * 1000).map_err(|_| "Enter up to 10,000 kcal.")?;
+    let p = milli(protein, MAX_NUTRIENT_MG).map_err(|_| "Enter up to 1,000 g of protein.")?;
+    Ok((
+        k.map(|v| v.div_ceil(1000)).filter(|v| *v > 0),
+        p.filter(|v| *v > 0),
+    ))
 }
 
 #[component]
@@ -552,10 +591,10 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
         if new && mg == 0 {
             String::new()
         } else {
-            grams(mg)
+            exact_grams(mg)
         }
     };
-    let maybe = |mg: Option<u32>| mg.map(grams).unwrap_or_default();
+    let maybe = |mg: Option<u32>| mg.map(exact_grams).unwrap_or_default();
     let n = entry.nutrition;
     let name = RwSignal::new(entry.name.clone());
     let kcal = RwSignal::new(if new && n.kcal == 0 {
@@ -572,75 +611,67 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
     let problem = RwSignal::new(String::new());
     // Four, four and nine kcal per gram. Fills in when calories are left blank.
     let sum = move || {
-        let read = |s: RwSignal<String>| s.with(|t| milli(t)).ok().flatten().unwrap_or(0) as u64;
+        let read = |s: RwSignal<String>| {
+            s.with(|t| milli(t, MAX_NUTRIENT_MG))
+                .ok()
+                .flatten()
+                .unwrap_or(0) as u64
+        };
         ((read(protein) * 4 + read(carbs) * 4 + read(fat) * 9 + 500) / 1000) as u32
     };
     let original = StoredValue::new(entry.clone());
-    let save = move || {
-        let bad = |what: &str| problem.set(format!("Check the {what}. Use numbers only."));
-        let title = name
-            .get_untracked()
-            .trim()
-            .chars()
-            .take(200)
-            .collect::<String>();
-        if title.is_empty() {
-            return problem.set("Give this food a name.".into());
-        }
-        let typed = kcal.get_untracked().trim().to_owned();
-        let energy = if typed.is_empty() {
-            untrack(sum)
-        } else {
-            match milli(&typed) {
-                Ok(Some(v)) => (v + 500) / 1000,
-                _ => return bad("calories"),
-            }
+    let read = move || -> Result<Nutrition, String> {
+        let bad = |what: &str| format!("Check the {what}.");
+        let energy = match milli(&kcal.get_untracked(), MAX_KCAL * 1000) {
+            Ok(Some(v)) => (v + 500) / 1000,
+            Ok(None) => untrack(sum),
+            Err(()) => return Err(bad("calories")),
         };
-        let mut read = vec![];
-        for (what, field) in [
-            ("protein", protein),
-            ("carbs", carbs),
-            ("fat", fat),
-            ("fibre", fibre),
-            ("sugar", sugar),
-            ("saturated fat", sat),
-        ] {
-            match milli(&field.get_untracked()) {
-                Ok(v) => read.push(v),
-                Err(()) => return bad(what),
-            }
-        }
-        let salt = match milli(&sodium.get_untracked()) {
-            Ok(v) => v.map(|v| (v + 500) / 1000),
-            Err(()) => return bad("sodium"),
+        let nutrient = |field: RwSignal<String>, what: &str| {
+            milli(&field.get_untracked(), MAX_NUTRIENT_MG).map_err(|_| bad(what))
         };
         let next = Nutrition {
             kcal: energy,
-            protein_mg: read[0].unwrap_or(0),
-            carbs_mg: read[1].unwrap_or(0),
-            fat_mg: read[2].unwrap_or(0),
-            fiber_mg: read[3],
-            sugar_mg: read[4],
-            sat_fat_mg: read[5],
-            sodium_mg: salt,
+            protein_mg: nutrient(protein, "protein")?.unwrap_or(0),
+            carbs_mg: nutrient(carbs, "carbs")?.unwrap_or(0),
+            fat_mg: nutrient(fat, "fat")?.unwrap_or(0),
+            fiber_mg: nutrient(fibre, "fibre")?,
+            sugar_mg: nutrient(sugar, "sugar")?,
+            sat_fat_mg: nutrient(sat, "saturated fat")?,
+            sodium_mg: milli(&sodium.get_untracked(), MAX_SODIUM_MG * 1000)
+                .map_err(|_| bad("sodium"))?
+                .map(|v| (v + 500) / 1000),
         };
+        next.validate()?;
+        Ok(next)
+    };
+    app.guard_form(move || {
+        name.with_untracked(|v| original.with_value(|e| v.trim() != e.name.trim()))
+            || read().ok() != Some(n)
+    });
+    let save = move || {
         let mut e = original.get_value();
-        // Fields show rounded values. Keep the exact ones that were not touched.
-        let before = e.nutrition;
-        let same = |a: u32, b: u32| grams(a) == grams(b);
-        let keep = |a: u32, b: u32| if same(a, b) { b } else { a };
-        let next = Nutrition {
-            protein_mg: keep(next.protein_mg, before.protein_mg),
-            carbs_mg: keep(next.carbs_mg, before.carbs_mg),
-            fat_mg: keep(next.fat_mg, before.fat_mg),
-            ..next
+        let title = name.get_untracked();
+        if title.trim().is_empty() {
+            return problem.set("Give this food a name.".into());
+        }
+        let next = match read() {
+            Ok(v) => v,
+            Err(err) => return problem.set(err),
         };
-        e.edited |= !new && (next != before || title != e.name);
-        e.name = title;
+        if !new && title.trim() == e.name.trim() && next == e.nutrition {
+            // A sync may have refreshed the entry underneath an untouched sheet.
+            return app.done();
+        }
+        if title.trim() != e.name.trim() {
+            e.name = title.trim().chars().take(200).collect();
+            e.edited |= !new;
+        }
+        e.edited |= !new && next != e.nutrition;
         e.nutrition = next;
         if app.change(|s| if new { s.add_food(e) } else { s.edit_food(e) }) {
             app.tap("success");
-            app.back()
+            app.done()
         }
     };
     let delete = move |_| {
@@ -650,7 +681,7 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
             gone = s.delete_food(&key);
             Ok(())
         });
-        app.back();
+        app.done();
         if let Some(entry) = gone {
             let text = format!(
                 "Deleted {}.",
@@ -744,21 +775,23 @@ pub(super) fn Targets(app: App, day: String) -> impl IntoView {
         .state
         .with_untracked(|s| (s.settings.kcal_target, s.settings.protein_target_mg));
     let kcal = RwSignal::new(k.map(|v| v.to_string()).unwrap_or_default());
-    let protein = RwSignal::new(p.map(grams).unwrap_or_default());
-    let problem = RwSignal::new(false);
+    let protein = RwSignal::new(p.map(exact_grams).unwrap_or_default());
+    let problem = RwSignal::new("");
+    let read = move || targets(&kcal.get_untracked(), &protein.get_untracked());
+    app.guard_form(move || read().ok() != Some((k, p)));
     let save = move |ev: web_sys::SubmitEvent| {
         ev.prevent_default();
-        let (Ok(k), Ok(p)) = (
-            milli(&kcal.get_untracked()),
-            milli(&protein.get_untracked()),
-        ) else {
-            return problem.set(true);
+        let (k, p) = match read() {
+            Ok(v) => v,
+            Err(message) => return problem.set(message),
         };
-        app.preferences(|s| {
-            s.kcal_target = k.map(|v| v.div_ceil(1000)).filter(|v| *v > 0);
-            s.protein_target_mg = p.filter(|v| *v > 0);
-        });
-        app.back()
+        if app.change(|s| {
+            s.settings.kcal_target = k;
+            s.settings.protein_target_mg = p;
+            Ok(())
+        }) {
+            app.done()
+        }
     };
     view! {
         <SheetHead app title="Your day"/>
@@ -769,10 +802,10 @@ pub(super) fn Targets(app: App, day: String) -> impl IntoView {
                 <div class="pair">
                     <label class="field"><span>"Calories"</span><span class="with-unit"><input type="text" inputmode="numeric" maxlength="6"
                         prop:value=move || kcal.get() on:input=move |ev| kcal.set(event_target_value(&ev))/><em>"kcal"</em></span></label>
-                    <label class="field"><span>"Protein"</span><span class="with-unit"><input type="text" inputmode="decimal" maxlength="5"
+                    <label class="field"><span>"Protein"</span><span class="with-unit"><input type="text" inputmode="decimal" maxlength="8"
                         prop:value=move || protein.get() on:input=move |ev| protein.set(event_target_value(&ev))/><em>"g"</em></span></label>
                 </div>
-                <p class="problem" role="alert">{move || problem.get().then_some("Use numbers only.")}</p>
+                <p class="problem" role="alert">{move || problem.get()}</p>
                 <button class="btn">"Save"</button>
             </form>
         </div>
@@ -781,7 +814,7 @@ pub(super) fn Targets(app: App, day: String) -> impl IntoView {
 
 /// Asked before the first meal leaves the phone.
 #[component]
-pub(super) fn Consent(app: App) -> impl IntoView {
+pub(super) fn Consent(app: App, prepare: Prepare) -> impl IntoView {
     view! {
         <SheetHead app title="Send this meal to an AI?"/>
         <div class="sheet-body">
@@ -789,9 +822,10 @@ pub(super) fn Consent(app: App) -> impl IntoView {
             <p class="quiet" style="margin:10px 0 18px">"Photos aren’t kept. You can change your mind under You, and entering meals yourself never sends anything to an AI."</p>
             <div class="stack">
                 <button class="btn" on:click=move |_| {
-                    app.back();
-                    // Once the sheet is gone, the meal carries on.
-                    gloo_timers::callback::Timeout::new(60, move || app.preferences(|s| s.estimate_consent = true)).forget();
+                    if app.change(|s| { s.settings.estimate_consent = true; Ok(()) }) {
+                        app.back();
+                        estimate(app, prepare);
+                    }
                 }>"Allow"</button>
                 <button class="btn soft" on:click=move |_| {
                     app.preferences(|s| s.food_mode = FoodMode::Manual);
@@ -819,7 +853,7 @@ pub(super) fn Locked(app: App) -> impl IntoView {
             }}" Entering food yourself is free for everyone."</p>
             <div class="stack">
                 {move || guest().then(|| view! {
-                    <button class="btn" on:click=move |_| app.replace(Route::SignIn { create: false })>"Sign in"</button>
+                    <button class="btn" on:click=move |_| app.replace(Route::SignIn)>"Sign in"</button>
                 })}
                 <button class="btn soft" on:click=move |_| app.back()>"Keep entering myself"</button>
             </div>
@@ -829,13 +863,36 @@ pub(super) fn Locked(app: App) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::milli;
+    use super::*;
+
     #[test]
     fn typed_amounts() {
-        assert_eq!(milli(" 12,5 "), Ok(Some(12_500)));
-        assert_eq!(milli(""), Ok(None));
-        for bad in ["-1", "a", "NaN", "inf", "10001"] {
-            assert!(milli(bad).is_err(), "{bad}");
+        assert_eq!(milli(" 12,5 ", MAX_NUTRIENT_MG), Ok(Some(12_500)));
+        assert_eq!(milli("", MAX_NUTRIENT_MG), Ok(None));
+        for bad in ["-1", "a", "NaN", "inf", "1001"] {
+            assert!(milli(bad, MAX_NUTRIENT_MG).is_err(), "{bad}");
         }
+        assert_eq!(milli("50000", MAX_SODIUM_MG * 1000), Ok(Some(50_000_000)));
+    }
+
+    #[test]
+    fn editable_grams_round_trip_even_when_diary_labels_match() {
+        for mg in [0, 1, 95, 100, 12_400, 12_401, 999_999, MAX_NUTRIENT_MG] {
+            assert_eq!(milli(&exact_grams(mg), MAX_NUTRIENT_MG), Ok(Some(mg)));
+        }
+        assert_eq!(exact_grams(12_400), "12.4");
+        assert_eq!(milli("12.3", MAX_NUTRIENT_MG), Ok(Some(12_300)));
+    }
+
+    #[test]
+    fn targets_match_core_limits() {
+        assert_eq!(targets("", "0"), Ok((None, None)));
+        assert_eq!(
+            targets("10000", "1000"),
+            Ok((Some(MAX_KCAL), Some(MAX_NUTRIENT_MG)))
+        );
+        assert!(targets("10001", "0").is_err());
+        assert!(targets("2000", "1001").is_err());
+        assert!(targets("2000", "1000.001").is_err());
     }
 }

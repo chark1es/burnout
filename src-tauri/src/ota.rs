@@ -19,7 +19,7 @@ use tauri::{
 use tauri_utils::html2::{normalize_script_for_csp, parse_doc};
 use tokio::sync::Mutex;
 
-pub(crate) const HOST_API: u32 = 2;
+pub(crate) const HOST_API: u32 = 3;
 const URL: &str = match option_env!("BURNOUT_OTA_URL") {
     Some(url) => url,
     None => "",
@@ -227,12 +227,25 @@ async fn download(client: &reqwest::Client, url: &str, limit: usize) -> Result<V
     Ok(bytes)
 }
 
+// Evaluate again under the index lock after the download. Another check may
+// have already staged a release, or the running UI may now be confirmed.
+fn skip_install(index: &Index, running: &Version, candidate: &Version) -> Option<Value> {
+    if let Some(active) = &index.active
+        && active.fields.ui_version > *running
+    {
+        return Some(
+            json!({"status":"ready", "version":active.fields.ui_version, "notes":active.fields.notes}),
+        );
+    }
+    (!index.accepts(candidate, running) || index.attempts.is_some())
+        .then(|| json!({"status":"up_to_date"}))
+}
+
 #[tauri::command]
 pub async fn ota_check(app: tauri::AppHandle, updates: tauri::State<'_, Updates>) -> Result<Value> {
     if !configured() {
         return Ok(json!({"status": "disabled"}));
     }
-    let _guard = updates.lock.lock().await;
     let key = public_key(KEY)?;
     let client = reqwest::Client::builder()
         .https_only(true)
@@ -243,7 +256,10 @@ pub async fn ota_check(app: tauri::AppHandle, updates: tauri::State<'_, Updates>
     let data = download(&client, URL, MAX_MANIFEST).await?;
     let manifest: Manifest = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
     manifest.verify(&key)?;
-    let (dir, mut index) = crate::blocking(move || {
+    let running = updates.version();
+    // The index is atomically replaced. A snapshot suffices to decide whether
+    // to download, but must never be used to commit an install.
+    let (dir, index) = crate::blocking(move || {
         let dir = directory(&app)?;
         let index = open(&dir)?;
         Ok((dir, index))
@@ -251,29 +267,31 @@ pub async fn ota_check(app: tauri::AppHandle, updates: tauri::State<'_, Updates>
     .await?;
     let fields = &manifest.fields;
     let response = |status: &str| json!({"status": status, "version": fields.ui_version, "notes": fields.notes});
-    if let Some(active) = &index.active
-        && active.fields.ui_version > updates.version()
-    {
-        return Ok(
-            json!({"status":"ready", "version":active.fields.ui_version, "notes":active.fields.notes}),
-        );
-    }
-    if !index.accepts(&fields.ui_version, &updates.version()) || index.attempts.is_some() {
-        return Ok(json!({"status":"up_to_date"}));
+    if let Some(status) = skip_install(&index, &running, &fields.ui_version) {
+        return Ok(status);
     }
     if !fields.compatible(HOST_API, SCHEMA_VERSION) {
         return Ok(response("needs_store"));
     }
     let bytes = download(&client, &fields.bundle_url, MAX_DOWNLOAD).await?;
     let result = response("ready");
-    crate::blocking(move || {
+    let (manifest, bytes) = crate::blocking(move || {
         manifest.fields.unpack(&bytes)?;
-        atomic(&archive(&dir, &manifest), &bytes).map_err(|e| e.to_string())?;
-        index.install(manifest);
-        commit(&index, &dir)
+        Ok((manifest, bytes))
     })
     .await?;
-    Ok(result)
+    let _guard = updates.lock.lock().await;
+    crate::blocking(move || {
+        let mut index = open(&dir)?;
+        if let Some(status) = skip_install(&index, &running, &manifest.fields.ui_version) {
+            return Ok(status);
+        }
+        atomic(&archive(&dir, &manifest), &bytes).map_err(|e| e.to_string())?;
+        index.install(manifest);
+        commit(&index, &dir)?;
+        Ok(result)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -299,6 +317,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unconfirmed_launch_blocks_install_until_ready() {
+        let running = embedded();
+        let next = Version::new(running.major + 1, 0, 0);
+        let mut index = Index::default();
+        assert!(skip_install(&index, &running, &next).is_none());
+        index.attempts = Some(1);
+        assert_eq!(
+            skip_install(&index, &running, &next).unwrap()["status"],
+            "up_to_date"
+        );
+    }
+
+    #[test]
     fn rejected_on_disk_release_is_removed_and_stays_blocked() {
         let dir = tempfile::tempdir().unwrap();
         let version = Version::new(embedded().major + 1, 0, 0);
@@ -317,6 +348,11 @@ mod tests {
         atomic(&zip, b"bad file").unwrap();
         let mut index = Index::default();
         index.install(bad);
+        // A competing download must preserve this staged release.
+        assert_eq!(
+            skip_install(&index, &embedded(), &version).unwrap()["status"],
+            "ready"
+        );
         commit(&index, dir.path()).unwrap();
         assert!(zip.exists());
         assert!(launch(dir.path()).unwrap().is_none());

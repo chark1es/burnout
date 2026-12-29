@@ -33,7 +33,8 @@ IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Each collec
 | `food_mode` | `manual` or `estimate` |
 | `kcal_target` | null or 1–10,000 kilocalories |
 | `protein_target_mg` | null or 1–1,000,000 milligrams |
-| `haptics`, `sound`, `onboarded`, `health_enabled`, `auto_update` | Booleans |
+| `haptics`, `sound` | Booleans |
+| `onboarded`, `health_enabled`, `auto_update`, `estimate_consent` | Booleans that belong to one device. Exports omit them and imports ignore them. |
 
 The health preference conveys no system permission. Health readings, operating system permissions, photos, account credentials and sync metadata stay out of exports.
 
@@ -70,7 +71,7 @@ Before installing an import the app saves a separate local copy of the previous 
 
 ## Account sync
 
-The wire kinds are `settings` (ID `settings`), `exercise`, `animation`, `workout` and `food`. Preferences omit the device flags `health_enabled`, `auto_update` and `onboarded`. Only finished workouts sync. Each record uses the saved-state shape for that item. A null change payload deletes a record.
+The wire kinds are `settings` (ID `settings`), `exercise`, `animation`, `workout` and `food`. Preferences omit the four device flags. Only finished workouts sync. Each record uses the saved-state shape for that item. A null change payload deletes a record.
 
 Native `sync.json` stores the owner ID, pull cursor and a `known` map keyed by `kind/id`. Entries carry the server revision and canonical content hash. An empty hash records a deletion. Workout entries also keep hashes by set ID for three-way merges. An optional pending record waits for dependencies from later pages. Save the local state before its updated metadata so a repeated pull can safely replay a page. Acknowledgements refer to the exact snapshot sent and never advance the pull cursor.
 

@@ -96,15 +96,17 @@ fn dials(e: Entry) -> impl IntoView {
                 view! {
                     <div class="dial">
                         <span aria-hidden="true">{label}</span>
-                        <button type="button" aria-label=format!("Less, {spoken}") on:click=move |_| e.adjust(weight, -delta)>{icon("minus")}</button>
-                        <div>
-                            <input type="text" maxlength="7" inputmode=if weight { "decimal" } else { "numeric" } aria-label=spoken.clone()
-                                class:alone=!weight data-long=move || (signal.with(String::len) > 2).then_some("")
-                                prop:value=move || signal.get() on:input=move |ev| signal.set(event_target_value(&ev))
-                                on:focus=move |ev| { event_target::<web_sys::HtmlInputElement>(&ev).select() }/>
-                            {weight.then(|| view! { <em>{e.unit.label()}</em> })}
+                        <div class="dial-controls">
+                            <button type="button" aria-label=format!("Less, {spoken}") on:click=move |_| e.adjust(weight, -delta)>{icon("minus")}</button>
+                            <div>
+                                <input type="text" maxlength="7" inputmode=if weight { "decimal" } else { "numeric" } aria-label=spoken.clone()
+                                    class:alone=!weight data-long=move || (signal.with(String::len) > 2).then_some("")
+                                    prop:value=move || signal.get() on:input=move |ev| signal.set(event_target_value(&ev))
+                                    on:focus=move |ev| { event_target::<web_sys::HtmlInputElement>(&ev).select() }/>
+                                {weight.then(|| view! { <em>{e.unit.label()}</em> })}
+                            </div>
+                            <button type="button" aria-label=format!("More, {spoken}") on:click=move |_| e.adjust(weight, delta)>{icon("plus")}</button>
                         </div>
-                        <button type="button" aria-label=format!("More, {spoken}") on:click=move |_| e.adjust(weight, delta)>{icon("plus")}</button>
                     </div>
                 }
             })}
@@ -309,6 +311,8 @@ pub(super) fn EditSet(app: App, set: String) -> impl IntoView {
     };
     let x = state.exercise(&s.exercise_id).unwrap();
     let e = Entry::new(Some(s), x, state.settings.unit);
+    let before = (s.reps, s.weight_g);
+    app.guard_form(move || e.values().ok() != Some(before));
     let key = StoredValue::new(set);
     let deleting = RwSignal::new(false);
     let name = x.name.clone();
@@ -317,12 +321,12 @@ pub(super) fn EditSet(app: App, set: String) -> impl IntoView {
             <h1 style="margin:8px 0 12px">{name}</h1>
             {dials(e)}
             <button class="btn" style="margin-top:8px" on:click=move |_| match e.values() {
-                Ok((n, g)) => if app.change(|s| s.edit_set(&key.get_value(), n, g)) { app.back() },
+                Ok((n, g)) => if app.change(|s| s.edit_set(&key.get_value(), n, g)) { app.done() },
                 Err(err) => app.error(err),
             }>"Save"</button>
             {move || if deleting.get() {
                 view! { <div class="stack" style="margin-top:18px"><p>"Remove this set from your workout?"</p>
-                    <button class="btn soft" on:click=move |_| if app.change(|s| s.delete_set(&key.get_value())) { app.back() }>"Yes, delete it"</button>
+                    <button class="btn soft" on:click=move |_| if app.change(|s| s.delete_set(&key.get_value())) { app.done() }>"Yes, delete it"</button>
                     <button class="quiet-btn" on:click=move |_| deleting.set(false)>"Keep it"</button></div> }.into_any()
             } else {
                 view! { <button class="quiet-btn" style="margin-top:8px" on:click=move |_| deleting.set(true)>"Delete set"</button> }.into_any()

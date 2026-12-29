@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { day, ui } from './selectors.mjs';
+import { latestCode } from './email.mjs';
 import { proxy } from './proxy.mjs';
 import { addFood, button, compose, food, guest, see, start, state, suite, tap, top, visible } from './web.mjs';
 
-const password = 'Burnout-ci-tests-705';
+const signIn = 'Sign in or create an account';
 const endpoint = '/v1/nutrition/estimate';
 const tokens = new Set();
 const leaks = new Set();
@@ -23,24 +24,29 @@ async function clean(page) {
   assert.equal(await page.evaluate(async () => (await indexedDB.databases()).length), 0, 'Unexpected database in browser');
 }
 
-async function session(page) {
+async function signedIn(page) {
+  await visible(top(page).getByRole('navigation'));
+  assert.equal(await page.evaluate(() => localStorage.getItem('burnout.pending-code')), null);
   const cookie = (await page.context().cookies()).find(c => c.name === '__Host-burnout');
   assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === 'Strict' && cookie.path === '/', 'Missing protected session cookie');
   tokens.add(cookie.value);
   await clean(page);
 }
 
-async function submit(page, email, action, secret = password) {
+async function requestCode(page, email) {
   await top(page).locator(ui.email).fill(email);
-  await top(page).locator(ui.password).fill(secret);
-  await tap(page, action);
+  await tap(page, 'Email me a code');
 }
 
-async function enter(page, email, action = 'Create account') {
-  if (action === 'Sign in') await tap(page, 'I already have an account');
-  await submit(page, email, action);
-  await visible(top(page).getByRole('navigation'));
-  await session(page);
+async function sentCode(page, email) {
+  await see(page, 'We sent an 8-digit code to ' + email + '.');
+  return latestCode(email);
+}
+
+async function enter(page, email) {
+  await requestCode(page, email);
+  await top(page).locator(ui.code).fill(await sentCode(page, email));
+  await signedIn(page);
 }
 
 async function account(page, email) {
@@ -88,8 +94,12 @@ async function convergence(open) {
   await addFood(a, 'Guest breakfast', 310);
   const initial = await state(a);
   await tap(a, 'You');
-  await tap(a, 'Create account');
-  await enter(a, email);
+  await tap(a, signIn);
+  await requestCode(a, email);
+  const code = await sentCode(a, email);
+  await a.reload();
+  await top(a).locator(ui.code).fill(code);
+  await signedIn(a);
   const records = (await api(a, '/v1/sync?since=0&limit=500')).data.records;
   for (const kind of ['food', 'workout']) {
     const row = initial[kind + 's'][0];
@@ -99,7 +109,7 @@ async function convergence(open) {
   await account(a, email);
   await see(a, 'Up to date');
   const b = await open();
-  await enter(b, email, 'Sign in');
+  await enter(b, email);
   await visible(button(b, 'Log Squat, Last: 10 reps'));
   assert.deepEqual((await state(b)).workouts, initial.workouts);
   await account(b, email);
@@ -151,7 +161,7 @@ async function convergence(open) {
   await see(a, /Everything is saved/);
   await tap(a, 'Sign out');
   await cleared(a);
-  await enter(a, email, 'Sign in');
+  await enter(a, email);
   const restored = await state(a);
   const order = (x, y) => x.id.localeCompare(y.id);
   for (const key of ['workouts', 'foods', 'exercises', 'animations']) {
@@ -169,7 +179,7 @@ async function isolation(open) {
   await account(a, owner);
   await sync(a);
   const b = await open();
-  await enter(b, owner, 'Sign in');
+  await enter(b, owner);
   await tap(b, 'Food');
   await visible(food(b, 'Private pudding'));
   await tap(b, 'You');
@@ -184,40 +194,62 @@ async function isolation(open) {
   };
   await isolated();
   await tap(a, /^Sign out on all devices/);
-  await visible(button(a, 'Sign in'));
+  await visible(button(a, signIn));
   assert.equal((await api(b, '/v1/me')).status, 401);
   await b.reload();
   await tap(b, 'You');
-  await tap(b, 'Sign in');
-  await submit(b, other, 'Sign in');
+  await tap(b, signIn);
+  await requestCode(b, other);
+  await top(b).locator(ui.code).fill(await sentCode(b, other));
   await visible(button(b, 'Remove it and continue'));
   assert.equal((await state(b)).foods[0].name, 'Private pudding');
   assert.equal((await api(b, '/v1/me')).status, 401);
+  await isolated();
+  await tap(b, 'Remove it and continue');
+  await top(b).locator(ui.code).fill(await sentCode(b, other));
+  await signedIn(b);
+  assert.equal((await state(b)).foods.length, 0);
+  assert.equal((await api(b, '/v1/me')).data.user.email, other);
   await isolated();
 }
 
 async function auth(open) {
   const email = 'errors@example.org';
   const a = await open();
-  await enter(a, email);
+  await requestCode(a, email);
+  const code = await sentCode(a, email);
+  const field = top(a).locator(ui.code);
+  async function wrongCode(correct, deletion = false) {
+    await field.fill(correct === '00000000' ? '00000001' : '00000000');
+    if (deletion) await tap(a, 'Delete my account');
+    await see(a, 'That code didn’t work. Check it, or send a new one.');
+    assert.equal(await field.inputValue(), '');
+  }
+  await wrongCode(code);
+  const [verification] = await Promise.all([
+    a.waitForRequest(r => r.url().endsWith('/v1/auth/verify')),
+    field.fill(code),
+  ]);
+  await visible(button(a, 'Pick another move'));
+  await signedIn(a);
+  const id = (await api(a, '/v1/me')).data.user.id;
   const b = await open();
-  await submit(b, email, 'Create account');
-  await see(b, 'This email is already registered.');
-  await tap(b, 'I already have an account');
-  await submit(b, email, 'Sign in', 'NotThePassword37');
-  await see(b, 'The email or password is incorrect.');
-  await submit(b, email, 'Sign in');
-  await visible(button(b, 'Pick another move'));
-  await session(b);
+  const used = await api(b, '/v1/auth/verify', verification.postDataJSON());
+  assert.equal(used.status, 422);
+  assert.equal(used.data.error.code, 'invalid_code');
+  await enter(b, email);
+  assert.equal((await api(b, '/v1/me')).data.user.id, id);
   await account(a, email);
   await tap(a, 'Delete account');
-  await top(a).locator(ui.password).fill(password);
+  await tap(a, 'Email me a code');
+  const deletion = await sentCode(a, email);
+  await wrongCode(deletion, true);
+  await field.fill(deletion);
   await tap(a, 'Delete my account');
   await cleared(a);
   assert.equal((await api(b, '/v1/me')).status, 401);
-  await tap(a, 'I already have an account');
-  await submit(a, email, 'Sign in');
-  await see(a, 'The email or password is incorrect.');
+  await enter(a, email);
+  assert.notEqual((await api(a, '/v1/me')).data.user.id, id);
 }
 
 async function estimates(open) {
@@ -263,14 +295,15 @@ async function outage(open) {
   const page = await open();
   await guest(page);
   await tap(page, 'You');
-  await tap(page, 'Sign in');
-  await see(page, 'Welcome back');
+  await tap(page, signIn);
+  await visible(button(page, 'Email me a code'));
   const pid = Number(process.env.API_PID);
   assert.ok(Number.isInteger(pid) && pid > 1);
   process.kill(pid, 'SIGTERM');
   await page.waitForFunction(async () => (await fetch('/v1/config')).status === 502);
-  await submit(page, 'offline@example.org', 'Sign in');
+  await requestCode(page, 'offline@example.org');
   await see(page, /Couldn’t reach Burnout/);
+  await top(page).locator(ui.email).clear();
   await tap(page, 'Back');
   await tap(page, 'Food');
   await addFood(page, 'Offline meal', 375);

@@ -4,18 +4,11 @@ Sam wants to remember how many squats they did last time and keep track of meals
 
 ## Start on this phone
 
-The first screen offers **Create account**. Sam wants to try the app first, so they tap **Continue without an account**. Their workouts and food diary stay on this phone.
+The first screen offers to email Sam a sign-in code. Sam wants to try the app first, so they tap **Continue without an account**. Their workouts and food diary stay on this phone.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/welcome.png">
-  <img src="screenshots/light/welcome.png" width="320" alt="Create an account or continue as a guest">
-</picture>
-
-If Sam already had an account, **I already have an account** would switch the same form to **Sign in**.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/sign-in.png">
-  <img src="screenshots/light/sign-in.png" width="320" alt="Sign in with an existing email and password">
+  <img src="screenshots/light/welcome.png" width="320" alt="Request an email code or continue as a guest">
 </picture>
 
 ## Log two sets
@@ -79,14 +72,23 @@ Sam can tap a meal to correct it, tap a recent food above the input to add it ag
 
 ## Bring the diary to another device
 
-Sam opens **You** and taps **Create account**. Entering an email and password here adds the workouts and diary already on this phone to the new account.
+Sam opens **You**, taps **Sign in or create an account**, enters their email address and taps **Email me a code**.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/create-account.png">
-  <img src="screenshots/light/create-account.png" width="320" alt="Creating an account after logging data as a guest">
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/sign-in.png">
+  <img src="screenshots/light/sign-in.png" width="320" alt="Sam’s email address in the sign-in form">
 </picture>
 
-On another device, Sam chooses **I already have an account** and signs in. Under **You**, tapping the email address opens **Account**. Sam checks for **Up to date** and can tap **Sync now** after reconnecting.
+Sam checks their email, returns to Burnout on the same phone and enters the 8-digit code. Burnout signs Sam in as soon as they enter the last digit. This first sign-in creates Sam’s account and syncs the workouts and food already on the phone.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/code.png">
+  <img src="screenshots/light/code.png" width="320" alt="Enter the code sent to Sam’s email address">
+</picture>
+
+If the email doesn’t arrive, Sam can check the address, tap **Use a different email** to correct it or wait 30 seconds and tap **Send a new code**.
+
+On another device, Sam uses the same email address and requests a fresh code. Under **You**, tapping the email address opens **Account**. Sam checks for **Up to date** and can tap **Sync now** after reconnecting.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/account.png">

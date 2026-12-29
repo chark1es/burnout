@@ -130,6 +130,9 @@ pub(super) fn New(app: App, name: String, picking: bool) -> impl IntoView {
     let k = RwSignal::new(Kind::Machine);
     let measure = RwSignal::new(Measure::Reps);
     let title = StoredValue::new(name.clone());
+    app.guard_form(move || {
+        k.get_untracked() != Kind::Machine || measure.get_untracked() != Measure::Reps
+    });
     view! {
         <SheetHead app title=name/>
         <div class="sheet-body"><div class="form" style="margin-top:6px">
@@ -144,7 +147,7 @@ pub(super) fn New(app: App, name: String, picking: bool) -> impl IntoView {
                     muscles: String::new(), tip: String::new(), rest_secs: None, animation_id: None, custom: true, archived: false };
                 let key = x.id.clone();
                 if app.change(|s| s.add_exercise(x)) {
-                    app.back();
+                    app.done();
                     // Wait for the sheet to leave the stack before opening the move.
                     gloo_timers::callback::Timeout::new(80, move || open(app, picking, &key)).forget();
                 }
@@ -317,13 +320,14 @@ pub(super) fn Editor(app: App, exercise: String) -> impl IntoView {
         {move || if let Some(mut a) = initial.get() {
             if a.starter { a.id = id(); a.starter = false; a.name = name.get_value(); }
             let key = a.id.clone();
+            let guard = expect_context::<burnout_anim_ui::BackGuard>();
             view! {
                 <div class="screen" tabindex="-1"><div class="col">
-                    <AnimationEditor initial=a back_guard=app.guard on_save=Callback::new(move |mut a: anim::Animation| {
+                    <AnimationEditor initial=a back_guard=guard on_save=Callback::new(move |mut a: anim::Animation| {
                         a.id = key.clone();
                         a.starter = false;
-                        if app.change(|s| s.attach(&xid.get_value(), a)) { app.guard.set(None); app.back() }
-                    }) on_cancel=Callback::new(move |()| { app.guard.set(None); app.back() })/>
+                        if app.change(|s| s.attach(&xid.get_value(), a)) { app.done() }
+                    }) on_cancel=Callback::new(move |()| app.back())/>
                 </div></div>
             }.into_any()
         } else {
