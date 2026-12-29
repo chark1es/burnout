@@ -138,7 +138,7 @@ fn v2_food_merge_and_replace() {
 }
 
 #[test]
-fn migrates_real_v1_pose_in_saved_state_and_checksums_before_import() {
+fn preserves_v1_poses_in_saved_state_and_checksums_before_import() {
     let mut v1 = json!(AppState::default());
     let obj = v1.as_object_mut().unwrap();
     obj.remove("foods");
@@ -152,7 +152,7 @@ fn migrates_real_v1_pose_in_saved_state_and_checksums_before_import() {
         "id":"my-movement","name":"Stand","starter":false,"prop":"none",
         "figure":{"height":1.0,"limbs":1.0,"torso":1.0,"thickness":9.0,"head":1.0,"colour":"inherit"},
         "keyframes":[{"move_ms":1200,"hold_ms":200,"pose":{
-            "hips":{"x":156.0,"y":178.0},"torso":-90.0,"neck":-90.0,"facing":1.0,
+            "hips":{"x":156.25,"y":178.75},"torso":-90.0,"neck":-90.0,"facing":1.0,
             "arms":[{"upper":103.0,"lower":87.0},{"upper":82.0,"lower":67.0}],
             "legs":[{"upper":94.0,"lower":101.0},{"upper":79.0,"lower":86.0}]
         }}]
@@ -162,7 +162,7 @@ fn migrates_real_v1_pose_in_saved_state_and_checksums_before_import() {
     assert_eq!(loaded.settings.unit, Unit::Lb);
     assert_eq!(loaded.settings.theme, Theme::System);
     assert!(loaded.foods.is_empty());
-    assert_eq!(loaded.animations[0].id, "my-movement");
+    assert_eq!(json!(loaded.animations), v1["animations"]);
     v1.sort_all_objects();
     let mut file = json!({"format":"burnout-export","version":1,"app_version":"1.0","exported_at_ms":1,
         "checksum":format!("{:x}",Sha256::digest(v1.to_string())),"data":v1});

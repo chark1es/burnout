@@ -212,7 +212,7 @@ pub(crate) struct SavedState {
     settings: Value,
     exercises: Vec<Exercise>,
     workouts: Vec<Workout>,
-    animations: Vec<Value>,
+    animations: Vec<anim::Animation>,
     foods: Option<Vec<FoodEntry>>,
     active: Option<ActiveWorkout>,
 }
@@ -236,18 +236,12 @@ impl TryFrom<SavedState> for AppState {
             SCHEMA_VERSION => saved.foods.ok_or("Missing food entries.")?,
             _ => return Err("This data needs a different version of Burnout.".into()),
         };
-        let animations = saved
-            .animations
-            .into_iter()
-            .map(serde_json::from_value)
-            .collect::<Result<_, _>>()
-            .map_err(|_| "Invalid movement.")?;
         Ok(Self {
             schema_version: SCHEMA_VERSION,
             settings: serde_json::from_value(saved.settings).map_err(|_| "Invalid preferences.")?,
             exercises: saved.exercises,
             workouts: saved.workouts,
-            animations,
+            animations: saved.animations,
             foods,
             active: saved.active,
         })

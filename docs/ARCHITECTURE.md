@@ -34,7 +34,7 @@ serde, `snake_case` enums, `#[serde(deny_unknown_fields)]` NOT used (forward tol
 ```rust
 pub const SCHEMA_VERSION: u32 = 1;
 pub struct AppState { schema_version: u32, settings: Settings, exercises: Vec<Exercise>, workouts: Vec<Workout>, animations: Vec<anim::Animation>, active: Option<ActiveWorkout> }
-pub struct Settings { unit: Unit /*Kg|Lb*/, streak_rest_days: u8 /*0..=3, default 0*/, default_rest_secs: u32 /*90*/, haptics: bool, sound: bool, week_start: WeekStart, onboarded: bool, health_enabled: bool, auto_update: bool }
+pub struct Settings { unit: Unit /*Kg|Lb*/, streak_rest_days: u8 /*0..=3, default 2*/, default_rest_secs: u32 /*90*/, haptics: bool, sound: bool, week_start: WeekStart, onboarded: bool, health_enabled: bool, auto_update: bool }
 pub struct Exercise { id, name, kind: Machine|FreeWeight|Bodyweight|Cardio, measure: Reps|Seconds, muscles: String, tip: String, rest_secs: Option<u32>, animation_id: Option<String>, custom: bool, archived: bool }
 pub struct Workout { id, day: String /*YYYY-MM-DD, frozen*/, tz_offset_min: i32, started_at_ms: i64, ended_at_ms: Option<i64>, sets: Vec<SetEntry>, note: String }
 pub struct SetEntry { id, exercise_id, reps: u32 /*or seconds*/, weight_g: u32 /*0 = body weight*/, at_ms: i64 }
@@ -87,9 +87,11 @@ Read-only health access: heart rate, active energy, workouts, resting heart rate
 ## Widget snapshot (core `widget_snapshot(state, today) -> WidgetSnapshot`)
 
 ```json
-{ "v": 1, "days": { "2026-12-29": 3 }, "streak_by_day": { "2026-12-29": { "n": 4, "done": true } }, "generated_for": "2026-12-29", "week_start": "monday" }
+{ "v": 1, "days": { "2026-12-29": 3 }, "streak_by_day": { "2026-12-29": { "n": 4, "done": true, "due": false } }, "generated_for": "2026-12-29", "week_start": "monday" }
 ```
 `days`: last 26 weeks, non-zero levels only. `streak_by_day`: today-1 through today+14 assuming no further workouts, so the widget stays right across midnight and time zones while the app is closed. The widget looks up its own local date; past the end means 0.
+The core sets `due` when the day has no sets, the streak is positive and it would drop to zero the next day. Widgets prompt only on that day and show “Resting is fine” on earlier rest days. For older v1 snapshots, missing `due` defaults to true on untrained days with a live streak.
+
 iOS: App Group `group.dev.spwnd.burnout`, UserDefaults key `widget_snapshot`. Android: SharedPreferences `burnout_widget`, key `snapshot`.
 
 ## OTA

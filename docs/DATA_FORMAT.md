@@ -13,13 +13,13 @@ A backup is one plain-text UTF-8 JSON object up to 20 MiB (20,971,520 bytes). An
 | `checksum` | Lowercase hexadecimal SHA-256 of canonical `data` |
 | `data` | Saved state whose `schema_version` equals `version`. The `active` field must be absent, even if null. |
 
-For canonical bytes, parse `data` as a Rust `serde_json::Value` with `float_roundtrip` enabled. Call `sort_all_objects()` recursively for lexical key order and serialize with `serde_json::to_vec`, with no extra whitespace or newline. Arrays retain their order. Integer and floating-point representations remain distinct, which matters for v1 poses. The checksum covers only the original data object, before any migration.
+For canonical bytes, parse `data` as a Rust `serde_json::Value` with `float_roundtrip` enabled. Call `sort_all_objects()` recursively for lexical key order and serialize with `serde_json::to_vec`, with no extra whitespace or newline. Arrays retain their order. Integer and floating-point representations remain distinct, which matters for animation data. The checksum covers only the original data object, before any migration.
 
 ## Saved state
 
 Schema 2 stores `schema_version`, `settings`, `exercises`, `workouts`, `animations`, `foods` and optionally `active`. The compact saved state must fit within 20 MiB. The export envelope also counts toward the backup file limit.
 
-IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Each collection has unique IDs. Set IDs are unique across all workouts, including the current one. Text lengths count Unicode scalar values unless specified in bytes. Numeric fields are integers. Timestamps count UTC milliseconds since the Unix epoch, from 0 through 253370764799999. Nullable fields may be omitted. Reading a supported version ignores unknown fields, which may be discarded on export.
+IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Each collection has unique IDs. Set IDs are unique across all workouts, including the current one. Text lengths count Unicode scalar values unless specified in bytes. Numeric fields are integers except for the figure and pose measurements. Timestamps count UTC milliseconds since the Unix epoch, from 0 through 253370764799999. Nullable fields may be omitted. Reading a supported version ignores unknown fields, which may be discarded on export.
 
 ### Preferences
 
@@ -42,7 +42,7 @@ The health preference conveys no system permission. Health readings, operating s
 - `exercises` holds up to 5,000 items. Each has `id`, nonblank `name` (100 characters), `kind` (`machine`, `free_weight`, `bodyweight`, `cardio`), `measure` (`reps` or `seconds`), `muscles` (120 characters), `tip` (1,000 characters), nullable `rest_secs` (1–3,600), nullable `animation_id` referencing an included animation, and flags `custom` and `archived`.
 - `workouts` holds completed workouts. The limit is 50,000 including an active workout. Each has `id`, `day` (YYYY-MM-DD), `tz_offset_min` (−720 through +840, east positive), `started_at_ms`, `ended_at_ms`, `note` (4,000 characters) and `sets`. The day must match the start timestamp adjusted by the saved offset. All sets count toward that day, even across midnight.
 - `sets` contains 1–1,000 entries per completed workout, in chronological order within the workout interval. Each has `id`, `exercise_id` referencing an included exercise, `at_ms`, `reps` (1–86,400, measured in seconds for timed exercises) and `weight_g` (0–2,000,000 grams, zero for no added weight). Unit changes never rewrite grams.
-- `animations` holds up to 2,000 complete movements including starters. Each has `id`, `name`, `figure`, `prop`, `starter` and 1–12 `keyframes`. A figure stores `build` (`A` or `B`), `skin` (0–5) and `outfit` (0–3). Each frame stores a 3D `pose`, `hold_ms` and `move_ms` to the next pose, wrapping to the first. Angles use hundredths of a degree and positions use tenths of a millimetre. [burnout-anim](../crates/anim/src/lib.rs) defines the joints, timing, props and validation.
+- `animations` holds up to 2,000 complete movements including starters. Each has `id`, `name`, `figure`, `prop`, `starter` and 1–12 `keyframes`. The figure stores height, limb, torso and head scales, stroke thickness and colour. Each frame stores a 2D `pose`, `hold_ms` and `move_ms` to the next pose, wrapping to the first. Hip coordinates use a 320 × 320 stage with positive y down. Limb, neck and torso angles are absolute degrees clockwise from the right. [burnout-anim](../crates/anim/src/lib.rs) defines the figure, joints, timing, props and validation.
 - Local state can hold an unfinished workout under `active.workout`, with null `ended_at_ms`, zero or more sets, an optional `active.current_exercise_id` and an optional `active.timer` containing `exercise_id`, `started_at_ms` and `duration_secs`. Finish before exporting or syncing to include those sets.
 
 ### Food diary
@@ -62,7 +62,7 @@ A nutrition object requires `kcal` (0–10,000), `protein_mg`, `carbs_mg` and `f
 
 ## Import and recovery
 
-Burnout checks the envelope and checksum, migrates the data, validates records and references, then shows counts. Versions 1 and 2 are supported and the envelope and schema must agree. Version 1 gains an empty food diary, system theme, manual food entry and unset targets. Each 2D animation passes through `anim::migrate_v1`. Loading a saved v1 state preserves unfinished workouts and timers. Native upgrades validate the converted copy, save the original bytes as `state.v1.json`, then atomically replace `state.json`. A failed conversion leaves the original file in place.
+Burnout checks the envelope and checksum, migrates the data, validates records and references, then shows counts. Versions 1 and 2 are supported and the envelope and schema must agree. Version 1 gains an empty food diary, system theme, manual food entry and unset targets. The 2D animation format is unchanged, so imported poses and timing carry over directly. Loading a saved v1 state preserves unfinished workouts and timers. Native upgrades validate the converted copy, save the original bytes as `state.v1.json`, then atomically replace `state.json`. A failed conversion leaves the original file in place.
 
 **Merge** keeps local preferences and matching IDs, then appends missing exercises, animations, workouts and foods. Repeating a merge adds nothing. **Replace** takes the full imported state including preferences. Both sort workouts by start time. Import requires finishing any active workout. The combined candidate must pass the same validation, including set ID uniqueness and size limits. Failure leaves live state intact.
 

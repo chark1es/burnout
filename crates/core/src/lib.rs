@@ -61,7 +61,8 @@ impl Default for Settings {
             kcal_target: None,
             protein_target_mg: None,
             unit: Unit::Kg,
-            streak_rest_days: 0,
+            // Muscles need recovery. Two days off never cost a beginner the streak.
+            streak_rest_days: 2,
             default_rest_secs: 90,
             haptics: true,
             sound: true,

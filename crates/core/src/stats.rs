@@ -74,6 +74,12 @@ pub struct WidgetSnapshot {
 pub struct WidgetDay {
     pub n: u32,
     pub done: bool,
+    #[serde(default = "legacy_due")]
+    pub due: bool,
+}
+// Older v1 snapshots prompted on every untrained day of a live streak.
+fn legacy_due() -> bool {
+    true
 }
 pub fn widget_snapshot(state: &AppState, today: &str) -> WidgetSnapshot {
     let mut out = WidgetSnapshot {
@@ -91,23 +97,24 @@ pub fn widget_snapshot(state: &AppState, today: &str) -> WidgetSnapshot {
     for (day, n) in counts.range(first..=today.to_owned()) {
         out.days.insert(day.clone(), intensity(*n));
     }
-    let s = streak(state, today);
+    // Start yesterday so its deadline survives even if the streak expired today.
+    let start = date - Days::new(1);
+    let s = streak(state, &start.to_string());
+    let expires = s
+        .expires_on
+        .as_deref()
+        .and_then(|end| end.parse::<NaiveDate>().ok());
     for i in 0..16 {
-        let day = (date - Days::new(1) + Days::new(i)).to_string();
-        let n = if i == 0 {
-            streak(state, &day).current
-        } else if s.expires_on.as_ref().is_some_and(|end| day < *end) {
+        let at = start + Days::new(i);
+        let day = at.to_string();
+        let n = if expires.is_some_and(|end| at < end) {
             s.current
         } else {
             0
         };
-        out.streak_by_day.insert(
-            day.clone(),
-            WidgetDay {
-                n,
-                done: counts.contains_key(&day),
-            },
-        );
+        let done = counts.contains_key(&day);
+        let due = !done && n > 0 && expires == at.succ_opt();
+        out.streak_by_day.insert(day, WidgetDay { n, done, due });
     }
     out
 }

@@ -85,8 +85,24 @@ fn travel_in_both_directions_never_reassigns_dates() {
     assert_eq!(day_counts(&s)["2026-05-02"], 2);
 }
 #[test]
+fn two_rest_days_keep_a_new_users_streak() {
+    let mut s = AppState::default();
+    assert_eq!(s.settings.streak_rest_days, 2);
+    // Monday, then Thursday.
+    record(&mut s, "2026-01-05", 0, 1);
+    record(&mut s, "2026-01-08", 0, 1);
+    let st = streak(&s, "2026-01-10");
+    assert_eq!((st.current, st.state), (2, StreakState::Pending));
+    assert_eq!(st.expires_on.as_deref(), Some("2026-01-12"));
+    assert_eq!(streak(&s, "2026-01-11").current, 2);
+    assert_eq!(streak(&s, "2026-01-12").current, 0);
+    record(&mut s, "2026-01-12", 0, 1);
+    assert_eq!(streak(&s, "2026-01-12").current, 1);
+}
+#[test]
 fn rest_days_and_pending() {
     let mut s = AppState::default();
+    s.settings.streak_rest_days = 0;
     for day in ["01", "02", "04", "07"] {
         record(&mut s, &format!("2026-01-{day}"), 0, 1);
     }
@@ -138,12 +154,54 @@ fn weight_steps() {
     assert_eq!(Unit::Lb.grams(100), 45359);
 }
 #[test]
+fn widget_prompts_only_on_the_last_day_of_a_live_streak() {
+    let legacy: WidgetDay = serde_json::from_str(r#"{"n":1,"done":false}"#).unwrap();
+    assert!(legacy.due);
+    for rest in 0..=2 {
+        let mut state = AppState::default();
+        state.settings.streak_rest_days = rest;
+        record(&mut state, "2026-01-01", 0, 1);
+        let snapshot = widget_snapshot(&state, "2026-01-01");
+        assert_eq!(snapshot.v, 1);
+        let deadline = 2 + rest;
+        for day in 1..=deadline + 1 {
+            let forecast = &snapshot.streak_by_day[&format!("2026-01-{day:02}")];
+            assert_eq!(forecast.n, u32::from(day <= deadline));
+            assert_eq!(forecast.done, day == 1);
+            assert_eq!(forecast.due, day == deadline);
+        }
+        let expired = widget_snapshot(&state, &format!("2026-01-{:02}", deadline + 1));
+        assert!(expired.streak_by_day[&format!("2026-01-{deadline:02}")].due);
+    }
+}
+
+#[test]
+fn widget_deadline_looks_beyond_the_last_forecast_day() {
+    // Simulate moving the device clock back after logging a workout.
+    for rest in 0..=2 {
+        for due in [false, true] {
+            let mut state = AppState::default();
+            state.settings.streak_rest_days = rest;
+            let last = 15 - rest - u8::from(due);
+            record(&mut state, &format!("2026-01-{last:02}"), 0, 1);
+            let snapshot = widget_snapshot(&state, "2026-01-01");
+            assert_eq!(snapshot.streak_by_day.len(), 16);
+            let end = &snapshot.streak_by_day["2026-01-15"];
+            assert_eq!(end.n, 1);
+            assert_eq!(end.due, due);
+            assert_eq!(end.due, streak(&state, "2026-01-16").current == 0);
+        }
+    }
+}
+
+#[test]
 fn widget_and_edits() {
     assert_eq!(
         [0, 1, 4, 5, 9, 10, 15, 16].map(intensity),
         [0, 1, 1, 2, 2, 3, 3, 4]
     );
     let mut s = AppState::default();
+    s.settings.streak_rest_days = 0;
     record(&mut s, "2025-01-01", 0, 1);
     record(&mut s, "2026-12-29", 0, 5);
     let w = widget_snapshot(&s, "2026-12-29");
