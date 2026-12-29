@@ -31,7 +31,7 @@ extension BurnoutPlugin {
     }
 
     // Request status describes the need for a prompt. HealthKit hides read decisions.
-    @objc func healthStatus(_ invoke: Invoke) {
+    func reportHealthStatus(_ invoke: Invoke) {
         guard let health else {
             return invoke.resolve(["status": "unavailable"])
         }
@@ -42,7 +42,7 @@ extension BurnoutPlugin {
         }
     }
 
-    @objc func healthRequest(_ invoke: Invoke) {
+    func requestHealthAccess(_ invoke: Invoke) {
         DispatchQueue.main.async {
             guard let health = self.health else {
                 return invoke.resolve(["status": "unavailable"])
@@ -53,7 +53,7 @@ extension BurnoutPlugin {
         }
     }
 
-    @objc func healthRead(_ invoke: Invoke) {
+    func readHealthData(_ invoke: Invoke) {
         guard let health,
               let args = try? invoke.parseArgs(Window.self),
               args.startMs >= 0, args.endMs > args.startMs,

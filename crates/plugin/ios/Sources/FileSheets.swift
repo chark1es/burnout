@@ -8,7 +8,7 @@ private struct Export: Decodable {
 }
 
 extension BurnoutPlugin {
-    @objc func shareFile(_ invoke: Invoke) throws {
+    func prepareExport(_ invoke: Invoke) throws {
         let file = try invoke.parseArgs(Export.self)
         guard !file.filename.isEmpty, file.filename.hasSuffix(".json"),
               !file.filename.contains("/"), !file.filename.contains("\0") else {
@@ -24,10 +24,6 @@ extension BurnoutPlugin {
             return invoke.reject("Could not prepare your export.")
         }
         DispatchQueue.main.async { self.sheets.share(url, invoke) }
-    }
-
-    @objc func pickFile(_ invoke: Invoke) {
-        DispatchQueue.main.async { self.sheets.pick(invoke) }
     }
 }
 

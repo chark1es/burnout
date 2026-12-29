@@ -12,6 +12,7 @@ private struct Reminder: Decodable {
     let body: String
 }
 
+@objc(BurnoutPlugin)
 final class BurnoutPlugin: Plugin {
     let health = HKHealthStore.isHealthDataAvailable() ? HKHealthStore() : nil
     @MainActor lazy var sheets = FileSheets()
@@ -35,6 +36,20 @@ final class BurnoutPlugin: Plugin {
         } catch {
             NSLog("Could not exclude downloaded updates from backup.")
         }
+    }
+
+    // Tauri sends Objective-C messages by name. Keep every entry point in the
+    // class so linking its initializer also pulls in the entire method table.
+    @objc func healthStatus(_ invoke: Invoke) {
+        reportHealthStatus(invoke)
+    }
+
+    @objc func healthRequest(_ invoke: Invoke) {
+        requestHealthAccess(invoke)
+    }
+
+    @objc func healthRead(_ invoke: Invoke) {
+        readHealthData(invoke)
     }
 
     @objc func healthOpenSettings(_ invoke: Invoke) {
@@ -97,6 +112,14 @@ final class BurnoutPlugin: Plugin {
             self.clearRest()
             invoke.resolve()
         }
+    }
+
+    @objc func shareFile(_ invoke: Invoke) throws {
+        try prepareExport(invoke)
+    }
+
+    @objc func pickFile(_ invoke: Invoke) {
+        DispatchQueue.main.async { self.sheets.pick(invoke) }
     }
 
     @objc func haptic(_ invoke: Invoke) throws {

@@ -72,6 +72,7 @@ xcodebuild -quiet -project burnout-app.xcodeproj -scheme burnout-app_iOS -config
   APP_PROFILE="$(plutil -extract UUID raw "$work/dev.spwnd.burnout.plist")" \
   WIDGET_PROFILE="$(plutil -extract UUID raw "$work/dev.spwnd.burnout.widget.plist")" archive
 app="$work/Burnout.xcarchive/Products/Applications/Burnout.app"
+bash "$GITHUB_WORKSPACE/.github/scripts/check-ios-plugin.sh" "$app/Burnout" Externals/release-iphoneos.map
 codesign --verify --strict "$app/PlugIns/BurnoutWidget.appex"
 codesign --verify --strict "$app"
 xcodebuild -quiet -exportArchive -archivePath "$work/Burnout.xcarchive" \
