@@ -47,6 +47,6 @@
 		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Take a photo of a meal to send for a nutrition estimate.</string>
+	<string>Take a meal photo. When you request an estimate, Burnout sends it to OpenRouter and its AI provider to estimate nutrients.</string>
 </dict>
 </plist>
