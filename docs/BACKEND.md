@@ -23,7 +23,7 @@ docker compose config --quiet
 docker compose up -d --build
 docker compose ps -a
 host=$(sed -n 's/^DOMAIN=//p' .env)
-curl -fsS --retry 10 --retry-connrefused --retry-delay 3 "https://$host/readyz"
+curl -fsS --retry 10 --retry-all-errors --retry-delay 3 "https://$host/readyz"
 curl -fsS "https://$host/v1/config"
 ```
 

@@ -132,7 +132,7 @@ jobs:
       - name: Check forwarding and publish an update through Caddy
         run: |
           docker compose --profile https up -d --no-deps caddy
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -H 'X-Forwarded-For: invalid' \
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 -H 'X-Forwarded-For: invalid' \
             http://localhost/v1/config | jq -e .sign_in
           token=$(sed -n 's/^OTA_UPLOAD_TOKEN=//p' .env)
           base=http://localhost/updates
