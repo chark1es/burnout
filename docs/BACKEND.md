@@ -50,8 +50,11 @@ umask 077
 mkdir -p "$HOME/burnout-backups"
 dump="$HOME/burnout-backups/$(date -u +%Y%m%dT%H%M%SZ).dump"
 docker compose exec -T postgres pg_dump -U postgres -Fc burnout > "$dump" &&
-  docker compose exec -T postgres pg_restore -l < "$dump" >/dev/null
+  docker compose exec -T postgres pg_restore -l < "$dump" >/dev/null &&
+  find "$HOME/burnout-backups" -name '*.dump' -mtime +28 -delete
 ```
+
+The last line removes old backups once the new one is readable. **The [privacy policy](PRIVACY.md) promises that no backup is older than 30 days.** Apply the same limit to off-host copies and to snapshots your hosting company makes, or change the policy.
 
 Practice restoring to an **empty volume on an isolated replacement host** with the matching release and a private `.env`. Keep the old server and volume intact. Copy the selected dump to `$HOME/burnout.dump`. Start only PostgreSQL so the login exists and the schema is empty. Restore as owner, preserve permissions and clear restored credentials and incomplete requests.
 
