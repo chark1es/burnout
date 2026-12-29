@@ -20,6 +20,7 @@ function inline(text) {
   const html = escape(text)
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>')
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<a href="mailto:$&">$&</a>')
     .replace(/\[OWNER: ([^\]]+)\]/g, '<mark>[$1]</mark>');
   if (/\*\*|`|\]\(/.test(html)) throw Error('Unknown formatting: ' + text);
   return html;

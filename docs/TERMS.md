@@ -2,8 +2,8 @@
 
 Effective December 29, 2026
 
-- **Operator** — [OWNER: legal name of the operator]
-- **Questions** — [OWNER: monitored contact email]
+- **Operator** — chark1es, also doing business as spwnd
+- **Questions** — support@spwnd.dev
 
 These terms are an agreement between you and the operator above. They cover the Burnout app, this website and the account service. If you do not agree with them, do not use Burnout.
 
@@ -59,6 +59,6 @@ If you got Burnout from the Apple App Store or Google Play, this agreement is wi
 
 ## Law and changes to these terms
 
-The law of [OWNER: country or state whose law applies] applies, together with any consumer protection of the country where you live that cannot be set aside.
+The law of the State of California, United States, applies, together with any consumer protection of the country where you live that cannot be set aside.
 
 If we make an important change to these terms, we will publish it here with a new date and tell you in the app or by email before it takes effect. If you do not agree, you can stop using Burnout and delete your account.

@@ -2,9 +2,9 @@
 
 Effective December 29, 2026
 
-- **Operator** — [OWNER: legal name of the operator]
-- **Privacy and deletion requests** — [OWNER: monitored contact email]
-- **Account service and database location** — [OWNER: hosting region]
+- **Operator** — chark1es, also doing business as spwnd
+- **Privacy and deletion requests** — support@spwnd.dev
+- **Account service and database location** — United States, on servers run by a third-party hosting company
 
 Burnout helps you record workouts and food. You can use both diaries without an account. We have no ads or analytics. We do not sell your information or track you across apps.
 
@@ -56,7 +56,7 @@ The Burnout website sets no cookies, has no analytics and loads nothing from oth
 - **Delete your account.** While signed in and online, choose **You → your email → Delete account**. Tap **Email me a code**, enter the code from the deletion email and tap **Delete my account**. This permanently removes the account and associated records from the live service and clears the log and recovery copies on this device. If you cannot access the app, contact us at the address above. Never share a code with anyone, including us.
 - **Clear other copies.** To remove a guest log or data on another device, clear app data or delete the app and its data. Offloading on iOS can leave files behind. Clear site data in a browser. Remove exported files and device backups separately. We cannot remotely erase these copies.
 
-We keep synced records until you remove them or delete the account. After a synced deletion we keep a marker with the record ID and revision so other devices can apply the deletion. It has no diary content and goes away with the account. Earlier database backups may contain deleted records for up to **[OWNER: maximum database backup retention period]**. We reapply deletions before restoring a backup to service.
+We keep synced records until you remove them or delete the account. After a synced deletion we keep a marker with the record ID and revision so other devices can apply the deletion. It has no diary content and goes away with the account. Earlier database backups may contain deleted records for up to **30 days**. We reapply deletions before restoring a backup to service.
 
 Your operating system may include your log in its own backup or device transfer. Your device settings and backup provider control those copies. They can outlast a deletion from Burnout.
 

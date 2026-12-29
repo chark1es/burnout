@@ -9,7 +9,7 @@ Do this once. Afterwards a `v1.1.0` tag sends the app to Google Play internal te
 ### 1. Before any store work
 
 1. Put the server online with the [backend guide](BACKEND.md) and note its address, such as `https://api.example.org`.
-2. Fill in the four `[OWNER: ...]` entries in [PRIVACY.md](PRIVACY.md), commit the file and push it to main. The build stops while they remain, because the app shows this text.
+2. Check the operator, contact address, hosting country and backup period in [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md). The app and website show them. Commit any change to main before you tag.
 3. Install the [GitHub CLI](https://cli.github.com), run `gh auth login`, then tell GitHub where the server is: `gh variable set BURNOUT_API_URL --body https://api.example.org`
 
 ### 2. Over-the-air updates
