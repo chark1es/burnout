@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { adb, out } from './device.mjs';
-import { classify, incidents, isBurnout } from './anr.mjs';
+import { classify, incidents, relevant } from './anr.mjs';
 
 const redact = text => text.replace(/(?<![\w-])[\w-]{43}(?![\w-])/g, '[redacted]');
 const dir = out + '/anr';
@@ -32,17 +32,16 @@ async function checkAnrs() {
   const dump = adb(['logcat', '-b', 'events', '-b', 'system', '-b', 'main', '-d',
     '-v', 'threadtime', 'am_anr:I', 'ActivityManager:I', '*:S']);
   const stream = () => readFileSync(process.env.RUNNER_TEMP + '/anr.log', 'utf8');
-  let events = incidents(stream(), dump);
-  if (!events.some(isBurnout)) {
-    assert.ok(events.length <= 1, 'Multiple ANRs during device checks');
-    return;
-  }
+  const all = incidents(stream(), dump);
+  let events = relevant(all);
+  for (const other of all.filter(e => !events.includes(e))) console.log('Ignoring a stall in another app:', other.name);
+  if (!events.length) return;
   mkdirSync(dir, { recursive: true });
   // The event precedes the completed report by several seconds.
   for (let i = 0; i < 20; i++) {
-    if (events.filter(isBurnout).every(e => e.report.at(-1)?.includes('End output from /proc/pressure/cpu'))) break;
+    if (events.every(e => e.report.at(-1)?.includes('End output from /proc/pressure/cpu'))) break;
     await delay(500);
-    events = incidents(stream(), dump);
+    events = relevant(incidents(stream(), dump));
   }
   writeFileSync(dir + '/activity-manager.txt', redact(events.map(e => [e.line, ...e.report].join('\n')).join('\n\n')));
   const traces = pullTraces();

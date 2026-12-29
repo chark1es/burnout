@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classify, incidents } from './anr.mjs';
+import { classify, incidents, relevant } from './anr.mjs';
 
 // Android 35 threadtime format. Memory PSI deliberately exceeds the cutoff.
 const file = 'anr_2026-12-29-10-50-36-137';
@@ -46,6 +46,16 @@ test('overlapping logcat sources preserve the number of ANRs and the complete re
   assert.equal(incidents(log + '\n' + log, log).length, 2);
   assert.equal(incidents(log, log + '\n' + log).length, 2);
   assert.equal(incidents(log, log.replaceAll('39.748', '49.748')).length, 2);
+});
+
+test('only Burnout and unidentified stalls count', () => {
+  const google = log.replaceAll('dev.spwnd.burnout', 'com.google.android.gms.persistent').replaceAll('6011', '1314');
+  const later = google.replaceAll('39.748', '49.748');
+  assert.equal(incidents(google + '\n' + later).length, 2);
+  assert.deepEqual(relevant(incidents(google + '\n' + later)), []);
+  assert.equal(relevant(incidents(google + '\n' + log)).length, 1);
+  assert.equal(relevant(incidents(log + '\n' + log)).length, 2);
+  assert.equal(relevant(incidents('12-29 10:50:39.748 I am_anr  : truncated')).length, 1);
 });
 
 test('warning requires a saturated CPU and a sleeping main thread with known frames', () => {

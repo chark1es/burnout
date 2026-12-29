@@ -47,6 +47,10 @@ export function isBurnout(event) {
     event.name?.startsWith(pkg + '.') || (!event.name && event.line.includes(pkg));
 }
 
+// Google apps often stall while a two-core emulator boots. Those say nothing
+// about Burnout. An event that names no process is kept, since it could be ours.
+export const relevant = events => events.filter(event => isBurnout(event) || !event.name);
+
 function evidence(event) {
   const { name, pid, report } = event;
   const headers = report.filter(line => line.startsWith('ANR in '));
