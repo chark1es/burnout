@@ -59,6 +59,49 @@ impl Backend for Browser {
         browser(command, args).await
     }
 }
+/// Translate failures at the device boundary. Native errors can include a
+/// full URL, a local path, or platform-specific troubleshooting details.
+pub(super) fn user_message(command: &str) -> &'static str {
+    match command {
+        "load_state" => "Make sure your device is unlocked and try opening Burnout again.",
+        "save_state" => "Check that your device has free space and try again.",
+        "load_restore_point" => {
+            "Couldn’t read your previous workouts. Reopen Settings and try again."
+        }
+        "save_restore_point" => {
+            "Couldn’t save a copy of your workouts. Free up some space and try again."
+        }
+        "ota_check" => "Couldn't check for updates. Check your connection and try again.",
+        "app_info" => "Couldn’t load update settings. Reopen Burnout and try again.",
+        "plugin:burnout|timer_schedule" => {
+            "Couldn’t set a rest reminder. Keep Burnout open to follow the timer."
+        }
+        "plugin:burnout|timer_cancel" => {
+            "Couldn’t cancel the last rest reminder. You can ignore it if it appears."
+        }
+        "plugin:burnout|health_status" => {
+            "Couldn’t check health access. Tap Refresh access to try again."
+        }
+        "plugin:burnout|health_request" => {
+            "Couldn’t request health access. Reopen Settings and try again."
+        }
+        "plugin:burnout|health_open_settings" => {
+            "Couldn’t open health settings. Manage access in your device settings."
+        }
+        "plugin:burnout|health_read" => "Couldn’t read health data. Check access in Settings.",
+        "plugin:burnout|share_file" => "Couldn’t share the backup. Try exporting it again.",
+        "plugin:burnout|pick_file" => {
+            "Couldn’t open the backup. Choose a readable Burnout file up to 20 MB."
+        }
+        _ => "Couldn’t finish this action. Please try again.",
+    }
+}
+
+pub fn failure(command: &str, detail: impl std::fmt::Display) -> String {
+    leptos::logging::warn!("{command} failed: {detail}");
+    user_message(command).into()
+}
+
 pub async fn call(command: &str, args: Value) -> Result<Value, String> {
     let args = args.to_string();
     let value = if native() {
@@ -66,24 +109,19 @@ pub async fn call(command: &str, args: Value) -> Result<Value, String> {
     } else {
         Browser.run(command, &args).await
     }
-    .map_err(|e| {
-        e.as_string()
-            .or_else(|| {
-                js_sys::Reflect::get(&e, &"message".into())
-                    .ok()?
-                    .as_string()
-            })
-            .unwrap_or_else(|| "This action could not be completed.".into())
-    })?;
+    .map_err(|error| failure(command, format_args!("{error:?}")))?;
     serde_json::from_str(&value.as_string().unwrap_or_default())
-        .map_err(|_| "Unexpected response from the device.".into())
+        .map_err(|error| failure(command, error))
 }
 pub async fn plugin(name: &str, args: Value) -> Result<Value, String> {
     call(&format!("plugin:burnout|{name}"), args).await
 }
-pub fn decode(data: &str) -> Result<AppState, String> {
-    let s = serde_json::from_str(data).map_err(|_| "The saved workout file could not be read.")?;
-    validate(&s)?;
+pub fn encode(state: &AppState) -> Result<String, String> {
+    serde_json::to_string(state).map_err(|e| failure("save_state", e))
+}
+pub fn decode(command: &str, data: &str) -> Result<AppState, String> {
+    let s = serde_json::from_str(data).map_err(|e| failure(command, e))?;
+    validate(&s).map_err(|e| failure(command, e))?;
     Ok(s)
 }
 pub async fn load() -> Result<AppState, String> {
@@ -97,9 +135,10 @@ pub async fn load() -> Result<AppState, String> {
         }
     }
     let stored = call("load_state", json!({})).await?;
-    match stored.as_str() {
-        Some(data) => decode(data),
-        None => Ok(state),
+    match stored {
+        Value::String(data) => decode("load_state", &data),
+        Value::Null => Ok(state),
+        _ => Err(failure("load_state", "invalid response")),
     }
 }
 fn preview_data() -> AppState {

@@ -5,12 +5,14 @@ mod logging;
 mod notice;
 mod settings;
 mod today;
+mod updates;
 use backend::{call, focus_screen, id, now, offset, plugin};
 use burnout_anim_ui::{AnimationEditor, FigurePlayer};
 use burnout_core::*;
 use leptos::prelude::*;
 use notice::Notice;
 use serde_json::{Value, json};
+use updates::Check;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::spawn_local;
 
@@ -42,6 +44,7 @@ struct App {
     unsaved: RwSignal<String>,
     info: RwSignal<Value>,
     update: RwSignal<String>,
+    checking: RwSignal<Option<Check>>,
     preview: RwSignal<Option<ImportPreview>>,
     busy: RwSignal<bool>,
     guard: burnout_anim_ui::BackGuard,
@@ -133,11 +136,11 @@ impl App {
         });
     }
     fn persist(self) {
-        let data = self.state.with_untracked(serde_json::to_string);
+        let data = self.state.with_untracked(backend::encode);
         spawn_local(async move {
             let result = match data {
                 Ok(json) => call("save_state", json!({"json":json})).await,
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(e),
             };
             self.unsaved.set(result.err().unwrap_or_default());
         });
@@ -173,7 +176,7 @@ impl App {
                 plugin("timer_cancel", json!({})).await
             };
             match result {
-                Err(e) => self.error(format!("Couldn’t update the rest notification. {e}")),
+                Err(message) => self.error(message),
                 Ok(v) if v["scheduled"] == false && !self.warned.get_untracked() => {
                     self.warned.set(true);
                     self.error("Rest reminders are off. Keep Burnout open to hear the timer.")
@@ -255,25 +258,6 @@ impl App {
             self.push(Route::Log)
         }
     }
-    fn start_updates(self) {
-        self.update.set("Checking for updates…".into());
-        spawn_local(async move {
-            self.update.set(match call("ota_check", json!({})).await {
-                Ok(v) => match v["status"].as_str() {
-                    Some("disabled") => "Updates come from the app store on this build.".into(),
-                    Some("up_to_date") => "You’re up to date.".into(),
-                    Some("needs_store") => "Get the latest version from the app store.".into(),
-                    Some("ready") => format!(
-                        "Version {} will open next time. {}",
-                        v["version"].as_str().unwrap_or(""),
-                        v["notes"].as_str().unwrap_or("")
-                    ),
-                    _ => "The update status is unknown.".into(),
-                },
-                Err(e) => format!("Couldn’t check for updates. {e}"),
-            });
-        });
-    }
 }
 pub fn mount() {
     spawn_local(async {
@@ -311,6 +295,7 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         unsaved: RwSignal::new(String::new()),
         info: RwSignal::new(Value::Null),
         update: RwSignal::new(String::new()),
+        checking: RwSignal::new(None),
         preview: RwSignal::new(None),
         busy: RwSignal::new(false),
         guard: RwSignal::new(None),
@@ -320,12 +305,14 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         app.schedule(None)
     }
     spawn_local(async move {
-        if let Ok(v) = call("app_info", json!({})).await {
-            let configured = v["ota_configured"] == true;
-            app.info.set(v);
-            if configured && auto {
-                app.start_updates()
-            }
+        let info = match call("app_info", json!({})).await {
+            Ok(v) if v.is_object() => v,
+            _ => json!({}),
+        };
+        let configured = info["ota_configured"] == true;
+        app.info.set(info);
+        if configured && auto {
+            app.start_updates(Check::Automatic)
         }
     });
     // Capture before the action handler. A fresh error raised by the same
