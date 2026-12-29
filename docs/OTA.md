@@ -4,7 +4,7 @@
 
 ## Host compatibility
 
-The current app embeds **host API 2** and requires **data schema 2**. These numbers are independent of the app version and the service’s `/v1/` HTTP routes. Host API 2 adds the account and sync bridge. Schema 2 adds the food diary and new preferences. The [publish workflow](../.github/workflows/ota.yml) defaults to minimum host API 2 and exact schema 2. Keep both values for this UI. A version 1 host needs a store upgrade to migrate its data and gain the new commands.
+The current app embeds **host API 3** and requires **data schema 2**. These numbers are independent of the app version and the service’s `/v1/` HTTP routes. Host API 2 added the account and sync bridge. Host API 3 adds emailed codes and crash-safe imports. Schema 2 adds the food diary and new preferences. The [publish workflow](../.github/workflows/ota.yml) reads both numbers from the source it publishes. A version 1 host needs a store upgrade to migrate its data and gain the new commands.
 
 The account origin `BURNOUT_API_URL` is compiled into each native host. An OTA bundle cannot add an origin to an offline build or change the trusted service. Keep the service compatible with supported hosts. A server maintenance deployment with unchanged client behavior goes through the [backend rollout](BACKEND.md#production) and needs no UI bundle.
 
@@ -34,17 +34,20 @@ WebAssembly can be compiled by a WebView engine. Neither text names this package
 
 ## Configure a channel
 
-1. On a trusted machine, run `cargo run --locked -p burnout-ota-tool -- keygen "$HOME/burnout-ota.key"`. Keep the generated file private and back it up offline. Its contents are the hex Ed25519 seed. The tool prints the public key.
-2. Set repository **variables** `BURNOUT_OTA_PUBKEY` to the printed hex value and `BURNOUT_OTA_URL` to the full HTTPS address ending in `/manifest.json`. The mobile release workflow compiles them into the hosts. Use the same values for the OTA workflow. Rotating the embedded trust key or endpoint requires a store update.
-3. Configure a static origin for public GET and authenticated PUT at that address and its sibling `bundle-VERSION.zip` paths. Require TLS, reject ZIP overwrites with `If-None-Match: *`, replace the manifest atomically, revalidate it on reads and avoid logging client identifiers. The publisher expects direct responses without redirects and immediate read-after-write. No update server or account is provisioned by this repo.
-4. Protect the GitHub `ota` environment with review and trusted refs. Set `BURNOUT_OTA_PRIVATE_KEY` to the **file contents** and `BURNOUT_OTA_UPLOAD_TOKEN` to a scoped bearer token issued by the origin. Neither value goes into an app.
-5. After reviewing the release, run [Publish UI update](../.github/workflows/ota.yml) on the approved ref. Supply a new numeric `major.minor.patch`, release notes, minimum host API and exact schema (both currently 2). Choose a version above the embedded UI and all previously published versions. The workflow checks the signing key, retains the signed pair as an artifact, uploads the ZIP, compares the public download byte-for-byte and publishes the manifest last.
+1. Run `scripts/signing.sh updates`. It makes the signing key and an upload token in `~/burnout-signing`. Back both up offline.
+2. Set `OTA_UPLOAD_TOKEN` in the [server's](BACKEND.md) environment to that token. The server then hosts updates at `/updates/`. It never holds the signing key, so someone who breaks into it still cannot ship code to phones.
+3. Set the repository variable `BURNOUT_OTA_URL` to `https://YOUR-SERVER/updates/manifest.json`, then run `scripts/signing.sh upload` to save the key, token and public key. The store build compiles the address and public key into the app. Changing either needs a store update.
+4. Publish from a commit on main: `git tag -a ui-v1.0.1 -m "Clearer calendar labels"`, then `git push origin ui-v1.0.1`. The message becomes the notes people see.
+
+The workflow runs all checks, then signs and publishes the exact files they tested. It refuses a version that is not above both the app's own version and the last published one, uploads the bundle first, compares the public download byte for byte and replaces the manifest last. If it fails halfway, re-run it. **Actions > Publish UI update > Run workflow** does the same without a tag.
+
+Any static host works instead of the server if it offers public GET and bearer-authenticated PUT, rejects overwriting a ZIP with `If-None-Match: *` and answers 404 while there is no manifest.
 
 To package locally without uploading, first build the release UI as in the README. Then run
 
 ```sh
 cargo run --locked -p burnout-ota-tool -- pack "$HOME/burnout-ota.key" \
-  crates/ui/dist artifacts/ota 1.0.1 2 2 \
+  crates/ui/dist artifacts/ota 1.0.1 3 2 \
   https://updates.example.org/bundle-1.0.1.zip "Clearer calendar labels"
 ```
 

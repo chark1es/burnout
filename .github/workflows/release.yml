@@ -9,6 +9,7 @@ permissions:
 concurrency:
   group: store-release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   configuration:
@@ -23,6 +24,18 @@ jobs:
         run: |
           if grep -n '\[OWNER:' docs/PRIVACY.md; then
             echo '::error::Fill in the [OWNER: ...] entries in docs/PRIVACY.md. The app shows this text.'
+            exit 1
+          fi
+      - name: Match the tag with the version in the app
+        run: |
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          workspace=$(sed -nE '/^\[workspace.package\]/,/^\[/s/^version = "(.*)"$/\1/p' Cargo.toml)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$version" != "$workspace" ]]; then
+            echo "::error::The app has versions '$version' and '$workspace'. Run scripts/set-version.sh X.Y.Z and commit it."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match app version $version. Run scripts/set-version.sh ${GITHUB_REF_NAME#v}, commit, then tag that commit."
             exit 1
           fi
       - name: Validate the store API origin
@@ -65,11 +78,14 @@ jobs:
         with: {release: "true"}
       - name: Package all four ABIs
         env:
+          BUILD_OFFSET: ${{ vars.ANDROID_BUILD_OFFSET || 0 }}
           BURNOUT_API_URL: ${{ needs.configuration.outputs.api_url }}
           BURNOUT_OTA_URL: ${{ vars.BURNOUT_OTA_URL }}
           BURNOUT_OTA_PUBKEY: ${{ vars.BURNOUT_OTA_PUBKEY }}
         run: |
-          config=$(jq -cn --argjson build "$GITHUB_RUN_NUMBER" \
+          # Play never accepts a build number twice. Set the offset only if a
+          # higher number was uploaded some other way.
+          config=$(jq -cn --argjson build "$((GITHUB_RUN_NUMBER + BUILD_OFFSET))" \
             '{build:{beforeBuildCommand:null},bundle:{android:{versionCode:$build}}}')
           cargo tauri android build --ci --apk --aab --config "$config"
       - name: Sign and verify AAB, APK and native page alignment
@@ -97,8 +113,10 @@ jobs:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: dev.spwnd.burnout
           releaseFiles: artifacts/Burnout.aab
-          track: internal
-          status: completed
+          tracks: internal
+          # Google accepts only drafts until the store setup is finished. Then
+          # set the variable to completed and every build reaches the testers.
+          status: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}
   ios:
     needs: [configuration, checks]
     runs-on: macos-26

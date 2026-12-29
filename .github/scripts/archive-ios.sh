@@ -24,8 +24,13 @@ security set-keychain-settings -lut 3600 "$chain"
 security unlock-keychain -p "$password" "$chain"
 security list-keychains -d user -s "$chain" "$previous"
 printf '%s' "$IOS_DISTRIBUTION_P12_BASE64" | base64 -D > "$work/dist.p12"
-security import "$work/dist.p12" -k "$chain" -P "$IOS_DISTRIBUTION_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+# Name the format. macOS cannot detect files made with OpenSSL 3 and blames the password.
+security import "$work/dist.p12" -k "$chain" -f pkcs12 -t agg -P "$IOS_DISTRIBUTION_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$chain" >/dev/null
+if ! security find-identity -p codesigning "$chain" | grep -F 'Apple Distribution' | grep -Fq "$APPLE_TEAM_ID"; then
+  echo '::error::The P12 has no valid Apple Distribution certificate with its private key for this team. Make it again with scripts/signing.sh.'
+  exit 1
+fi
 
 mkdir -p "$profiles"
 install_profile() {
