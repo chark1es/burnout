@@ -1,0 +1,273 @@
+use super::*;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+pub const MAX_FILE_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_WORKOUTS: usize = 50_000;
+pub const MAX_EXERCISES: usize = 5000;
+pub const MAX_ANIMATIONS: usize = 2000;
+pub const MAX_SETS: usize = 1000;
+
+fn require(ok: bool, why: &str) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(why.into()) }
+}
+pub(crate) fn check_id(s: &str) -> Result<(), String> {
+    require(
+        !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)),
+        "An ID is missing or invalid.",
+    )
+}
+fn unique<'a>(ids: &mut HashSet<&'a str>, id: &'a str) -> Result<(), String> {
+    check_id(id)?;
+    require(ids.insert(id), "Duplicate ID.")
+}
+pub(crate) fn check_rest(s: u32) -> Result<(), String> {
+    require(
+        (1..=MAX_REST).contains(&s),
+        "Choose a rest between 1 second and 1 hour.",
+    )
+}
+pub(crate) fn check_set(reps: u32, g: u32) -> Result<(), String> {
+    require(
+        (1..=MAX_REPS).contains(&reps) && g <= MAX_WEIGHT_G,
+        "Check the weight and number of reps or seconds.",
+    )
+}
+pub(crate) fn check_exercise(x: &Exercise, motions: &HashSet<&str>) -> Result<(), String> {
+    check_id(&x.id)?;
+    require(
+        !x.name.trim().is_empty()
+            && x.name.chars().count() <= 100
+            && x.tip.chars().count() <= 1000
+            && x.muscles.chars().count() <= 120,
+        "Invalid exercise details.",
+    )?;
+    if let Some(s) = x.rest_secs {
+        check_rest(s)?
+    }
+    if let Some(id) = &x.animation_id {
+        require(
+            motions.contains(id.as_str()),
+            "An exercise refers to a missing movement.",
+        )?
+    }
+    Ok(())
+}
+pub fn validate(state: &AppState) -> Result<(), String> {
+    require(
+        state.schema_version == SCHEMA_VERSION,
+        "Unsupported data version.",
+    )?;
+    require(
+        state.settings.streak_rest_days <= 3,
+        "Rest days must be between 0 and 3.",
+    )?;
+    check_rest(state.settings.default_rest_secs)?;
+    require(
+        state.exercises.len() <= MAX_EXERCISES
+            && state.animations.len() <= MAX_ANIMATIONS
+            && state.workouts.len() + usize::from(state.active.is_some()) <= MAX_WORKOUTS,
+        "The workout library is too large.",
+    )?;
+    let mut motions = HashSet::new();
+    for a in &state.animations {
+        unique(&mut motions, &a.id)?;
+        anim::validate(a)?
+    }
+    let mut exercises = HashSet::new();
+    for x in &state.exercises {
+        unique(&mut exercises, &x.id)?;
+        check_exercise(x, &motions)?;
+    }
+    let mut workouts = HashSet::new();
+    let mut sets = HashSet::new();
+    for w in state.workouts_including_active() {
+        unique(&mut workouts, &w.id)?;
+        let active = state
+            .active
+            .as_ref()
+            .is_some_and(|a| std::ptr::eq(w, &a.workout));
+        require(
+            active == w.ended_at_ms.is_none() && (active || !w.sets.is_empty()),
+            "Invalid workout status.",
+        )?;
+        require(
+            w.sets.len() <= MAX_SETS && w.note.chars().count() <= 4000,
+            "Workout is too large.",
+        )?;
+        require(
+            w.day == local_day(w.started_at_ms, w.tz_offset_min)?,
+            "Workout date does not match its start time.",
+        )?;
+        let mut last = w.started_at_ms;
+        for s in &w.sets {
+            unique(&mut sets, &s.id)?;
+            require(
+                exercises.contains(s.exercise_id.as_str()),
+                "A set refers to a missing exercise.",
+            )?;
+            check_set(s.reps, s.weight_g)?;
+            local_day(s.at_ms, 0)?;
+            require(s.at_ms >= last, "Sets must be in time order.")?;
+            last = s.at_ms;
+        }
+        if let Some(end) = w.ended_at_ms {
+            local_day(end, 0)?;
+            require(end >= last, "A workout ends before its last set.")?
+        }
+    }
+    if let Some(a) = &state.active {
+        if let Some(id) = &a.current_exercise_id {
+            require(
+                state.exercise(id).is_some_and(|e| !e.archived),
+                "Invalid current exercise.",
+            )?
+        }
+        if let Some(t) = &a.timer {
+            check_rest(t.duration_secs)?;
+            require(
+                Some(&t.exercise_id) == a.current_exercise_id.as_ref()
+                    && a.workout.sets.last().is_some_and(|s| {
+                        s.exercise_id == t.exercise_id && t.started_at_ms == s.at_ms
+                    }),
+                "Invalid rest timer.",
+            )?;
+        }
+    }
+    require(
+        serde_json::to_vec(state).map_err(|e| e.to_string())?.len() <= MAX_FILE_BYTES,
+        "Data exceeds 20 MB.",
+    )
+}
+
+fn checksum(data: &mut Value) -> Result<String, String> {
+    data.sort_all_objects();
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(data).map_err(|e| e.to_string())?)
+    ))
+}
+pub fn export(state: &AppState, now: i64, app_version: &str) -> Result<String, String> {
+    validate(state)?;
+    local_day(now, 0)?;
+    require(
+        !app_version.trim().is_empty() && app_version.len() <= 128,
+        "Invalid app version.",
+    )?;
+    let mut data = serde_json::to_value(state).map_err(|e| e.to_string())?;
+    data.as_object_mut().unwrap().remove("active");
+    let digest = checksum(&mut data)?;
+    let file=json!({"format":"burnout-export","version":1,"exported_at_ms":now,"app_version":app_version,"checksum":digest,"data":data}).to_string();
+    require(file.len() <= MAX_FILE_BYTES, "Backup exceeds 20 MB.")?;
+    Ok(file)
+}
+#[derive(Deserialize)]
+struct Envelope {
+    format: String,
+    version: u32,
+    exported_at_ms: i64,
+    app_version: String,
+    checksum: String,
+    data: Value,
+}
+fn migrate(version: u32, data: Value) -> Result<AppState, String> {
+    match version {
+        1 => serde_json::from_value(data).map_err(|e| format!("Invalid workout data: {e}")),
+        _ => Err("This backup needs a different version of Burnout.".into()),
+    }
+}
+#[derive(Debug, Clone)]
+pub struct ImportPreview {
+    pub exported_at_ms: i64,
+    pub app_version: String,
+    pub workouts: usize,
+    pub sets: usize,
+    pub exercises: usize,
+    pub animations: usize,
+    data: AppState,
+}
+pub fn preview_import(file: &str) -> Result<ImportPreview, String> {
+    require(
+        file.len() <= MAX_FILE_BYTES,
+        "Choose a backup no larger than 20 MB.",
+    )?;
+    let mut env: Envelope =
+        serde_json::from_str(file).map_err(|_| "Choose a Burnout JSON backup.")?;
+    require(env.format == "burnout-export", "Not a Burnout backup.")?;
+    local_day(env.exported_at_ms, 0)?;
+    require(
+        !env.app_version.trim().is_empty() && env.app_version.len() <= 128,
+        "Invalid app version.",
+    )?;
+    require(
+        checksum(&mut env.data)? == env.checksum,
+        "The backup checksum does not match. Choose an undamaged copy.",
+    )?;
+    require(
+        env.data.get("active").is_none(),
+        "Backups cannot contain an active workout.",
+    )?;
+    let data = migrate(env.version, env.data)?;
+    validate(&data)?;
+    Ok(ImportPreview {
+        exported_at_ms: env.exported_at_ms,
+        app_version: env.app_version,
+        workouts: data.workouts.len(),
+        sets: data.workouts.iter().map(|w| w.sets.len()).sum(),
+        exercises: data.exercises.len(),
+        animations: data.animations.len(),
+        data,
+    })
+}
+choices!(ImportMode, Merge, Replace);
+impl ImportPreview {
+    /// Construct a candidate so the caller can durably save a restore point before swapping.
+    pub fn applied(&self, local: &AppState, mode: ImportMode) -> Result<AppState, String> {
+        require(
+            local.active.is_none(),
+            "Finish your workout before importing.",
+        )?;
+        let mut next = match mode {
+            ImportMode::Replace => self.data.clone(),
+            ImportMode::Merge => {
+                let mut next = local.clone();
+                let workouts: HashSet<_> = local.workouts.iter().map(|w| &w.id).collect();
+                let exercises: HashSet<_> = local.exercises.iter().map(|x| &x.id).collect();
+                let motions: HashSet<_> = local.animations.iter().map(|a| &a.id).collect();
+                next.workouts.extend(
+                    self.data
+                        .workouts
+                        .iter()
+                        .filter(|w| !workouts.contains(&w.id))
+                        .cloned(),
+                );
+                next.exercises.extend(
+                    self.data
+                        .exercises
+                        .iter()
+                        .filter(|x| !exercises.contains(&x.id))
+                        .cloned(),
+                );
+                next.animations.extend(
+                    self.data
+                        .animations
+                        .iter()
+                        .filter(|a| !motions.contains(&a.id))
+                        .cloned(),
+                );
+                next
+            }
+        };
+        next.workouts.sort_by_key(|w| w.started_at_ms);
+        validate(&next)?;
+        Ok(next)
+    }
+}
+pub fn import(state: &mut AppState, file: &str, mode: ImportMode) -> Result<(), String> {
+    *state = preview_import(file)?.applied(state, mode)?;
+    Ok(())
+}

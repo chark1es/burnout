@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.burnout_app" parent="Theme.Material3.Light.NoActionBar">
+        <item name="android:windowBackground">#ECEEE8</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="colorPrimary">#34358A</item>
+        <item name="colorSecondary">#A23B63</item>
+    </style>
+</resources>

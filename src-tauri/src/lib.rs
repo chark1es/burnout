@@ -1,0 +1,151 @@
+mod ota;
+mod storage;
+
+use burnout_core::widget_snapshot;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use storage::{RESTORE, Result, STATE};
+use tauri::{AppHandle, Manager, WebviewWindowBuilder, async_runtime};
+use tokio::sync::Mutex;
+
+struct Saves(Mutex<()>);
+
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn directory(app: &AppHandle) -> Result<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("workouts"))
+        .map_err(|e| e.to_string())
+}
+
+fn snapshot(state: &burnout_core::AppState) -> Result<String> {
+    let today = chrono::Local::now().date_naive().to_string();
+    serde_json::to_string(&widget_snapshot(state, &today)).map_err(|e| e.to_string())
+}
+
+// Widget preferences are intentionally outside the Android backup. Rebuild them
+// at launch as well as after saves, without modifying a restored active workout.
+async fn refresh_widget(app: &AppHandle, snapshot: String) {
+    if let Err(e) = tauri_plugin_burnout::widget_update(app, snapshot).await {
+        eprintln!("Widget update failed: {e}");
+    }
+}
+
+#[tauri::command]
+async fn load_state(app: AppHandle) -> Result<Option<String>> {
+    let saves = app.state::<Saves>();
+    let _guard = saves.0.lock().await;
+    let handle = app.clone();
+    let saved = blocking(move || {
+        storage::load(&directory(&handle)?, STATE)?
+            .map(|saved| Ok((saved.json, snapshot(&saved.state)?)))
+            .transpose()
+    })
+    .await?;
+    if let Some((json, snapshot)) = saved {
+        refresh_widget(&app, snapshot).await;
+        Ok(Some(json))
+    } else {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn load_restore_point(app: AppHandle) -> Result<Option<String>> {
+    let saves = app.state::<Saves>();
+    let _guard = saves.0.lock().await;
+    let handle = app.clone();
+    blocking(move || Ok(storage::load(&directory(&handle)?, RESTORE)?.map(|saved| saved.json)))
+        .await
+}
+
+#[tauri::command]
+async fn save_restore_point(app: AppHandle, json: String) -> Result<()> {
+    let saves = app.state::<Saves>();
+    let _guard = saves.0.lock().await;
+    let handle = app.clone();
+    blocking(move || storage::save(&directory(&handle)?, RESTORE, &json).map(drop)).await
+}
+
+#[tauri::command]
+async fn save_state(app: AppHandle, json: String) -> Result<()> {
+    let saves = app.state::<Saves>();
+    let _guard = saves.0.lock().await;
+    let handle = app.clone();
+    let snapshot = blocking(move || {
+        let state = storage::save(&directory(&handle)?, STATE, &json)?;
+        snapshot(&state)
+    })
+    .await?;
+    refresh_widget(&app, snapshot).await;
+    Ok(())
+}
+
+#[tauri::command]
+fn app_info(updates: tauri::State<'_, ota::Updates>) -> Value {
+    let platform = if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "ios") {
+        "ios"
+    } else {
+        "desktop"
+    };
+    json!({"platform":platform, "app_version":env!("CARGO_PKG_VERSION"), "ui_version":updates.version(), "ota_configured":ota::configured()})
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let mut context = tauri::generate_context!();
+    let updates = ota::Updates::default();
+    ota::wrap(&mut context, updates.clone());
+    tauri::Builder::default()
+        .plugin(tauri_plugin_burnout::init())
+        .manage(Saves(Mutex::new(())))
+        .manage(updates.clone())
+        .invoke_handler(tauri::generate_handler![
+            load_state,
+            save_state,
+            load_restore_point,
+            save_restore_point,
+            app_info,
+            ota::ota_check,
+            ota::ota_ready
+        ])
+        .setup(move |app| {
+            // Keep the webview closed until the verified asset map is immutable.
+            let handle = app.handle().clone();
+            async_runtime::spawn_blocking(move || {
+                if let Err(e) = updates.prepare(&handle) {
+                    eprintln!("Using embedded UI: {e}");
+                }
+                let window = handle.config().app.windows[0].clone();
+                let app = handle.clone();
+                handle
+                    .run_on_main_thread(move || {
+                        WebviewWindowBuilder::from_config(&app, &window)
+                            .map(|builder| {
+                                builder.on_navigation(|url| {
+                                    matches!(
+                                        (url.scheme(), url.host_str()),
+                                        ("tauri", Some("localhost"))
+                                            | ("https", Some("tauri.localhost"))
+                                    )
+                                })
+                            })
+                            .and_then(|builder| builder.build())
+                            .expect("Cannot open Burnout window");
+                    })
+                    .expect("Cannot schedule Burnout window");
+            });
+            Ok(())
+        })
+        .run(context)
+        .expect("Cannot run Burnout");
+}

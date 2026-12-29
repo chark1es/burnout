@@ -1,0 +1,198 @@
+name: CI
+on:
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md', 'LICENSE*']
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md', 'LICENSE*']
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !inputs.release }}
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - run: cargo fmt --all -- --check
+      - uses: ./.github/actions/linux
+        with: {desktop: "true"}
+      - name: Lint all crates without embedding a second copy of the UI
+        env:
+          TAURI_CONFIG: '{"build":{"devUrl":"http://localhost:8080"}}'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Storage recovery and update rollback live in the host, so test them where GTK is installed.
+      - name: Test the host
+        env:
+          TAURI_CONFIG: '{"build":{"devUrl":"http://localhost:8080"}}'
+        run: cargo test --locked -p burnout-app -p tauri-plugin-burnout
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/linux
+      - run: cargo test --locked --profile ci -p burnout-core -p burnout-anim -p burnout-ota-tool -p burnout-ui -p burnout-anim-ui
+  ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/ui
+        with:
+          profile: ${{ inputs.release && 'release' || 'ci' }}
+  browser:
+    needs: ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: webview
+          path: crates/ui/dist
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+      - name: Install headless Chromium
+        working-directory: tests/e2e
+        run: |
+          npm ci --ignore-scripts --no-audit
+          ./node_modules/.bin/playwright-core install --with-deps --only-shell chromium
+      - name: First workout, editor and backups at two phone sizes
+        timeout-minutes: 3
+        run: node tests/e2e/browser.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: browser
+          path: artifacts/browser
+          if-no-files-found: error
+          retention-days: 7
+  android:
+    if: ${{ !inputs.release }}
+    needs: ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [debug, release]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - name: Configure Rust for release smoke
+        if: matrix.variant == 'release'
+        run: |
+          {
+            echo CARGO_PROFILE_RELEASE_LTO=false
+            echo CARGO_PROFILE_RELEASE_OPT_LEVEL=1
+            echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+          } >> "$GITHUB_ENV"
+      - uses: ./.github/actions/android
+        with:
+          variant: ${{ matrix.variant }}
+      - name: Build APKs with disposable keys
+        timeout-minutes: 28
+        run: bash tests/e2e/build-android.sh ${{ matrix.variant }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: device-input-${{ matrix.variant }}
+          path: ${{ runner.temp }}/device
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.variant == 'debug'
+        with:
+          name: debug-arm64
+          path: src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+  android-device:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [debug, release]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: device-input-${{ matrix.variant }}
+          path: ${{ runner.temp }}/device
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+      - name: Prepare device runner
+        run: |
+          sudo chmod 666 /dev/kvm
+          npm ci --prefix tests/e2e --ignore-scripts --no-audit
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      # Supervise the emulator process directly so fatal boot errors fail immediately.
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        timeout-minutes: 3
+        with:
+          packages: emulator platform-tools system-images;android-35;google_apis;x86_64
+          log-accepted-android-sdk-licenses: false
+      - name: Cold boot and exercise ${{ matrix.variant }} on Android
+        timeout-minutes: 14
+        run: bash tests/e2e/emulator.sh ${{ matrix.variant }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: android-device-${{ matrix.variant }}
+          path: artifacts/android
+          if-no-files-found: ignore
+          retention-days: 7
+  ios:
+    if: ${{ !inputs.release }}
+    needs: ui
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/ios
+        with: {profile: ci}
+      - name: Build simulator app with embedded widget
+        working-directory: src-tauri/gen/apple
+        run: |
+          xcodebuild -quiet -project burnout-app.xcodeproj -scheme burnout-app_iOS \
+            -configuration debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+            BURNOUT_STATICLIB="$BURNOUT_STATICLIB" build
+          app=build/Build/Products/debug-iphonesimulator/Burnout.app
+          test -x "$app/PlugIns/BurnoutWidget.appex/BurnoutWidget"
+          bash "$GITHUB_WORKSPACE/.github/scripts/check-ios-plugin.sh" "$app/Burnout" Externals/debug-iphonesimulator.map
+          ditto -c -k --keepParent "$app" Burnout-simulator.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: simulator-arm64
+          path: src-tauri/gen/apple/Burnout-simulator.zip
+          if-no-files-found: error
+          retention-days: 7

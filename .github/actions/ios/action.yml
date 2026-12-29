@@ -1,0 +1,33 @@
+name: iOS static library
+description: Build Rust and the Swift plugin for one Apple platform, then generate both Xcode targets
+inputs:
+  profile:
+    description: Use ci for the simulator and release for devices
+    default: release
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: webview
+        path: crates/ui/dist
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        shared-key: ios-${{ inputs.profile }}
+        cache-bin: false
+        save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+    - shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+      run: |
+        command -v xcodegen || brew install xcodegen
+        xcodebuild -version
+        target=aarch64-apple-ios
+        if [[ "$PROFILE" == ci ]]; then target+=-sim; fi
+        rustup target add "$target"
+        (cd src-tauri/gen/apple && xcodegen generate)
+        cargo rustc --locked -p burnout-app --lib --crate-type staticlib --target-dir target --target "$target" \
+          --features custom-protocol --profile "$PROFILE"
+        echo "BURNOUT_STATICLIB=$PWD/target/$target/$PROFILE/libburnout_app_lib.a" >> "$GITHUB_ENV"

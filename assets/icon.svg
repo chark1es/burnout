@@ -1,4 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#d97706"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">B</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect width="128" height="128" fill="#1A1C22"/>
+  <rect x="19" y="89" width="20" height="20" rx="2" fill="#E6C767"/>
+  <rect x="42" y="89" width="20" height="20" rx="2" fill="#D4873A"/>
+  <rect x="42" y="66" width="20" height="20" rx="2" fill="#D4873A"/>
+  <rect x="65" y="89" width="20" height="20" rx="2" fill="#A23B63"/>
+  <rect x="65" y="66" width="20" height="20" rx="2" fill="#A23B63"/>
+  <rect x="65" y="43" width="20" height="20" rx="2" fill="#A23B63"/>
+  <rect x="88" y="89" width="20" height="20" rx="2" fill="#34358A"/>
+  <rect x="88" y="66" width="20" height="20" rx="2" fill="#34358A"/>
+  <rect x="88" y="43" width="20" height="20" rx="2" fill="#34358A"/>
+  <rect x="88" y="20" width="20" height="20" rx="2" fill="#34358A"/>
 </svg>

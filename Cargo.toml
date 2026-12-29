@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = ["crates/anim", "crates/anim-ui", "crates/core", "crates/ui", "crates/plugin", "crates/ota-tool", "src-tauri"]
+default-members = ["crates/anim", "crates/core"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[workspace.dependencies]
+burnout-anim = { path = "crates/anim" }
+burnout-anim-ui = { path = "crates/anim-ui" }
+burnout-core = { path = "crates/core" }
+tauri-plugin-burnout = { path = "crates/plugin" }
+leptos = { version = "0.8.23", features = ["csr"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2.13.1"
+tauri-build = "2.8.1"
+tauri-plugin = "2.8.1"
+wasm-bindgen = "0.2.131"
+web-sys = "0.3"
+js-sys = "0.3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"
+
+# UI: size matters more than speed.
+[profile.release.package.burnout-ui]
+opt-level = "s"
+
+# CI pull-request builds: fast to compile, close enough to release.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 1
+incremental = false
