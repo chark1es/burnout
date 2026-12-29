@@ -101,8 +101,52 @@ export async function nativeTap(pattern) {
   input('tap', x, y);
 }
 
-// A WebView exposes individual page sockets. Evaluate read-only probes and
-// scroll targets into view here, but deliver every gesture via Android input.
+// Runs in the WebView. Observe delivery before Leptos handles the event and
+// potentially removes the button or opens a native activity.
+async function prepareTap(source) {
+  const match = new RegExp(source, 'i');
+  const button = [...document.querySelectorAll('button')].find(b =>
+    !b.disabled && b.getClientRects().length &&
+    match.test(b.getAttribute('aria-label') || b.innerText.trim()));
+  if (!button) return;
+  await document.fonts.ready;
+  button.scrollIntoView({ block: 'center', behavior: 'instant' });
+  const rect = button.getBoundingClientRect();
+  for (let frame = 0; frame < 3; frame++) {
+    await new Promise(requestAnimationFrame);
+    const next = button.getBoundingClientRect();
+    if (['x', 'y', 'width', 'height'].some(key => rect[key] !== next[key])) return;
+  }
+  const x = Math.round((rect.x + rect.width / 2) * devicePixelRatio);
+  const y = Math.round((rect.y + rect.height / 2) * devicePixelRatio);
+  const hit = document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio);
+  if (button.disabled || !button.contains(hit)) return;
+
+  const controller = new AbortController();
+  const options = { capture: true, passive: true, signal: controller.signal };
+  const receipt = { result: null, started: false, controller };
+  window.__burnoutTap = receipt;
+  function record(result) {
+    receipt.result = result;
+    controller.abort();
+  }
+  window.addEventListener('pointerdown', event => {
+    if (event.isTrusted) receipt.started = true;
+  }, options);
+  window.addEventListener('click', event => {
+    if (!event.isTrusted) return;
+    if (event.composedPath().includes(button)) record('hit');
+    else if (event.target.closest('button, a, input, select, textarea, label, summary, [role=button]')) {
+      record('unexpected control');
+    } else record('miss');
+  }, options);
+  window.addEventListener('pointercancel', event => {
+    if (event.isTrusted) record('miss');
+  }, options);
+  return [x, y];
+}
+
+// CDP is for observation and scrolling. Deliver every gesture via Android input.
 export async function attach() {
   const port = adb(['forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid()}`]).trim();
   const target = await until('Burnout WebView', async () => {
@@ -133,24 +177,26 @@ export async function attach() {
   const text = () => evaluate(() => document.body?.innerText.replace(/\s+/g, ' ') || '');
   const see = pattern => until(String(pattern), async () => pattern.test(await text()));
   async function tap(pattern) {
-    await until('WebView input focus', inApp);
-    const [x, y] = await until(`tappable ${pattern}`, () => evaluate(async source => {
-      const match = new RegExp(source, 'i');
-      const button = [...document.querySelectorAll('button')].find(b =>
-        !b.disabled && b.getClientRects().length &&
-        match.test(b.getAttribute('aria-label') || b.innerText.trim()));
-      if (!button) return;
-      await document.fonts.ready;
-      button.scrollIntoView({ block: 'center', behavior: 'instant' });
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      const rect = button.getBoundingClientRect();
-      const x = rect.x + rect.width / 2;
-      const y = rect.y + rect.height / 2;
-      if (button.contains(document.elementFromPoint(x, y))) {
-        return [Math.round(x * devicePixelRatio), Math.round(y * devicePixelRatio)];
-      }
-    }, pattern.source));
-    input('tap', x, y);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await until('WebView input focus', inApp);
+      const [x, y] = await until(`stable ${pattern}`, () => evaluate(prepareTap, pattern.source));
+      input('tap', x, y);
+      // Give a dropped tap time to reach the WebView. Once a gesture starts,
+      // require an explicit result. Never replay on a CDP or app timeout.
+      const sent = performance.now();
+      const result = await until(`click on ${pattern}`, () => evaluate(elapsed => {
+        const receipt = window.__burnoutTap;
+        if (receipt.result) return receipt.result;
+        if (!receipt.started && elapsed >= 3000) {
+          receipt.controller.abort();
+          return 'miss';
+        }
+      }, performance.now() - sent));
+      if (result === 'hit') return;
+      if (result !== 'miss') throw new Error(`Tap on ${pattern} reached ${result}`);
+      console.warn(`Missed ${pattern} at (${x}, ${y}) on attempt ${attempt}`);
+    }
+    throw new Error(`Failed to tap ${pattern} after 3 attempts`);
   }
 
   function close() {

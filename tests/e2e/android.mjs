@@ -141,7 +141,6 @@ async function navigation(page, originalPid) {
   await until('root Back to launcher', launcher);
   screenshot('root-back');
   assert.equal(pid(), originalPid, 'Back killed or restarted Burnout');
-  assertNoCrash();
 }
 
 function assertNoCrash() {
@@ -151,7 +150,7 @@ function assertNoCrash() {
   assert.ok(!anrs.includes(pkg), anrs);
 }
 
-async function debug() {
+async function workoutAndNavigation() {
   const saved = await firstSet();
   console.log('Force-stopping and resuming the same workout');
   shell('am', 'force-stop', pkg);
@@ -163,7 +162,6 @@ async function debug() {
   } finally {
     page.close();
   }
-  await updates();
 }
 
 async function widget() {
@@ -223,14 +221,28 @@ async function release() {
   assert.doesNotMatch(logs, /ClassNotFound|NoSuchMethod|NoClassDefFoundError/);
 }
 
-const variant = process.argv[2];
-if (variant === 'widget') {
-  await widget();
-} else {
-  // sys.boot_completed can precede the first usable launcher window.
+const check = process.argv[2];
+// sys.boot_completed can precede the first usable launcher window.
+if (check === 'workout-navigation' || check === 'release') {
   await until('launcher after boot', launcher, 45000);
-  assert.ok(['debug', 'release'].includes(variant));
-  if (variant === 'debug') await debug();
-  else await release();
-  assertNoCrash();
+}
+switch (check) {
+  case 'workout-navigation':
+    await workoutAndNavigation();
+    break;
+  case 'ota':
+    await updates();
+    break;
+  case 'crashes':
+    assertNoCrash();
+    break;
+  case 'widget':
+    await widget();
+    break;
+  case 'release':
+    await release();
+    assertNoCrash();
+    break;
+  default:
+    throw new Error(`Unknown Android check: ${check}`);
 }
