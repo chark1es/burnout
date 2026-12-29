@@ -86,6 +86,7 @@ export function nativeNodes() {
     if (r > l && b > t) {
       nodes.push({
         package: attr('package'), text: attr('text'), description: attr('content-desc'), id: attr('resource-id'),
+        clickable: attr('clickable') === 'true' && attr('enabled') === 'true',
         x: Math.round((l + r) / 2), y: Math.round((t + b) / 2),
       });
     }
@@ -94,7 +95,10 @@ export function nativeNodes() {
 }
 
 export function nativeFind(pattern) {
-  return nativeNodes().find(n => pattern.test(n.text) || pattern.test(n.description) || pattern.test(n.id));
+  // WebView also exposes a full-screen, non-clickable node whose text
+  // concatenates its descendants. Its centre can be far from the control.
+  return nativeNodes().find(n => n.clickable &&
+    (pattern.test(n.text) || pattern.test(n.description) || pattern.test(n.id)));
 }
 
 export async function nativeTap(pattern) {

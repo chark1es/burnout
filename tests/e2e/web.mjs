@@ -63,11 +63,11 @@ export async function addFood(page, name, calories) {
 
 export async function guest(page) {
   await tap(page, 'Continue without an account');
-  await visible(button(page, 'Start workout'));
+  await visible(button(page, 'Pick another move'));
 }
 
 export async function start(page) {
-  await tap(page, 'Start workout');
+  await tap(page, 'Pick another move');
   await see(page, 'Pick a move');
   await top(page).getByRole('searchbox').fill('squat');
   await tap(page, /^Squat\b/);
@@ -106,7 +106,12 @@ export async function suite(cases, origin = null, audit = null) {
           });
           await page.clock.setFixedTime(new Date('2026-12-29T18:00:00Z'));
         }
-        await page.goto((origin || 'http://localhost/') + query);
+        // Account discovery can replace the initial form. Let the signed-out
+        // response arrive before filling either field in a fresh context.
+        await Promise.all([
+          origin && page.waitForResponse(r => r.url() === origin + 'v1/me').then(r => r.finished()),
+          page.goto((origin || 'http://localhost/') + query),
+        ]);
         await visible(top(page));
         return page;
       }

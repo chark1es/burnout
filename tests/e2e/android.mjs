@@ -28,8 +28,7 @@ async function firstSet() {
   const page = await attach();
   try {
     await page.tap(/^Continue without an account/);
-    await page.tap(/^Start workout/);
-    await page.tap(/^Squat\b/);
+    await page.tap(/^Log Squat,/);
     await page.tap(/^Log set/);
     await allowNotifications();
     await page.see(/Undo/);
@@ -59,7 +58,7 @@ function reminder() {
 async function resume(page, saved) {
   await page.tap(/^Continue workout/);
   await until('saved Squat set in the log', () => page.evaluate(selector =>
-    document.querySelector(selector)?.getAttribute('aria-label') === 'Squat, 10', ui.set));
+    /Squat\s*10 reps\s*Undo/.test(document.querySelector(selector)?.innerText), ui.set));
   assert.deepEqual(active(), saved);
   await until('countdown matching the original deadline', () => page.evaluate(({ timer, selector }) => {
     const text = document.querySelector(selector)?.textContent;
@@ -89,7 +88,7 @@ async function resume(page, saved) {
   await page.see(/Ready for the next set/);
   await page.tap(/^Finish$/);
   await page.tap(/^Done$/);
-  await page.see(/Start workout/);
+  await page.see(/Pick another move/);
 }
 
 async function navigation(page, originalPid) {
@@ -106,14 +105,14 @@ async function navigation(page, originalPid) {
   await back();
   await page.see(/Updates and about/);
   await back();
-  await page.see(/Start workout/);
-  await page.tap(/^Last workout/);
+  await page.see(/Pick another move/);
+  await page.tap(/, 2 sets$/);
   await page.tap(/^Edit set 1,/);
   await page.see(/Delete set/);
   await back();
   await page.see(/Set 2/);
   await back();
-  await page.see(/Start workout/);
+  await page.see(/Pick another move/);
   await back();
   // Focus changes before the first launcher frame. Wait for visible home-screen
   // content in an idle UIAutomator window before capturing the screenshot.
@@ -130,6 +129,25 @@ function assertNoCrash() {
   assert.ok(!anrs.includes(pkg), anrs);
 }
 
+// The launcher's provider reads tomorrow's count from this snapshot, even
+// while Burnout is stopped. Check the real saved data, independent of the
+// renderer's synthetic fixtures and without changing the device clock.
+async function widgetStreak(workoutDay) {
+  const days = await until('widget snapshot for the first workout', () => {
+    const xml = shell('run-as', pkg, 'cat', 'shared_prefs/burnout_widget.xml');
+    const data = xml.match(/<string name="snapshot">([^<]+)<\/string>/)?.[1];
+    if (!data) return;
+    const snapshot = JSON.parse(data.replaceAll('&quot;', '"'));
+    return snapshot.streak_by_day[workoutDay]?.done && snapshot.streak_by_day;
+  });
+  for (let i = 0; i <= 4; i++) {
+    const key = new Date(Date.parse(workoutDay) + i * 86400000).toISOString().slice(0, 10);
+    assert.equal(days[key].n, i <= 3 ? 1 : 0, 'Widget streak on ' + key);
+    assert.equal(days[key].done, i === 0, 'Widget workout flag on ' + key);
+    assert.equal(days[key].due, i === 3, 'Widget reminder on ' + key);
+  }
+}
+
 async function workoutAndNavigation() {
   const saved = await firstSet();
   console.log('Force-stopping and resuming the same workout');
@@ -139,6 +157,7 @@ async function workoutAndNavigation() {
   try {
     await resume(page, saved);
     await navigation(page, originalPid);
+    await widgetStreak(saved.workout.day);
   } finally {
     page.close();
   }
@@ -205,9 +224,9 @@ async function keyboard(page) {
   await page.tap(/^Next$/);
   await page.see(/Add food/);
   await back();
-  await page.see(/You enter the numbers/);
+  await page.see(/Estimate for me/);
   await back();
-  await page.see(/Start workout/);
+  await page.see(/Pick another move/);
 }
 
 async function editor(page) {
@@ -230,8 +249,11 @@ async function editor(page) {
       b.innerText.trim() === 'Undo' && !b.disabled), ui.layer));
   await back();
   await page.see(/Discard your changes/);
-  await page.evaluate(selector => [...document.querySelectorAll(selector)]
-    .find(el => el.innerText.includes('Keep editing')).scrollIntoView({ block: 'center' }), ui.alert);
+  await until('visible discard prompt', () => page.evaluate(selector => {
+    const box = [...document.querySelectorAll(selector)]
+      .find(el => el.innerText.includes('Keep editing'))?.getBoundingClientRect();
+    return box?.top >= 0 && box.bottom <= innerHeight + 1;
+  }, ui.alert));
   screenshot('back-guard');
   await back();
   await until('Back dismissed only the guard', async () => {
@@ -244,7 +266,7 @@ async function editor(page) {
   await until('Back to Moves', () => page.evaluate(ui =>
     document.querySelector(ui.layer)?.querySelector(ui.tab)?.textContent.trim() === 'Moves', ui));
   await back();
-  await page.see(/Start workout/);
+  await page.see(/Pick another move/);
   assert.ok(inApp());
 }
 
@@ -268,7 +290,7 @@ async function account() {
   try {
     await launch();
     page = await attach();
-    await page.tap(/^Sign in$/);
+    await page.tap(/^I already have an account$/);
     for (const [type, value] of [['email', email], ['password', password]]) {
       await page.tap(/.*/, ui[type]);
       await until('keyboard for ' + type, () => page.evaluate(() => document.documentElement.classList.contains('kb')));
@@ -316,7 +338,8 @@ function widgets() {
   // am can exit zero for failed assertions and for an empty test suite.
   assert.match(report, /^OK \(3 tests\)\s*$/m);
   assert.match(report, /^INSTRUMENTATION_CODE: -1\s*$/m);
-  for (const name of ['13-widgets', 'widgets-empty', 'widgets-done', 'widgets-pending', 'widgets-digits', 'widgets-expired']) {
+  const states = ['empty', 'done', 'pending', 'rest', 'due', 'legacy', 'digits', 'expired'];
+  for (const name of ['13-widgets', ...states.map(state => 'widgets-' + state)]) {
     const bytes = adb(['exec-out', 'run-as', host, 'cat', `files/${name}.png`], { encoding: 'buffer' });
     PNG.sync.read(bytes);
     writeFileSync(`${out}/${name}.png`, bytes);
@@ -340,10 +363,10 @@ function checkPixels(bytes) {
 async function release() {
   console.log('Checking R8 release without a debug WebView');
   const originalPid = await launch();
-  await until('rendered welcome screen', () => inApp() && nativeFind(/Get started/i), 30000);
+  await until('rendered welcome screen', () => inApp() && nativeFind(/^Get started$/i), 30000);
   checkPixels(screenshot('release-welcome'));
-  await nativeTap(/Get started/i);
-  await nativeTap(/^Start workout/i);
+  await nativeTap(/^Get started$/i);
+  await nativeTap(/^Pick another move$/i);
   await nativeTap(/^Bent-over row\b/i);
   await nativeTap(/^Log set/i);
   // This prompt comes from the Kotlin timerSchedule command. Granting it also

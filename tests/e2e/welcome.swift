@@ -11,6 +11,6 @@ try VNImageRequestHandler(url: image, options: [:]).perform([request])
 let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     .joined(separator: " ").lowercased()
 print(text)
-if !text.contains("one set") || !["get started", "create account", "sign in"].contains(where: { text.contains($0) }) {
+if !text.contains("keep going") || !["get started", "create account"].contains(where: { text.contains($0) }) {
     exit(1)
 }

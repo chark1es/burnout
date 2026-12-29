@@ -1,63 +1,151 @@
-# A first workout with Burnout
+# A first workout and a food diary with Burnout
 
-Maya has been to the gym twice. She wants to remember what she did so she can pick up where she left off.
+Sam wants to remember how many squats they did last time and keep track of meals between gym visits.
 
-## Getting started
+## Start on this phone
 
-The weights on the machines are in kilograms. Maya chooses **Kilograms · kg** and taps **Start my first workout**. She can get started without registering or deciding whether to share health data.
+The first screen offers **Create account**. Sam wants to try the app first, so they tap **Continue without an account**. Their workouts and food diary stay on this phone.
 
-![Choose a unit on first launch](screenshots/01-first-launch.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/welcome.png">
+  <img src="screenshots/light/welcome.png" width="320" alt="Create an account or continue as a guest">
+</picture>
 
-Burnout opens the exercise picker. Maya goes back once to look around. **Today** shows an empty calendar and a zero streak. She taps **Start workout** to return to the picker. If she leaves after logging a set, this button changes to **Continue workout**.
+If Sam already had an account, **I already have an account** would switch the same form to **Sign in**.
 
-![Today before logging a set](screenshots/02-today-empty.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/sign-in.png">
+  <img src="screenshots/light/sign-in.png" width="320" alt="Sign in with an existing email and password">
+</picture>
 
-She searches for “squat” and picks **Squat**. If her exercise were missing, she could add it from the search results.
+## Log two sets
 
-![Search for an exercise](screenshots/03-pick-exercise.png)
+On **Train**, Sam taps **Squat** to open the log. **Pick another move** opens a searchable list instead. Sam can add a missing move there, too.
 
-## Logging a set
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/train-new.png">
+  <img src="screenshots/light/train-new.png" width="320" alt="Train with an empty graph and a choice of first moves">
+</picture>
 
-Maya watches the movement loop. She has done eight squats without added weight. She sets **Reps** to 8 and leaves the weight at zero. The **Log set** button shows **8 reps**, so she can check the numbers before tapping it. She can use **Undo** if she taps twice.
+Sam watches the figure, leaves **Weight** at zero and taps the minus button beside **Reps** twice. The button at the bottom now shows **Log set** and **8 reps**.
 
-![Set up a bodyweight squat](screenshots/04-log.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/log.png">
+  <img src="screenshots/light/log.png" width="320" alt="Eight bodyweight squats ready to log">
+</picture>
 
-The rest timer starts at 90 seconds. Maya taps **+15**. Now she gets 105 seconds between squat sets, while the other exercises keep their own timers. She can decline the notification prompt and keep watching the timer in the app.
+After tapping **Log set**, Sam adds 15 seconds to the 90-second rest. Burnout remembers that change for Squat. **Skip** ends just this break. **Undo** beside the latest set removes an accidental tap.
 
-![Rest between sets](screenshots/05-rest-timer.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/rest.png">
+  <img src="screenshots/light/rest.png" width="320" alt="The countdown, the first set and the button to log set 2">
+</picture>
 
-When the timer shows **Ready for your next set?**, she logs another eight squats with one tap. **Skip rest** would end only this break, keeping the saved 105 seconds for next time. She taps **Finish**. The summary shows two sets and how long her workout took.
+When the panel says **Ready for the next set**, Sam taps **Log set 2**, then **Finish**. The summary shows two sets and the elapsed time.
 
-![Review a finished workout](screenshots/06-finish.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/finish.png">
+  <img src="screenshots/light/finish.png" width="320" alt="Workout summary with the last seven days">
+</picture>
 
-## Seeing progress
+## Check the numbers
 
-Maya taps **Back to Today**. One square is filled in. Two sets on the same day count as one workout day. Maya taps the streak and allows one rest day. If she trains on Monday and Wednesday, the streak will read two. Tuesday stays empty.
+Sam taps **Done**, then today’s square on the graph. The second set was actually seven reps. Sam taps **Set 2**, changes **Reps** to 7 and taps **Save**.
 
-![Today with a one-day streak](screenshots/07-today-streak.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/day.png">
+  <img src="screenshots/light/day.png" width="320" alt="Two sets of Squat in the day’s workout history">
+</picture>
 
-She remembers that her second set was seven reps. She taps today’s square, taps **Edit** next to the second set, changes **Reps** to 7 and taps **Save changes**.
+By default Sam can take **two rest days** between workouts. After training on Monday, Sam sees **Resting is fine** on Tuesday and Wednesday. On Thursday, **Log a set today** means it’s the last day to keep the streak going. A set on Thursday makes a **2 day streak**. Only workout days count. Tapping the streak lets Sam choose 0, 1 or 2 rest days.
 
-![Review and edit the day’s sets](screenshots/08-day-detail.png)
+Over the next few weeks the graph fills in. Brighter squares mean more sets. The rows below show recent moves and their last sets. Tapping one opens the log with those numbers filled in.
 
-## Making the demo her own
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/train.png">
+  <img src="screenshots/light/train.png" width="320" alt="A workout history and shortcuts to recent moves">
+</picture>
 
-In **Exercises**, Maya finds Squat again. She can search the library even when she has no workout running.
+## Add a meal by hand
 
-![Find Squat in Exercises](screenshots/09-exercises.png)
+In **Food**, Sam types “Porridge” and taps the arrow. The packet lists 8 g of protein, 30 g of carbs and 4 g of fat. With calories left blank, Burnout calculates 188 kcal. Sam taps **Add to diary**.
 
-The detail screen shows a tip, her best set and the movement. She taps **Edit animation** to make a slower version for herself.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/add-food.png">
+  <img src="screenshots/light/add-food.png" width="320" alt="Adding porridge using the protein, carb and fat values">
+</picture>
 
-![Squat details and progress](screenshots/10-exercise-detail.png)
+Sam can tap a meal to correct it, tap a recent food above the input to add it again, or use the arrows beside the date to log yesterday’s dinner.
 
-Maya selects the lowered pose and taps **+ Add pose** to duplicate it. She drags a dot to adjust the new pose, adds a short **Hold** and reduces **Speed**. She taps **Play** to preview the loop, then **Save** at the top. Her copy is attached to the exercise. The starter remains available.
+## Bring the diary to another device
 
-![Edit and preview a custom movement](screenshots/11-animation-editor.png)
+Sam opens **You** and taps **Create account**. Entering an email and password here adds the workouts and diary already on this phone to the new account.
 
-Maya returns to **Exercises**, taps the settings gear and chooses **Export backup** to save a copy in a folder she controls. The file includes her custom animation. She can decide separately whether to show readings from Apple Health or Health Connect.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/create-account.png">
+  <img src="screenshots/light/create-account.png" width="320" alt="Creating an account after logging data as a guest">
+</picture>
 
-![Settings and backup options](screenshots/12-settings.png)
+On another device, Sam chooses **I already have an account** and signs in. Under **You**, tapping the email address opens **Account**. Sam checks for **Up to date** and can tap **Sync now** after reconnecting.
 
-Finally, Maya adds a streak widget from her phone’s widget gallery. She can glance at her streak before heading out and tap the widget to open Burnout.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/account.png">
+  <img src="screenshots/light/account.png" width="320" alt="Sync status and the account’s food estimate allowance">
+</picture>
 
-![Streak and workout history widgets](screenshots/13-widgets.png)
+## Check a food estimate
+
+Sam’s account includes estimates. In **Food**, Sam taps **Estimate for me**. The shortcut changes to **Enter myself**, which switches back to manual entry.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food.png">
+  <img src="screenshots/light/food.png" width="320" alt="Food diary showing daily totals and recent foods">
+</picture>
+
+Sam types “Grilled chicken wrap” and taps the arrow. **Add more detail** lets Sam specify a portion before sending. The photo button offers **Take photo** and **Choose photo**. If Burnout asks a question, Sam can answer right in the diary.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food-estimate.png">
+  <img src="screenshots/light/food-estimate.png" width="320" alt="The new wrap entry marked with approximately 471 kcal">
+</picture>
+
+The **≈** marks an estimate. Sam can tap the wrap to see what was counted. Changing a value and saving removes the mark. If an estimate fails, Sam can try again or enter the numbers by hand.
+
+Tapping the calorie total opens **Your day**. Here Sam can check fibre, sugar, saturated fat and sodium when available, and set optional daily calorie and protein targets.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/your-day.png">
+  <img src="screenshots/light/your-day.png" width="320" alt="Additional nutrients and daily targets">
+</picture>
+
+## Adjust a move and keep a backup
+
+In **Moves**, Sam finds Squat without starting another workout.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/moves.png">
+  <img src="screenshots/light/moves.png" width="320" alt="The movement library with recent exercises">
+</picture>
+
+The detail screen shows the movement, a tip and Sam’s best set. Sam taps **Adjust the figure**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/move-detail.png">
+  <img src="screenshots/light/move-detail.png" width="320" alt="Squat details and progress">
+</picture>
+
+Sam selects the lowered pose, taps **+ Add pose** to duplicate it and drags a dot to adjust the copy. **Play** previews the loop. **Save** attaches the custom figure to Squat.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/figure-editor.png">
+  <img src="screenshots/light/figure-editor.png" width="320" alt="Pose controls and draggable joints in the figure editor">
+</picture>
+
+In **You**, Sam can change **Weights in**, **Week starts** and **Theme**. To keep a separate copy of the workouts, diary and custom figure, Sam chooses **Export and import** and then **Export**. Anyone with that file can read it, so Sam saves it in a private folder.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/you.png">
+  <img src="screenshots/light/you.png" width="320" alt="Account, training, food and app settings">
+</picture>
+
+Sam can also add the streak or workout history widget from the phone’s widget gallery and tap it to open Burnout.

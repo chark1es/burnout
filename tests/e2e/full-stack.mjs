@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { ui } from './selectors.mjs';
+import { day, ui } from './selectors.mjs';
 import { proxy } from './proxy.mjs';
 import { addFood, button, compose, food, guest, see, start, state, suite, tap, top, visible } from './web.mjs';
 
@@ -37,7 +37,7 @@ async function submit(page, email, action, secret = password) {
 }
 
 async function enter(page, email, action = 'Create account') {
-  await tap(page, action);
+  if (action === 'Sign in') await tap(page, 'I already have an account');
   await submit(page, email, action);
   await visible(top(page).getByRole('navigation'));
   await session(page);
@@ -88,6 +88,7 @@ async function convergence(open) {
   await addFood(a, 'Guest breakfast', 310);
   const initial = await state(a);
   await tap(a, 'You');
+  await tap(a, 'Create account');
   await enter(a, email);
   const records = (await api(a, '/v1/sync?since=0&limit=500')).data.records;
   for (const kind of ['food', 'workout']) {
@@ -99,7 +100,7 @@ async function convergence(open) {
   await see(a, 'Up to date');
   const b = await open();
   await enter(b, email, 'Sign in');
-  await see(b, 'Squat');
+  await visible(button(b, 'Log Squat, Last: 10 reps'));
   assert.deepEqual((await state(b)).workouts, initial.workouts);
   await account(b, email);
 
@@ -109,7 +110,7 @@ async function convergence(open) {
     await page.context().setOffline(true);
     await tap(page, 'Back');
     await tap(page, 'Train');
-    await tap(page, /^Last workout/);
+    await day(page, 2).click();
     await tap(page, 'Edit set ' + index + ', 10 reps');
     await top(page).getByLabel('Reps', { exact: true }).fill(String(reps));
     await tap(page, 'Save');
@@ -200,14 +201,13 @@ async function auth(open) {
   const a = await open();
   await enter(a, email);
   const b = await open();
-  await tap(b, 'Create account');
   await submit(b, email, 'Create account');
   await see(b, 'This email is already registered.');
   await tap(b, 'I already have an account');
   await submit(b, email, 'Sign in', 'NotThePassword37');
   await see(b, 'The email or password is incorrect.');
   await submit(b, email, 'Sign in');
-  await visible(button(b, 'Start workout'));
+  await visible(button(b, 'Pick another move'));
   await session(b);
   await account(a, email);
   await tap(a, 'Delete account');
@@ -215,7 +215,7 @@ async function auth(open) {
   await tap(a, 'Delete my account');
   await cleared(a);
   assert.equal((await api(b, '/v1/me')).status, 401);
-  await tap(a, 'Sign in');
+  await tap(a, 'I already have an account');
   await submit(a, email, 'Sign in');
   await see(a, 'The email or password is incorrect.');
 }
@@ -239,7 +239,7 @@ async function estimates(open) {
   await tap(page, 'Back');
   await tap(page, 'Food');
   await tap(page, 'Estimate for me');
-  await see(page, 'Estimated for you');
+  await visible(button(page, 'Enter myself'));
   await compose(page, 'Two slices of toast');
   await visible(button(page, /^Toast, about 200 kilocalories, 6 grams protein/));
   await Promise.all([

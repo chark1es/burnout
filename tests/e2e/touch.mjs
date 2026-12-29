@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { graph, sheet, ui } from './selectors.mjs';
+import { day, graph, sheet, streak, ui } from './selectors.mjs';
 import { button, see, state, tap, top, visible } from './web.mjs';
 
 async function finger(page) {
@@ -67,7 +67,7 @@ export async function gestures(page) {
   assert.ok(await weeks.evaluate(el => el.scrollLeft) < x - 20, 'Graph did not scroll sideways');
 
   for (const slow of [false, true]) {
-    await top(page).locator(ui.streak).click();
+    await streak(page).click();
     await see(page, 'Your streak');
     await page.waitForTimeout(400);
     const { y, height } = await sheet(page).boundingBox();
@@ -76,23 +76,24 @@ export async function gestures(page) {
       await stack(page, 2, 1);
       assert.equal(await sheet(page).evaluate(el => el.style.transform), '');
       await page.goBack();
-      await visible(button(page, 'Start workout'));
+      await visible(button(page, 'Pick another move'));
     }
     await stack(page, 1);
   }
 
-  await tap(page, /^Last workout/);
+  // The most recent workout in the demo is yesterday's 11 sets.
+  await day(page, 11).last().click();
   await button(page, /^Edit set/).nth(3).click();
   await see(page, 'Edit set');
   await stack(page, 3, 1);
   await swipe(4, 500, 260, 500);
   await stack(page, 2, 1);
   await page.goBack();
-  await tap(page, 'Start workout');
+  await tap(page, 'Pick another move');
   await see(page, 'Pick a move');
   await swipe(4, 500, 280, 500);
   await stack(page, 1);
-  await visible(button(page, 'Start workout'));
+  await visible(button(page, 'Pick another move'));
 }
 
 export async function editor(page) {
@@ -134,11 +135,16 @@ export async function editor(page) {
   }
   await swipe(5, 400, 260, 400);
   await see(page, 'Discard your changes?');
-  await tap(page, 'Keep editing');
+  const keep = button(page, 'Keep editing');
+  assert.ok(await keep.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }), 'Discard prompt must be reachable without scrolling');
+  await keep.click();
   await page.goBack();
   await see(page, 'Discard your changes?');
   await page.goBack();
-  await button(page, 'Keep editing').waitFor({ state: 'hidden' });
+  await keep.waitFor({ state: 'hidden' });
   await see(page, 'Pose 3 of 3');
   await tap(page, 'Save');
   await visible(button(page, 'Adjust the figure'));

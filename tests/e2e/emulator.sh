@@ -14,9 +14,10 @@ config="$ANDROID_AVD_HOME/burnout.avd/config.ini"
 sed -i '/^disk\.dataPartition\.size[[:space:]]*=/d' "$config"
 echo 'disk.dataPartition.size=3072M' >> "$config"
 
-df -h "$ANDROID_AVD_HOME"
+# Check again after installing the system image, before creating userdata.
+bash tests/e2e/device-space.sh --check-only
 "$ANDROID_HOME/emulator/emulator" -avd burnout -port 5554 -cores 2 -accel on \
-  -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot > "$log" 2>&1 &
+  -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics > "$log" 2>&1 &
 emulator=$!
 
 finish() {

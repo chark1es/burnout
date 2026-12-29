@@ -234,6 +234,7 @@ jobs:
           cache-dependency-path: tests/e2e/package-lock.json
       - name: Prepare device runner
         run: |
+          bash tests/e2e/device-space.sh
           sudo chmod 666 /dev/kvm
           npm ci --prefix tests/e2e --ignore-scripts --no-audit
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5

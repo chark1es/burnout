@@ -26,7 +26,7 @@ async function checkInterface(name) {
   await launch();
   const page = await attach();
   try {
-    await page.see(/Continue without an account|Start workout/);
+    await page.see(/Continue without an account|Pick another move/);
     if ((await page.text()).includes('Continue without')) await page.tap(/^Continue without/);
     await page.tap(/^You$/);
     await page.tap(/^Updates and about/);

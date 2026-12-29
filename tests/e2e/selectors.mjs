@@ -6,7 +6,10 @@ export const ui = {
   pane: '.pane:not([hidden])',
   scrollers: '.pane:not([hidden]),.screen,.sheet-body',
   move: '.move',
-  streak: '.streak',
+  panel: '.hero',
+  dial: '.dial',
+  logButton: '.stick button',
+  tileIcon: '.thumb svg.i',
   tab: 'nav [aria-current]',
   keyboard: 'html.kb',
   email: 'input[type=email]',
@@ -28,6 +31,7 @@ export const top = page => page.locator(ui.layer);
 export const button = (page, name) => top(page).getByRole('button', { name, exact: true });
 export const field = (page, name) => top(page).locator('label').filter({ hasText: name }).locator('input');
 export const food = (page, name) => top(page).getByRole('button', { name: new RegExp('^' + name + ', ') });
+export const streak = page => button(page, /^\d+\s*day streak$/);
 export const graph = page => top(page).getByRole('region', { name: /Workout days/ });
 export const day = (page, sets) => graph(page).getByRole('button', { name: new RegExp(', ' + sets + ' sets?$') });
 export const meal = page => top(page).getByRole('textbox', { name: 'What did you eat?' });

@@ -2,24 +2,74 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { backup, legacy, migrated } from './legacy.mjs';
 import { addFood, button, checkKeyboard, compose, field, food, guest, layout, see, start, state, suite, tap, top, visible } from './web.mjs';
-import { day, graph, meal, theme, ui } from './selectors.mjs';
+import { day, meal, send, streak, theme, ui } from './selectors.mjs';
 import { gestures, editor } from './touch.mjs';
+import { checkGraph, contrast, logLayout } from './layout.mjs';
+
+async function shortcuts(page, colorScheme) {
+  await visible(theme(page, colorScheme));
+  await contrast(page, 'Welcome');
+  await guest(page);
+  await contrast(page, 'Train');
+  await tap(page, /^Log Squat,/);
+  await see(page, 'Rest after each set');
+  await contrast(page, 'Workout');
+  await tap(page, 'More, Reps');
+  await tap(page, /^Log set\s*11 reps$/);
+  await visible(button(page, 'Skip'));
+  await contrast(page, 'Rest');
+  await tap(page, 'Skip');
+  await see(page, 'Ready for the next set');
+  await tap(page, 'Back');
+  await visible(button(page, 'Continue workout'));
+  await tap(page, 'Log Squat, Last: 11 reps');
+  await tap(page, /^Log set 2\s*11 reps$/);
+  await tap(page, 'Undo');
+  await visible(button(page, /^Log set 2\s*11 reps$/));
+  await tap(page, 'Finish');
+  await see(page, 'Workout done.');
+  await contrast(page, 'Finish');
+  await tap(page, 'Done');
+  await visible(day(page, 1));
+  await tap(page, 'Log Squat, Last: 11 reps');
+  await visible(button(page, /^Log set\s*11 reps$/));
+  await tap(page, 'Back');
+  await tap(page, 'Food');
+  await visible(button(page, 'Set a target'));
+  await contrast(page, 'Food');
+}
 
 async function workout(page) {
+  // Include the space taken by the status bar and home indicator in the
+  // available height. Headless Chromium reports zero for all safe-area insets.
+  const compact = page.viewportSize().height === 568;
+  await page.addStyleTag({ content: `:root {
+    --safe-top: ${compact ? 20 : 47}px;
+    --safe-bottom: ${compact ? 0 : 34}px;
+  }` });
   await visible(button(page, 'Get started'));
   await layout(page, 'welcome');
-  await tap(page, 'Kilograms');
   await tap(page, 'Get started');
-  await visible(button(page, 'Start workout'));
+  await visible(button(page, 'Pick another move'));
   await layout(page, 'empty Train');
+  await tap(page, 'You');
+  await tap(page, 'kg');
+  await tap(page, 'Train');
   await start(page);
-  await tap(page, 'Less, Reps');
-  await tap(page, 'Less, Reps');
-  await layout(page, 'workout');
-  const log = /^Log set\s*8 reps$/;
-  await tap(page, log);
   const timer = text => visible(top(page).getByRole('timer').filter({ hasText: text }));
+  await see(page, 'Rest after each set');
   await timer('1:30');
+  await layout(page, 'workout');
+  await logLayout(page);
+  await button(page, 'More, Weight in kg').click();
+  await visible(button(page, /^Log set\s*0\.5 kg × 10$/));
+  await button(page, 'Less, Weight in kg').click();
+  await button(page, 'Less, Reps').click();
+  await button(page, 'Less, Reps').click();
+  await button(page, /^Log set\s*8 reps$/).click();
+  await see(page, 'Rest');
+  await timer('1:30');
+  await logLayout(page);
   await tap(page, 'Add 15 seconds');
   await timer('1:45');
   await layout(page, 'rest');
@@ -29,14 +79,25 @@ async function workout(page) {
   await timer('1:40');
   await page.clock.setFixedTime(now + 105000);
   await see(page, 'Ready for the next set');
-  await tap(page, log);
+  await tap(page, /^Log set 2\s*8 reps$/);
   await timer('1:45');
+  const rows = top(page).getByRole('list', { name: 'Sets so far' }).getByRole('listitem');
+  assert.equal(await rows.count(), 2);
+  await visible(rows.first().getByRole('button', { name: 'Undo' }));
+  assert.equal(await rows.last().getByRole('button').count(), 0);
   await tap(page, 'Finish');
   await see(page, 'Workout done.');
+  await see(page, '1:45');
+  await layout(page, 'finish');
   assert.equal((await state(page)).workouts[0].sets.length, 2);
   await tap(page, 'Done');
-  await see(page, 'Today counts. See you tomorrow.');
-  await top(page).locator(ui.streak).click();
+  await see(page, 'Done today');
+  await visible(button(page, '1 day streak'));
+  await streak(page).click();
+  const options = top(page).getByRole('group', { name: 'Rest days between workouts' });
+  await visible(options);
+  assert.deepEqual(await options.getByRole('button').allTextContents(), ['0', '1', '2']);
+  assert.equal(await button(page, '2').getAttribute('aria-pressed'), 'true');
   await tap(page, '1');
   await see(page, 'You can rest one day between workouts.');
   await tap(page, 'Close');
@@ -56,15 +117,48 @@ async function workout(page) {
   assert.equal(saved.exercises.find(x => x.id === 'squat').rest_secs, 105);
 }
 
+async function restDays(page) {
+  await tap(page, 'Get started');
+  await see(page, 'Start today');
+  assert.equal((await state(page)).settings.streak_rest_days, 2);
+  const today = await page.evaluate(() => Date.now());
+  async function advance(days, message) {
+    await page.clock.setFixedTime(today + days * 86400000);
+    await see(page, message);
+  }
+  async function train() {
+    await tap(page, /^Log Squat,/);
+    await tap(page, /^Log set/);
+    await tap(page, 'Finish');
+    await tap(page, 'Done');
+    await see(page, 'Done today');
+  }
+  await train();
+  await advance(1, 'Resting is fine');
+  await advance(3, 'Log a set today');
+  await visible(button(page, '1 day streak'));
+  await train();
+  await visible(button(page, '2 day streak'));
+  await advance(5, 'Resting is fine');
+  await advance(6, 'Log a set today');
+  await advance(7, 'Start today');
+  await visible(button(page, '0 day streak'));
+}
+
 async function diary(page) {
+  await visible(button(page, 'Create account'));
+  await visible(top(page).getByLabel('Email'));
+  await visible(top(page).locator(ui.password));
   await layout(page, 'account welcome');
-  await tap(page, 'Create account');
-  await see(page, 'Create your account');
-  await layout(page, 'create account');
-  await tap(page, 'Back');
+  await tap(page, 'I already have an account');
+  await visible(button(page, 'Sign in'));
+  await layout(page, 'welcome sign in');
+  await tap(page, 'Create an account instead');
+  await visible(button(page, 'Create account'));
   await guest(page);
   await tap(page, 'Food');
-  await see(page, 'You enter the numbers');
+  await visible(button(page, 'Estimate for me'));
+  await visible(button(page, 'Next'));
   await layout(page, 'empty diary');
   const composer = meal(page);
   await composer.fill('Porridge');
@@ -104,26 +198,49 @@ async function diary(page) {
   await totals(600, [0, 0, 0]);
   await tap(page, 'Day after');
   await totals(278, [8, 30, 4]);
-  await tap(page, 'Daily total and targets');
+  await tap(page, 'Set a target');
+  await see(page, 'Your day');
   await field(page, 'Calories').fill('2100');
   await field(page, 'Protein').fill('110');
   await tap(page, 'Save');
-  await see(page, 'of 2,100 kcal');
-  assert.match(await top(page).innerText(), /of 110 g protein/);
+  await visible(button(page, '1,822 left'));
+  assert.match(await button(page, '278 kilocalories. Daily total and targets').innerText(), /of 2,100 kcal/);
+  assert.match(await top(page).innerText(), /of 110 protein/);
   await layout(page, 'diary with targets');
+  await tap(page, '1,822 left');
+  assert.equal(await field(page, 'Protein').inputValue(), '110');
+  await field(page, 'Calories').fill('300');
+  await tap(page, 'Save');
+  await visible(button(page, '22 left'));
+  await tap(page, 'Add Apple again, 90 kilocalories');
+  await totals(368, [8, 30, 4]);
+  await tap(page, '68 over');
+  await see(page, 'Your day');
 }
 
 async function estimates(page) {
   await tap(page, 'Food');
-  await see(page, 'Estimated for you');
+  await visible(button(page, 'Enter myself'));
+  await tap(page, /^\d+ kilocalories\. Daily total and targets$/);
+  await see(page, 'Your day');
+  for (const nutrient of ['Fibre', 'Sugar', 'Saturated fat', 'Sodium']) await see(page, nutrient);
+  await tap(page, 'Close');
+  await tap(page, 'Add a photo');
+  await visible(top(page).getByLabel('Take photo'));
+  await visible(top(page).getByLabel('Choose photo'));
+  await tap(page, 'Add a photo');
   const working = () => see(page, 'Working it out…');
-  await compose(page, 'Grilled wrap');
+  await meal(page).fill('Grilled wrap');
+  await tap(page, 'Add more detail');
+  await field(page, 'More detail').fill('Fresh tortilla');
+  await send(page).click();
   await working();
   const wrap = food(page, 'Grilled wrap');
   await visible(wrap);
   assert.match(await wrap.innerText(), /≈\s*471/);
   await wrap.click();
   await see(page, 'What the estimate counted');
+  await see(page, /Fresh tortilla/);
   await field(page, 'Calories').fill('490');
   await tap(page, 'Save');
   await visible(wrap);
@@ -134,7 +251,15 @@ async function estimates(page) {
   await top(page).getByPlaceholder('Your answer').fill('One large chicken wrap');
   await tap(page, 'Send');
   await working();
-  await visible(button(page, /^stuff, about 471/));
+  // Updating an optional nutrient must also refresh the row and its edit form.
+  await tap(page, /^stuff, about 471/);
+  await tap(page, 'Fibre, sugar, salt…');
+  await field(page, 'Sodium').fill('900');
+  await tap(page, 'Save');
+  await tap(page, /^stuff, 471 kilocalories/);
+  await tap(page, 'Fibre, sugar, salt…');
+  assert.equal(await field(page, 'Sodium').inputValue(), '900');
+  await tap(page, 'Close');
   await compose(page, 'fail');
   await see(page, 'Estimates aren’t available right now.');
   await tap(page, 'Try again');
@@ -198,7 +323,8 @@ async function upgrade(page) {
   await page.reload();
   await see(page, 'Legacy curl');
   await tap(page, 'You');
-  assert.equal(await button(page, 'Pounds').getAttribute('aria-pressed'), 'true');
+  assert.equal(await button(page, 'lb').getAttribute('aria-pressed'), 'true');
+  assert.equal(await button(page, 'Sun').getAttribute('aria-pressed'), 'true');
   // Browser loads migrate in memory. An ordinary change writes v2 to disk.
   await tap(page, 'Dark');
   await visible(theme(page, 'dark'));
@@ -211,47 +337,8 @@ async function upgrade(page) {
   await visible(theme(page, 'light'));
 }
 
-async function checkGraph(page) {
-  const cells = await graph(page).getByRole('button', { name: /, \d+ sets?$/, disabled: false })
-    .evaluateAll((buttons, selector) => {
-      // Let Chromium resolve any CSS color syntax, including color-mix and alpha.
-      const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-      return buttons.map(b => {
-        const style = getComputedStyle(b.querySelector(selector) || b);
-        ctx.clearRect(0, 0, 1, 1);
-        ctx.fillStyle = style.backgroundColor;
-        ctx.globalAlpha = Number(style.opacity) * Number(getComputedStyle(b).opacity);
-        ctx.fillRect(0, 0, 1, 1);
-        return [Number(b.ariaLabel.match(/, (\d+) sets?$/)[1]), Array.from(ctx.getImageData(0, 0, 1, 1).data)];
-      });
-    }, ui.cell);
-  const levels = new Map();
-  for (const [sets, rgba] of cells) {
-    if (!sets) continue;
-    const level = sets <= 4 ? 1 : sets <= 9 ? 2 : sets <= 15 ? 3 : 4;
-    if (levels.has(level)) assert.deepEqual(rgba, levels.get(level), 'Inconsistent graph intensity');
-    levels.set(level, rgba);
-  }
-  assert.equal(levels.size, 4, 'Demo should exercise every non-empty graph intensity');
-  const light = [], alpha = [], hues = [];
-  for (const level of [1, 2, 3, 4]) {
-    const [r, g, b, opacity] = levels.get(level);
-    alpha.push(opacity);
-    light.push(0.213 * r + 0.715 * g + 0.072 * b);
-    const max = Math.max(r, g, b), range = max - Math.min(r, g, b);
-    if (range < 5) continue; // White (including translucent white) has no hue.
-    const h = max === r ? (g - b) / range : max === g ? 2 + (b - r) / range : 4 + (r - g) / range;
-    hues.push((h * 60 + 360) % 360);
-  }
-  for (const h of hues) {
-    const delta = Math.abs(h - hues[0]);
-    assert.ok(Math.min(delta, 360 - delta) < 12, 'Graph should use one hue');
-  }
-  const rises = values => values.every((v, i) => i === 0 || v > values[i - 1]);
-  assert.ok(rises(alpha) || rises(light) || rises(light.reverse()), 'Graph strengths should be ordered');
-}
-
 const cases = {
+  'rest-days': async open => restDays(await open()),
   backups: async open => backups(await open()),
   upgrade: async open => upgrade(await open()),
   estimates: async open => estimates(await open('?demo=1')),
@@ -260,6 +347,8 @@ const cases = {
 };
 for (const [width, height] of [[390, 844], [320, 568]]) {
   const size = { width, height };
+  const colorScheme = width === 390 ? 'light' : 'dark';
+  cases['shortcuts-' + colorScheme] = async open => shortcuts(await open('?demo=empty', { ...size, colorScheme }), colorScheme);
   cases['workout-' + width] = async open => workout(await open('', size));
   cases['diary-' + width] = async open => diary(await open('?demo=empty', size));
   cases['moves-' + width] = async open => {
@@ -272,6 +361,7 @@ for (const [width, height] of [[390, 844], [320, 568]]) {
     await layout(page, 'You');
     await tap(page, 'Moves');
     await layout(page, 'Moves');
+    await visible(button(page, /^Leg extension\b/).locator(ui.tileIcon));
     await tap(page, /^Squat\b/);
     await see(page, 'Adjust the figure');
     await layout(page, 'move detail');
