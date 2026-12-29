@@ -1,0 +1,8 @@
+{
+  "name": "burnout-e2e",
+  "private": true,
+  "dependencies": {
+    "playwright-core": "1.61.0",
+    "pngjs": "7.0.0"
+  }
+}

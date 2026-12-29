@@ -54,6 +54,109 @@ jobs:
       - uses: ./.github/actions/ui
         with:
           profile: ${{ inputs.release && 'release' || 'ci' }}
+  browser:
+    needs: ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: webview
+          path: crates/ui/dist
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+      - name: Install headless Chromium
+        working-directory: tests/e2e
+        run: |
+          npm ci --ignore-scripts --no-audit
+          ./node_modules/.bin/playwright-core install --with-deps --only-shell chromium
+      - name: First workout, editor and backups at two phone sizes
+        timeout-minutes: 3
+        run: node tests/e2e/browser.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: browser
+          path: artifacts/browser
+          if-no-files-found: error
+          retention-days: 7
+  android-device:
+    if: ${{ !inputs.release }}
+    needs: ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [debug, release]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      # Set the Rust CI optimization budget before rust-cache hashes CARGO_*
+      # so the two variants restore separate dependency caches.
+      - name: Configure Rust for release smoke
+        if: matrix.variant == 'release'
+        run: |
+          echo CARGO_PROFILE_RELEASE_LTO=false >> "$GITHUB_ENV"
+          echo CARGO_PROFILE_RELEASE_OPT_LEVEL=1 >> "$GITHUB_ENV"
+          echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 >> "$GITHUB_ENV"
+      - uses: ./.github/actions/android
+        with: {target: x86_64}
+      - name: Build x86_64 APK with disposable keys
+        timeout-minutes: 20
+        run: bash tests/e2e/build-android.sh ${{ matrix.variant }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+      - name: Prepare device runner
+        run: |
+          sudo chmod 666 /dev/kvm
+          npm ci --prefix tests/e2e --ignore-scripts --no-audit
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: avd
+        with:
+          path: |
+            ~/.android/avd
+            ~/.android/adb*
+          key: burnout-avd-google-apis-35-x86_64-pixel5-v1
+      - name: Create clean quick boot snapshot
+        if: steps.avd.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        timeout-minutes: 5
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          emulator-boot-timeout: 180
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot-load
+          script: adb shell getprop ro.build.version.sdk
+      - name: Exercise ${{ matrix.variant }} on Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        timeout-minutes: 11
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          force-avd-creation: false
+          emulator-boot-timeout: 180
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot-save
+          script: bash tests/e2e/run-android.sh ${{ matrix.variant }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: android-device-${{ matrix.variant }}
+          path: artifacts/android
+          if-no-files-found: error
+          retention-days: 7
   android:
     if: ${{ !inputs.release }}
     needs: ui
@@ -90,6 +193,7 @@ jobs:
             BURNOUT_STATICLIB="$BURNOUT_STATICLIB" build
           app=build/Build/Products/debug-iphonesimulator/Burnout.app
           test -x "$app/PlugIns/BurnoutWidget.appex/BurnoutWidget"
+          bash "$GITHUB_WORKSPACE/.github/scripts/check-ios-plugin.sh" "$app/Burnout" Externals/debug-iphonesimulator.map
           ditto -c -k --keepParent "$app" Burnout-simulator.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

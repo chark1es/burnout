@@ -1,6 +1,9 @@
 name: Android toolchain
 description: Fetch the WebView distribution and prepare Android packaging
 inputs:
+  target:
+    description: Rust architecture for a single-ABI build
+    default: aarch64
   release:
     description: Build all Android targets
     default: "false"
@@ -21,10 +24,11 @@ runs:
       shell: bash
       env:
         RELEASE: ${{ inputs.release }}
+        TARGET: ${{ inputs.target }}
       run: |
-        targets=(aarch64-linux-android)
+        targets=("$TARGET-linux-android")
         if [[ "$RELEASE" == true ]]; then
-          targets+=(armv7-linux-androideabi i686-linux-android x86_64-linux-android)
+          targets=(aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android)
         fi
         rustup target add "${targets[@]}"
         ndk="$ANDROID_HOME/ndk/29.0.14206865"

@@ -65,4 +65,6 @@ cargo test --locked -p burnout-app --lib
 
 The last two commands need the host's desktop build prerequisites and a built UI. [CI](.github/workflows/ci.yml) also packages an Android APK and an iOS simulator app with its extension. Store signing and over-the-air updates are separate workflows. No credentials are required for a pull request.
 
+Chromium checks the [first workout](docs/USER_STORY.md), editor and backups at two phone sizes. Android emulator jobs check reminders, Back navigation, signed update rollback and the R8 release build. CI keeps screenshots and Android logs for seven days.
+
 Read the [architecture contract](docs/ARCHITECTURE.md), [assumptions](docs/ASSUMPTIONS.md), [release guide](docs/RELEASING.md) and [update policy](docs/OTA.md) before changing storage, permissions or distribution.

@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
+import {
+  adb, attach, back, focus, inApp, input, launch, nativeFind, nativeTap, out, pid,
+  pkg, readData, screenshot, shell, until,
+} from './device.mjs';
+import { updates } from './ota.mjs';
+
+const active = () => readData('workouts/state.json').active;
+const launcher = () => /launcher/i.test(focus());
+const permission = /:id\/permission_allow_button$|^Allow$/;
+
+async function allowNotifications() {
+  await until('Android notification prompt', () => /permissioncontroller/i.test(focus()));
+  screenshot('notification-permission');
+  await nativeTap(permission);
+  await until('notification permission granted', () => inApp() &&
+    /android.permission.POST_NOTIFICATIONS: granted=true/.test(shell('dumpsys', 'package', pkg)));
+}
+
+async function firstSet() {
+  console.log('Logging a set and granting notification permission');
+  await launch();
+  const page = await attach();
+  try {
+    await page.tap(/^Start my first workout/);
+    await page.tap(/^Squat\b/);
+    await page.tap(/^Log set/);
+    await allowNotifications();
+    await page.see(/1 set so far/);
+    const saved = await until('persisted rest timer', () => {
+      const a = active();
+      return a?.timer && a;
+    });
+    assert.equal(saved.workout.sets.length, 1);
+    assert.equal(saved.workout.sets[0].exercise_id, 'squat');
+    assert.equal(saved.timer.duration_secs, 90);
+    screenshot('first-set');
+    return saved;
+  } finally {
+    page.close();
+  }
+}
+
+function reminder() {
+  const records = shell('dumpsys', 'notification', '--noredact').split('NotificationRecord(');
+  const record = records.find(r => r.split('\n')[0].includes(`pkg=${pkg}`) &&
+    r.includes('Rest complete') && r.includes('Ready for your next set?'));
+  if (record) writeFileSync(`${out}/reminder.txt`, record);
+  return record;
+}
+
+async function resume(page, saved) {
+  await page.tap(/^Continue workout/);
+  await page.see(/1 set so far/);
+  await page.see(/01 Squat\s*10 reps/);
+  assert.deepEqual(active(), saved);
+  await until('countdown matching the original deadline', () => page.evaluate(timer => {
+    const text = document.querySelector('[role=timer]')?.textContent;
+    if (!text) return false;
+    const [m, s] = text.split(':').map(Number);
+    const left = timer.duration_secs - (Date.now() - timer.started_at_ms) / 1000;
+    return left > 0 && Math.abs(m * 60 + s - left) < 2;
+  }, saved.timer));
+  screenshot('resumed');
+
+  // Force-stop cancels Android alarms. Log again to schedule a fresh reminder.
+  await page.tap(/^Log set/);
+  await page.see(/2 sets so far/);
+  for (let seconds = 75; seconds >= 15; seconds -= 15) {
+    await page.tap(/^Subtract 15 seconds/);
+    await until(`${seconds}s rest`, () => active().timer.duration_secs === seconds);
+  }
+  console.log('Waiting for a real rest notification while the launcher has focus');
+  input('keyevent', 'HOME');
+  await until('home screen', launcher);
+  assert.ok(!reminder(), 'notification appeared before the rest elapsed');
+  await until('posted Burnout rest notification', reminder, 60000);
+  assert.ok(launcher());
+  screenshot('background-reminder');
+  await launch();
+  await page.see(/Ready for your next set\?/);
+  await page.tap(/^Finish$/);
+  await page.tap(/^Back to Today/);
+  await page.see(/Workout days/);
+}
+
+async function navigation(page, originalPid) {
+  console.log('Testing Android Back after the system share sheet');
+  await page.tap(/^Settings$/);
+  await page.tap(/^Export backup/);
+  await until('system share sheet', () => /ChooserActivity|intentresolver/i.test(focus()));
+  screenshot('share-sheet');
+  await back();
+  await until('Settings after share', inApp);
+  await page.see(/Export backup/);
+  await page.tap(/^Back$/);
+  await page.tap(/^Exercises$/);
+  await page.tap(/^Squat\b/);
+  await page.tap(/^Edit animation/);
+  await page.see(/Add pose/);
+
+  const [x, y, scale] = await page.evaluate(() => {
+    const hand = document.querySelectorAll('.anim-canvas .anim-dot')[4].getBoundingClientRect();
+    return [hand.x + hand.width / 2, hand.y + hand.height / 2, devicePixelRatio];
+  });
+  const px = value => Math.round(value * scale);
+  input('swipe', px(x), px(y), px(x - 15), px(y - 60), 500);
+  await until('a recorded drag', () => page.evaluate(() =>
+    [...document.querySelectorAll('.anim-toolbar button')].some(b => b.innerText === 'Undo' && !b.disabled)));
+  await back();
+  await page.see(/Keep editing/);
+  assert.ok(inApp());
+  await page.evaluate(() => document.querySelector('.anim-confirm').scrollIntoView({ block: 'center' }));
+  screenshot('back-guard');
+  await back();
+  await until('Back dismissed the guard inside the editor', async () => {
+    const text = await page.text();
+    return text.includes('Add pose') && !text.includes('Keep editing');
+  });
+  assert.ok(inApp());
+  await page.tap(/^Save$/);
+  await page.see(/Edit animation/);
+  await back();
+  await page.see(/Recent/i);
+  await back();
+  await page.see(/Workout days/);
+  await back();
+  await until('root Back to launcher', launcher);
+  screenshot('root-back');
+  assert.equal(pid(), originalPid, 'Back killed or restarted Burnout');
+  assertNoCrash();
+}
+
+function assertNoCrash() {
+  const crash = adb(['logcat', '-b', 'crash', '-d']);
+  assert.equal(crash.replace(/^-+ beginning of crash$/gm, '').trim(), '', crash);
+}
+
+async function debug() {
+  const saved = await firstSet();
+  console.log('Force-stopping and resuming the same workout');
+  shell('am', 'force-stop', pkg);
+  const originalPid = await launch();
+  const page = await attach();
+  try {
+    await resume(page, saved);
+    await navigation(page, originalPid);
+  } finally {
+    page.close();
+  }
+  await updates();
+}
+
+async function widget() {
+  // Launcher widget galleries vary between system image revisions.
+  input('keyevent', 'HOME');
+  await until('launcher', launcher);
+  const [, w, h] = shell('wm', 'size').match(/(\d+)x(\d+)/);
+  const x = Math.round(w / 2), y = Math.round(h * 0.46);
+  input('swipe', x, y, x, y, 1200);
+  await nativeTap(/^Widgets$/i);
+  await nativeTap(/^Search/i);
+  input('text', 'Burnout');
+  await until('Burnout in widget gallery', () => nativeFind(/^Burnout$/));
+  input('keyevent', 'ESCAPE');
+  await nativeTap(/^Burnout$/);
+  await nativeTap(/workout history/i);
+  await nativeTap(/^Add\b/i);
+  await until('bound history widget', () => /provider=.*burnout.*HistoryWidget/i.test(shell('dumpsys', 'appwidget')));
+  await until('rendered widget', () => nativeFind(/1 day streak\./i));
+  assert.ok(launcher());
+  screenshot('13-widgets');
+}
+
+function checkPixels(bytes) {
+  // Ignore system bars. Require both text and a light surface in the app.
+  const { width, height, data } = PNG.sync.read(bytes);
+  let light = 0, dark = 0;
+  for (let y = Math.floor(height * 0.12); y < height * 0.88; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const sum = data[i] + data[i + 1] + data[i + 2];
+      if (sum < 300) dark++;
+      if (sum > 600) light++;
+    }
+  }
+  assert.ok(dark > width * height * 0.01 && light > width * height * 0.25,
+    `Blank welcome screen? ${dark} dark and ${light} light pixels`);
+}
+
+async function release() {
+  console.log('Checking R8 release without a debug WebView');
+  const originalPid = await launch();
+  await until('rendered welcome screen', () => nativeFind(/Start my first workout/i), 30000);
+  checkPixels(screenshot('release-welcome'));
+  await nativeTap(/Start my first workout/i);
+  await nativeTap(/^Bent-over row\b/i);
+  await nativeTap(/^Log set/i);
+  // This prompt comes from the Kotlin timerSchedule command. Granting it also
+  // exercises the reflected permission callback and Android AlarmManager.
+  await allowNotifications();
+  await until('scheduled plugin alarm', () => shell('dumpsys', 'alarm').split('\n')
+    .some(line => line.includes(pkg) && line.includes('RestReceiver')));
+  screenshot('release-rest');
+  assert.equal(pid(), originalPid);
+  assert.ok(inApp());
+  const logs = adb(['logcat', '-d', `--pid=${originalPid}`]);
+  assert.doesNotMatch(logs, /ClassNotFound|NoSuchMethod|NoClassDefFoundError/);
+}
+
+if (process.argv[2] === 'debug') {
+  await debug();
+  assertNoCrash();
+  await widget().catch(error => console.warn(`::warning::Optional history widget: ${error.message}`));
+} else {
+  assert.equal(process.argv[2], 'release');
+  await release();
+  assertNoCrash();
+}
