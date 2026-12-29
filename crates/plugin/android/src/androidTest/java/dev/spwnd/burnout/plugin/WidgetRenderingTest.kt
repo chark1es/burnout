@@ -2,6 +2,7 @@ package dev.spwnd.burnout.plugin
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -163,16 +164,22 @@ class WidgetRenderingTest {
         return result
     }
 
-    private fun isInk(color: Int) = Color.alpha(color) > 150 && Color.red(color) < 80 &&
-        Color.green(color) < 80 && Color.blue(color) < 90
+    private val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+        Configuration.UI_MODE_NIGHT_YES
+
+    private fun isInk(color: Int) = Color.alpha(color) > 150 && if (dark)
+        Color.red(color) > 200 && Color.green(color) > 180 && Color.blue(color) > 180
+    else Color.red(color) < 80 && Color.green(color) < 80 && Color.blue(color) < 90
 
     private fun checkToday(bitmap: Bitmap, case: Case, label: String) {
         // These sizes all fit seven full rows. Check the fill and all four edges
-        // of the rightmost Thursday, distinguishing ink from the indigo level.
+        // of the rightmost Thursday, distinguishing ink from the berry cells.
         val pitch = bitmap.height / 7f
         val x = (bitmap.width - pitch / 2).toInt()
         val y = ((if (case.sunday) 4.5f else 3.5f) * pitch).toInt()
-        val fill = if (case.done) 0xE6C767 else 0xDFE2DA
+        val fill = if (dark) {
+            if (case.done) 0x4F1524 else 0x26121A
+        } else if (case.done) 0xF9CCD4 else 0xF1EAEB
         assertEquals("$label today's fill", fill or Color.BLACK, bitmap.getPixel(x, y))
         val radius = (pitch / 2).roundToInt()
         for ((dx, dy) in listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)) {
@@ -203,6 +210,27 @@ class WidgetRenderingTest {
         }
         File(context.filesDir, "$name.png").outputStream().use {
             check(sheet.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+
+    @Test
+    fun graphUsesTheSystemPalette() {
+        check(prefs.edit().putString("snapshot", snapshot(Case("done", 7, true))).commit())
+        for (darkMode in listOf(false, true)) {
+            val config = Configuration(context.resources.configuration)
+            val mask = if (darkMode) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mask
+            val themed = context.createConfigurationContext(config)
+            val views = transported(Widgets.Renderer(themed, today).views(wide, Size(306, 156).options()))
+            onMainThread {
+                val root = views.apply(themed, FrameLayout(themed))
+                val graph = (root.findViewById<ImageView>(R.id.content).drawable as BitmapDrawable).bitmap
+                val pixels = IntArray(graph.width * graph.height)
+                graph.getPixels(pixels, 0, graph.width, 0, 0, graph.width, graph.height)
+                val colors = if (darkMode) listOf(0x26121A, 0x4F1524, 0x8F1D38, 0xDB2D53, 0xFF8DA3)
+                    else listOf(0xF1EAEB, 0xF9CCD4, 0xF08CA0, 0xD81B45, 0x7A0A26)
+                for (color in colors) assertTrue((color or Color.BLACK) in pixels)
+            }
         }
     }
 

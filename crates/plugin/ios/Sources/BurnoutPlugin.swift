@@ -3,6 +3,9 @@ import Tauri
 import UIKit
 import UserNotifications
 import WidgetKit
+import WebKit
+
+private struct Credential: Codable { let token: String? }
 
 private struct Snapshot: Decodable { let snapshot: String }
 private struct Feedback: Decodable { let kind: String }
@@ -10,6 +13,22 @@ private struct Reminder: Decodable {
     let atMs: Int64
     let title: String
     let body: String
+}
+
+// Keep the web view's prefers-color-scheme tied to the phone even when
+// the current screen asks the root controller for contrasting status icons.
+private final class SystemAppearance: UIView {
+    weak var page: WKWebView?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        page?.overrideUserInterfaceStyle = traitCollection.userInterfaceStyle
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        page?.overrideUserInterfaceStyle = traitCollection.userInterfaceStyle
+    }
 }
 
 @objc(BurnoutPlugin)
@@ -35,6 +54,77 @@ final class BurnoutPlugin: Plugin {
             try updates.setResourceValues(attributes)
         } catch {
             NSLog("Could not exclude downloaded updates from backup.")
+        }
+    }
+
+    private var offsetObservation: NSKeyValueObservation?
+    private var themeObservation: NSKeyValueObservation?
+
+    override func load(webview: WKWebView) {
+        DispatchQueue.main.async {
+            webview.allowsBackForwardNavigationGestures = false
+            let scroll = webview.scrollView
+            scroll.bounces = false
+            scroll.isScrollEnabled = false
+            scroll.contentInsetAdjustmentBehavior = .never
+            scroll.automaticallyAdjustsScrollIndicatorInsets = false
+            // WebKit can still pan the root programmatically to reveal a
+            // focused field. The page handles this inside its own scroll areas.
+            self.offsetObservation = scroll.observe(\.contentOffset, options: [.new]) { view, _ in
+                if view.zoomScale == 1 && view.contentOffset != .zero {
+                    view.setContentOffset(.zero, animated: false)
+                }
+            }
+            webview.backgroundColor = UIColor(named: "Ground")
+            webview.isOpaque = false
+            let appearance = SystemAppearance(frame: .zero)
+            appearance.page = webview
+            self.themeObservation = webview.observe(\.themeColor, options: [.initial, .new]) { view, _ in
+                guard let color = view.themeColor else { return }
+                view.backgroundColor = color
+                var brightness: CGFloat = 0
+                if color.getHue(nil, saturation: nil, brightness: &brightness, alpha: nil) {
+                    if let window = view.window {
+                        if appearance.superview !== window { window.insertSubview(appearance, at: 0) }
+                        window.rootViewController?.overrideUserInterfaceStyle = brightness < 0.5 ? .dark : .light
+                    }
+                }
+            }
+        }
+    }
+
+    // No WebView ACL grants for these commands. Only non-contextual calls
+    // from the host may read/write credentials or clear the widget container.
+    @objc func readToken(_ invoke: Invoke) {
+        guard !invoke.isContextual else { return invoke.reject("Unavailable.") }
+        do { invoke.resolve(Credential(token: try Session.read())) }
+        catch { invoke.reject("Could not read the session.") }
+    }
+
+    @objc func storeToken(_ invoke: Invoke) {
+        guard !invoke.isContextual else { return invoke.reject("Unavailable.") }
+        do {
+            let args = try invoke.parseArgs(Credential.self)
+            try Session.write(args.token)
+            invoke.resolve()
+        } catch { invoke.reject("Could not save the session.") }
+    }
+
+    @objc func clearDeviceData(_ invoke: Invoke) {
+        guard !invoke.isContextual else { return invoke.reject("Unavailable.") }
+        guard let defaults = UserDefaults(suiteName: "group.dev.spwnd.burnout") else {
+            return invoke.reject("Widget storage unavailable.")
+        }
+        defaults.removeObject(forKey: "widget_snapshot")
+        DispatchQueue.main.async {
+            self.clearRest()
+            WidgetCenter.shared.reloadTimelines(ofKind: "dev.spwnd.burnout.widget")
+            let files = FileManager.default
+            let exports = files.temporaryDirectory.appendingPathComponent("burnout-exports")
+            do {
+                if files.fileExists(atPath: exports.path) { try files.removeItem(at: exports) }
+                invoke.resolve()
+            } catch { invoke.reject("Could not clear exports.") }
         }
     }
 

@@ -3,7 +3,6 @@ package dev.spwnd.burnout.plugin
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -35,13 +34,13 @@ class HealthRationale : Activity() {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(gap, gap * 2, gap, gap * 2)
-            setBackgroundColor(Color.rgb(236, 238, 232))
+            setBackgroundColor(context.getColor(R.color.widget_ground))
         }
         fun paragraph(content: String, size: Float) {
             column.addView(TextView(this).apply {
                 text = content
                 textSize = size
-                setTextColor(Color.rgb(26, 28, 34))
+                setTextColor(context.getColor(R.color.widget_ink))
                 setPadding(0, 0, 0, gap)
             })
         }

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
 import android.view.HapticFeedbackConstants
 import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
@@ -26,6 +27,48 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var generation = 0
     private var requesting: Int? = null
+
+    // Host-only commands. No corresponding WebView permissions are declared.
+    @Command
+    fun readToken(invoke: Invoke) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val result = JSObject()
+                Session.read(context)?.let { result.put("token", it) }
+                invoke.resolve(result)
+            } catch (_: Exception) { invoke.reject("Could not read the session.") }
+        }
+    }
+
+    @Command
+    fun storeToken(invoke: Invoke) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val args = invoke.getArgs()
+                Session.write(context, if (args.isNull("token")) null else args.getString("token"))
+                invoke.resolve()
+            } catch (_: Exception) { invoke.reject("Could not save the session.") }
+        }
+    }
+
+    @Command
+    fun clearDeviceData(invoke: Invoke) {
+        scope.launch {
+            generation++
+            try {
+                RestReceiver.cancel(context)
+                withContext(Dispatchers.IO) {
+                    Widgets.clear(context)
+                    check(File(context.cacheDir, "exports").deleteRecursively())
+                    // Wry stages camera captures in this app-private directory.
+                    context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)?.listFiles()
+                        ?.filter { it.name.startsWith("JPEG_") && it.extension == "jpg" }
+                        ?.forEach { check(it.delete()) }
+                }
+                invoke.resolve()
+            } catch (_: Exception) { invoke.reject("Could not clear device data.") }
+        }
+    }
 
     @Command
     fun healthStatus(invoke: Invoke) {

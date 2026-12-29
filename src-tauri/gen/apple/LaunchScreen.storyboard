@@ -15,10 +15,10 @@
                             <label opaque="NO" userInteractionEnabled="NO" text="Burnout" textAlignment="center" translatesAutoresizingMaskIntoConstraints="NO" id="B1a-fg-Uc2">
                                 <rect key="frame" x="126" y="424" width="162" height="48"/>
                                 <fontDescription key="fontDescription" type="system" weight="black" pointSize="40"/>
-                                <color key="textColor" red="0.102" green="0.110" blue="0.133" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <color key="textColor" name="Ink"/>
                             </label>
                         </subviews>
-                        <color key="backgroundColor" red="0.9255" green="0.9333" blue="0.9098" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <color key="backgroundColor" name="Ground"/>
                         <constraints>
                             <constraint firstItem="B1a-fg-Uc2" firstAttribute="centerX" secondItem="5EZ-qb-Rvc" secondAttribute="centerX" id="B73-Ox-z26"/>
                             <constraint firstItem="B1a-fg-Uc2" firstAttribute="centerY" secondItem="5EZ-qb-Rvc" secondAttribute="centerY" id="oB4-Af-1iT"/>
@@ -29,4 +29,8 @@
             </objects>
         </scene>
     </scenes>
+    <resources>
+        <namedColor name="Ground"><color red="0.9843" green="0.9725" blue="0.9725" alpha="1" colorSpace="custom" customColorSpace="sRGB"/></namedColor>
+        <namedColor name="Ink"><color red="0.1647" green="0.0392" blue="0.0745" alpha="1" colorSpace="custom" customColorSpace="sRGB"/></namedColor>
+    </resources>
 </document>

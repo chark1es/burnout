@@ -1,7 +1,9 @@
 package dev.spwnd.burnout
 
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.os.SystemClock
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -12,9 +14,11 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 
 class MainActivity : TauriActivity() {
     private var safe = Insets.NONE
+    private var keyboard = 0
     private var page: WebView? = null
     private var backDeadline = 0L
     private val back = object : OnBackPressedCallback(true) {
@@ -53,9 +57,12 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val style = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        }
         installBackHandler()
     }
 
@@ -73,21 +80,49 @@ class MainActivity : TauriActivity() {
         super.onWebViewCreate(webView)
         page = webView
         installBackHandler()
-        webView.setBackgroundColor(Color.rgb(236, 238, 232))
+        webView.setBackgroundColor(getColor(R.color.ground))
         webView.addJavascriptInterface(object {
             @JavascriptInterface
             fun darkSurface(dark: Boolean) {
                 runOnUiThread {
+                    webView.setBackgroundColor(if (dark) Color.rgb(22, 7, 11) else Color.rgb(251, 248, 248))
                     val controller = WindowCompat.getInsetsController(window, webView)
                     controller.isAppearanceLightStatusBars = !dark
                     controller.isAppearanceLightNavigationBars = !dark
                 }
             }
         }, "BurnoutBars")
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
-            safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        fun update(insets: WindowInsetsCompat) {
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            if (safe == bars && keyboard == ime) return
+            safe = bars
+            keyboard = ime
             applyInsets(webView)
-            insets
+        }
+        var animating = false
+        if (Build.VERSION.SDK_INT >= 30) {
+            ViewCompat.setWindowInsetsAnimationCallback(webView, object :
+                WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_STOP) {
+                override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                    if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) animating = true
+                }
+                override fun onProgress(insets: WindowInsetsCompat, running: MutableList<WindowInsetsAnimationCompat>): WindowInsetsCompat {
+                    update(insets)
+                    return WindowInsetsCompat.CONSUMED
+                }
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) {
+                        animating = false
+                        ViewCompat.requestApplyInsets(webView)
+                    }
+                }
+            })
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
+            if (!animating) update(insets)
+            // CSS handles both bars and IME. Don't let Chromium resize again.
+            WindowInsetsCompat.CONSUMED
         }
         webView.post { ViewCompat.requestApplyInsets(webView) }
     }
@@ -104,23 +139,21 @@ class MainActivity : TauriActivity() {
               function install() {
                 const css = document.documentElement.style;
                 css.setProperty('--safe-top', '${safe.top / d}px');
-                css.setProperty('--safe-bottom', '${safe.bottom / d}px');
+                css.setProperty('--safe-bottom', '${if (keyboard > 0) 0f else safe.bottom / d}px');
+                css.setProperty('--keyboard', '${keyboard / d}px');
                 css.setProperty('--safe-left', '${safe.left / d}px');
                 css.setProperty('--safe-right', '${safe.right / d}px');
-                css.setProperty('--top', 'max(12px, var(--safe-top))');
-                css.setProperty('--bottom', 'max(12px, var(--safe-bottom))');
-                css.setProperty('--side', 'max(20px, var(--safe-left), var(--safe-right))');
                 if (window.burnoutBarObserver) return;
                 let last;
                 function update() {
-                  const dark = !!document.querySelector('.shell.dark');
+                  const bars = document.documentElement.dataset.bars;
+                  const dark = bars ? bars === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
                   if (last !== dark) {
-                    css.backgroundColor = dark ? 'var(--iron)' : 'var(--chalk-2)';
                     window.BurnoutBars.darkSurface(last = dark);
                   }
                 }
                 const observer = window.burnoutBarObserver = new MutationObserver(update);
-                observer.observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:['class']});
+                observer.observe(document.documentElement, {attributes:true, attributeFilter:['data-bars']});
                 update();
               }
               if (document.body) install();

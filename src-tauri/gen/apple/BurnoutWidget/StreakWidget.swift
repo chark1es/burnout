@@ -12,6 +12,25 @@ private struct Snapshot: Decodable {
     let streak_by_day: [String: Streak]
     let week_start: String
 
+    static func preview(at date: Date) -> Snapshot {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        var days: [String: Int] = [:]
+        for age in 0..<84 where age < 7 || (age > 8 && age * 5 % 13 < 6) {
+            if let day = calendar.date(byAdding: .day, value: -age, to: date) {
+                days[formatter.string(from: day)] = age % 4 + 1
+            }
+        }
+        return Snapshot(v: 1, days: days,
+                        streak_by_day: [formatter.string(from: date): Streak(n: 7, done: true)],
+                        week_start: "monday")
+    }
+
     static func load() -> Snapshot? {
         guard let raw = UserDefaults(suiteName: "group.dev.spwnd.burnout")?
                   .string(forKey: "widget_snapshot"),
@@ -27,10 +46,13 @@ private struct Entry: TimelineEntry {
 }
 
 private struct StreakProvider: TimelineProvider {
-    func placeholder(in context: Context) -> Entry { Entry(date: Date(), snapshot: nil) }
+    func placeholder(in context: Context) -> Entry {
+        let now = Date()
+        return Entry(date: now, snapshot: Snapshot.preview(at: now))
+    }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(Entry(date: Date(), snapshot: context.isPreview ? nil : Snapshot.load()))
+        completion(context.isPreview ? placeholder(in: context) : Entry(date: Date(), snapshot: Snapshot.load()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
@@ -49,20 +71,26 @@ private struct StreakProvider: TimelineProvider {
     }
 }
 
-private enum Ink {
-    static let chalk = Color(red: 236/255, green: 238/255, blue: 232/255)
-    static let iron = Color(red: 26/255, green: 28/255, blue: 34/255)
-    static let levels = [
-        Color(red: 223/255, green: 226/255, blue: 218/255),
-        Color(red: 230/255, green: 199/255, blue: 103/255),
-        Color(red: 212/255, green: 135/255, blue: 58/255),
-        Color(red: 162/255, green: 59/255, blue: 99/255),
-        Color(red: 52/255, green: 53/255, blue: 138/255)
-    ]
+private struct Palette {
+    let dark: Bool
+    private func color(_ light: Int, _ night: Int) -> Color {
+        let rgb = dark ? night : light
+        return Color(red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255,
+                     blue: Double(rgb & 255) / 255)
+    }
+    var ground: Color { color(0xFBF8F8, 0x16070B) }
+    var ink: Color { color(0x2A0A13, 0xFBEFF1) }
+    var secondary: Color { color(0x75535C, 0xC09AA4) }
+    var levels: [Color] {
+        [color(0xF1EAEB, 0x26121A), color(0xF9CCD4, 0x4F1524),
+         color(0xF08CA0, 0x8F1D38), color(0xD81B45, 0xDB2D53), color(0x7A0A26, 0xFF8DA3)]
+    }
 }
 
 private struct StreakView: View {
     @Environment(\.widgetFamily) var family
+    @Environment(\.colorScheme) var scheme
+    private var palette: Palette { Palette(dark: scheme == .dark) }
     let entry: Entry
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -91,10 +119,10 @@ private struct StreakView: View {
                         let offset = 7 * (column - 11) + index - row
                         let date = calendar.date(byAdding: .day, value: offset, to: entry.date) ?? entry.date
                         let level = entry.snapshot?.days[key(date)] ?? 0
-                        Rectangle()
-                            .fill(offset > 0 ? Color.clear : Ink.levels[min(4, max(0, level))])
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(offset > 0 ? Color.clear : palette.levels[min(4, max(0, level))])
                             .aspectRatio(1, contentMode: .fit)
-                            .overlay(Rectangle().stroke(Ink.iron, lineWidth: offset == 0 ? 1 : 0))
+                            .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous).stroke(palette.ink, lineWidth: offset == 0 ? 1 : 0))
                     }
                 }
             }
@@ -109,18 +137,18 @@ private struct StreakView: View {
                 Text("Burnout").font(.caption.bold())
                 Spacer(minLength: 2)
                 Text(String(streak.n))
-                    .font(.system(size: 48, weight: .black)).monospacedDigit()
+                    .font(.custom("Gabarito-ExtraBold", fixedSize: 54))
                     .lineLimit(1).minimumScaleFactor(0.45)
                 Text("day streak")
                     .font(.subheadline.bold())
                 Spacer(minLength: 2)
                 Text(empty ? "Tap to log your first set" : (streak.done ? "Done today" : "Log a set"))
-                    .font(.caption).lineLimit(2).minimumScaleFactor(0.75)
+                    .font(.caption).foregroundColor(palette.secondary).lineLimit(2).minimumScaleFactor(0.75)
             }
             .frame(maxWidth: family == .systemMedium ? 105 : .infinity, alignment: .leading)
             if family == .systemMedium { graph }
         }
-        .foregroundColor(Ink.iron)
+        .foregroundColor(palette.ink)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
@@ -139,10 +167,10 @@ private struct StreakView: View {
     @ViewBuilder var body: some View {
         if #available(iOS 17, *) {
             content.containerBackground(for: .widget) {
-                if family == .systemSmall || family == .systemMedium { Ink.chalk }
+                if family == .systemSmall || family == .systemMedium { palette.ground }
             }
         } else if family == .systemSmall || family == .systemMedium {
-            content.padding(14).background(Ink.chalk)
+            content.padding(14).background(palette.ground)
         } else {
             content
         }

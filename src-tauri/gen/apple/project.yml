@@ -97,6 +97,10 @@ targets:
     platform: iOS
     sources:
       - path: BurnoutWidget/StreakWidget.swift
+      - path: ../../../crates/plugin/android/src/main/res/font/streak_digits.ttf
+        buildPhase: resources
+      - path: ../../../crates/ui/fonts/gabarito-OFL.txt
+        buildPhase: resources
       - path: BurnoutWidget/PrivacyInfo.xcprivacy
         buildPhase: resources
     settings:

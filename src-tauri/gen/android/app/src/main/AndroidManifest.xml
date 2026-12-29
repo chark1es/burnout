@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:tools="http://schemas.android.com/tools" xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Only the optional signed UI updater needs network access. -->
+    <!-- Accounts and the signed UI updater use network access. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" tools:node="remove"/>
     <!-- Back up only the local workout log for phone changes. The allowlists omit
          WebView data, exports, preferences, caches and downloadable UI bundles. -->
+    <!-- Wry checks resolveActivity before invoking the system camera. -->
+    <queries>
+        <intent><action android:name="android.media.action.IMAGE_CAPTURE"/></intent>
+    </queries>
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"

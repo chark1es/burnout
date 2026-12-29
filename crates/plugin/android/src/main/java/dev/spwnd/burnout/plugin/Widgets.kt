@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.os.Bundle
 import android.view.View
@@ -34,10 +33,13 @@ class DayChanged : BroadcastReceiver() {
 }
 
 internal object Widgets {
-    private val iron = Color.rgb(26, 28, 34)
-    private val secondary = Color.rgb(90, 94, 102)
-    private val levels = intArrayOf(0xDFE2DA, 0xE6C767, 0xD4873A, 0xA23B63, 0x34358A)
     private fun store(context: Context) = context.getSharedPreferences("burnout_widget", 0)
+
+    @Synchronized
+    fun clear(context: Context) {
+        check(store(context).edit().clear().commit())
+        refresh(context)
+    }
 
     @Synchronized
     fun save(context: Context, snapshot: String) {
@@ -100,6 +102,10 @@ internal object Widgets {
 
     private fun draw(context: Context, options: Bundle, wide: Boolean, count: Int, done: Boolean,
                      today: LocalDate, days: JSONObject, sunday: Boolean): Bitmap {
+        val foreground = context.getColor(R.color.widget_ink)
+        val secondary = context.getColor(R.color.widget_secondary)
+        val levels = listOf(R.color.widget_well, R.color.widget_a1, R.color.widget_a2,
+            R.color.widget_a3, R.color.widget_a4).map { context.getColor(it) }
         val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val w = if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH
         val h = if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT
@@ -121,14 +127,14 @@ internal object Widgets {
             }
         val label = "Day streak"
         val message = status(done)
-        val caption = textPaint(R.font.streak_label, iron, label, minOf(17f, height * .24f))
+        val caption = textPaint(R.font.streak_label, foreground, label, minOf(17f, height * .24f))
         val detail = textPaint(R.font.streak_status, secondary, message, 13f)
         val showStatus = height >= 86f && detail.textSize >= 11f
         val gap = minOf(8f, height * .08f)
         val lines = gap + caption.textSize * 1.04f + if (showStatus) 4f + detail.textSize else 0f
         val numeral = count.toString()
-        val digits = textPaint(R.font.streak_digits, iron, numeral, minOf(104f, (height - lines) / .70f))
-        // Anybody's numerals occupy 0.68 em. Center the visible stack without
+        val digits = textPaint(R.font.streak_digits, foreground, numeral, minOf(104f, (height - lines) / .70f))
+        // Gabarito numerals occupy about 0.7 em. Center the visible stack without
         // allocating extra space for the font's unused ascenders and descenders.
         val top = (height - lines - digits.textSize * .70f) / 2
         canvas.drawText(numeral, 0f, top + digits.textSize * .69f, digits)
@@ -144,9 +150,10 @@ internal object Widgets {
             val pitch = minOf(height / 7f, space / 8f).coerceAtLeast(3f)
             val weeks = (space / pitch).toInt().coerceIn(1, 26)
             val side = pitch * .82f
+            val radius = minOf(5f, side * .22f)
             val inset = (pitch - side) / 2
             val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = iron
+                color = foreground
                 style = Paint.Style.STROKE
                 strokeWidth = minOf(2f, pitch * .16f)
             }
@@ -157,10 +164,10 @@ internal object Widgets {
                 if (date > today) continue
                 val x = width - (weeks - col) * pitch + inset
                 val y = (height - pitch * 7) / 2 + row * pitch + inset
-                ink.color = levels[days.optInt(date.toString()).coerceIn(0, 4)] or Color.BLACK
-                canvas.drawRoundRect(x, y, x + side, y + side, 1f, 1f, ink)
+                ink.color = levels[days.optInt(date.toString()).coerceIn(0, 4)]
+                canvas.drawRoundRect(x, y, x + side, y + side, radius, radius, ink)
                 if (date == today) {
-                    canvas.drawRoundRect(x, y, x + side, y + side, 1f, 1f, outline)
+                    canvas.drawRoundRect(x, y, x + side, y + side, radius, radius, outline)
                 }
             }
         }

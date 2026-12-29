@@ -1,0 +1,10 @@
+<resources>
+    <color name="widget_ground">#FBF8F8</color>
+    <color name="widget_ink">#2A0A13</color>
+    <color name="widget_secondary">#75535C</color>
+    <color name="widget_well">#F1EAEB</color>
+    <color name="widget_a1">#F9CCD4</color>
+    <color name="widget_a2">#F08CA0</color>
+    <color name="widget_a3">#D81B45</color>
+    <color name="widget_a4">#7A0A26</color>
+</resources>

@@ -14,10 +14,10 @@ extension BurnoutPlugin {
               !file.filename.contains("/"), !file.filename.contains("\0") else {
             return invoke.reject("Invalid export name.")
         }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("burnout-exports").appendingPathComponent(UUID().uuidString)
         let url = dir.appendingPathComponent(file.filename)
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try file.contents.write(to: url, atomically: true, encoding: .utf8)
         } catch {
             try? FileManager.default.removeItem(at: dir)

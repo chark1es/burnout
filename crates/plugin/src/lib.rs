@@ -56,3 +56,55 @@ pub async fn widget_update<R: Runtime>(app: &AppHandle<R>, snapshot: String) -> 
     let _ = (app, snapshot);
     Ok(())
 }
+
+// These native commands intentionally have no WebView ACL grants. Only Rust's
+// PluginHandle can reach them. Do not propagate native error payloads.
+#[cfg(mobile)]
+async fn private_call<R: Runtime>(
+    app: &AppHandle<R>,
+    command: &'static str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    app.state::<Device<R>>()
+        .0
+        .run_mobile_plugin_async(command, args)
+        .await
+        .map_err(|_| "Could not access private device storage.".to_string())
+}
+
+pub async fn read_token<R: Runtime>(app: &AppHandle<R>) -> Result<Option<String>, String> {
+    #[cfg(mobile)]
+    {
+        let value = private_call(app, "readToken", serde_json::json!({})).await?;
+        Ok(value["token"].as_str().map(str::to_owned))
+    }
+    #[cfg(desktop)]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
+pub async fn store_token<R: Runtime>(
+    app: &AppHandle<R>,
+    token: Option<&str>,
+) -> Result<(), String> {
+    #[cfg(mobile)]
+    private_call(app, "storeToken", serde_json::json!({"token":token})).await?;
+    #[cfg(desktop)]
+    {
+        let _ = app;
+        if token.is_some() {
+            return Err("Secure storage is unavailable.".into());
+        }
+    }
+    Ok(())
+}
+
+pub async fn clear_device_data<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    #[cfg(mobile)]
+    private_call(app, "clearDeviceData", serde_json::json!({})).await?;
+    #[cfg(desktop)]
+    let _ = app;
+    Ok(())
+}

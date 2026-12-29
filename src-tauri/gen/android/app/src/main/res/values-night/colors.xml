@@ -1,0 +1,5 @@
+<resources>
+    <color name="ground">#16070B</color>
+    <color name="action">#FF5273</color>
+    <bool name="light_bars">false</bool>
+</resources>
