@@ -39,9 +39,7 @@ pub(super) fn You(app: App) -> impl IntoView {
             view! { <div class="rows"><button class="row" on:click=move |_| app.push(Route::Account)>
                 <span>{name}<small role="status">{move || app.sync.status.with(account::sync_text)}</small></span>{icon("next")}</button></div> }.into_any()
         } else {
-            view! { <div class="pair">
-                    <button class="btn" on:click=move |_| app.push(Route::SignIn { create: true })>"Create account"</button>
-                    <button class="btn soft" on:click=move |_| app.push(Route::SignIn { create: false })>"Sign in"</button></div>
+            view! { <button class="btn" on:click=move |_| app.push(Route::SignIn)>"Sign in or create an account"</button>
                 <p class="quiet" style="margin-top:8px">"Keeps your data safe and the same on every device."</p> }.into_any()
         })}
         <h2 class="label">"Training"</h2>
@@ -316,52 +314,70 @@ fn pick(app: App) {
         }
     });
 }
-fn install(app: App, next: AppState, save_point: bool) {
-    if app.busy.get_untracked() {
+fn account_copy(app: App) -> RwSignal<bool> {
+    let account = RwSignal::new(app.session.with_untracked(Session::signed_in));
+    spawn_local(async move {
+        if app.sync.owner().await.is_some() {
+            account.try_set(true);
+        }
+    });
+    account
+}
+
+fn install(app: App, mode: Option<ImportMode>) {
+    if app.busy.get_untracked() || app.state.with_untracked(|s| s.active.is_some()) {
         return;
     }
     app.busy.set(true);
+    app.sync.forget();
     spawn_local(async move {
-        let result: Result<(), String> = async {
-            if save_point {
-                let prev = app.state.with_untracked(backend::encode)?;
-                call("save_restore_point", json!({"json":prev})).await?;
-            }
+        let result: Result<AppState, String> = async {
+            let (next, restore) = if let Some(mode) = mode {
+                let next = app
+                    .preview
+                    .with_untracked(|p| {
+                        app.state
+                            .with_untracked(|s| p.as_ref().unwrap().applied(s, mode))
+                    })
+                    .map_err(|e| import_message(&e).to_owned())?;
+                (next, Some(app.state.with_untracked(backend::encode)?))
+            } else {
+                let v = call("load_restore_point", json!({})).await?;
+                let mut next = backend::decode(
+                    "load_restore_point",
+                    v.as_str().ok_or("There’s no earlier copy on this phone.")?,
+                )?;
+                app.state.with_untracked(|s| next.replacing(s));
+                (next, None)
+            };
             let json = backend::encode(&next)?;
-            call("save_state", json!({"json":json})).await?;
-            Ok(())
+            call("save_state", json!({"json":json, "restore":restore})).await?;
+            Ok(next)
         }
         .await;
         app.busy.set(false);
         match result {
             Err(message) => app.error(format!("Your workouts haven’t changed. {message}")),
-            Ok(()) => {
+            Ok(next) => {
                 app.state.set(next);
                 app.unsaved.set(String::new());
                 app.home();
                 app.preview.set(None);
-                app.success(if save_point {
+                app.success(if mode.is_some() {
                     "Backup imported."
                 } else {
                     "Previous workouts restored."
                 })
             }
         }
+        app.sync.soon(app);
     });
 }
 #[component]
 pub(super) fn ImportScreen(app: App) -> impl IntoView {
     let replace = RwSignal::new(false);
-    let apply = move |mode| {
-        let next = app.preview.with_untracked(|p| {
-            app.state
-                .with_untracked(|s| p.as_ref().unwrap().applied(s, mode))
-        });
-        match next {
-            Ok(s) => install(app, s, true),
-            Err(e) => import_error(app, &e),
-        }
-    };
+    let account = account_copy(app);
+    let apply = move |mode| install(app, Some(mode));
     let (exported, version, counts) = app.preview.with_untracked(|p| {
         let p = p.as_ref().unwrap();
         (
@@ -390,7 +406,11 @@ pub(super) fn ImportScreen(app: App) -> impl IntoView {
                 <button class="btn" on:click=move |_| apply(ImportMode::Merge)>"Add to what’s here"</button>
                 <p class="quiet">"Keeps your settings and your version of anything that’s in both."</p>
                 {move || if replace.get() {
-                    view! { <p style="margin-top:14px">"This replaces everything on this phone. You can undo it under Export and import."</p>
+                    view! { <p style="margin-top:14px">{move || if account.get() {
+                        "This replaces what’s on this phone. Anything else in your account stays there and comes back when it syncs."
+                    } else {
+                        "This replaces everything on this phone. You can undo it under Export and import."
+                    }}</p>
                         <button class="btn soft" on:click=move |_| apply(ImportMode::Replace)>"Yes, replace everything"</button>
                         <button class="quiet-btn" on:click=move |_| replace.set(false)>"Cancel"</button> }.into_any()
                 } else {
@@ -402,24 +422,16 @@ pub(super) fn ImportScreen(app: App) -> impl IntoView {
 }
 #[component]
 pub(super) fn Restore(app: App) -> impl IntoView {
-    let restore = move |_| {
-        spawn_local(async move {
-            let result = call("load_restore_point", json!({})).await.and_then(|v| {
-                backend::decode(
-                    "load_restore_point",
-                    v.as_str().ok_or("There’s no earlier copy on this phone.")?,
-                )
-            });
-            match result {
-                Ok(s) => install(app, s, false),
-                Err(message) => app.error(message),
-            }
-        })
-    };
+    let account = account_copy(app);
+    let restore = move |_| install(app, None);
     view! {
         <Screen app title="Undo import">
             <h1 style="margin-top:6px">"Undo the last import?"</h1>
-            <p style="margin-top:12px">"This brings back everything as it was just before the import. Anything you logged since then is removed."</p>
+            <p style="margin-top:12px">{move || if account.get() {
+                "This restores the copy from before the import. Anything else in your account comes back when it syncs. You’ll lose any new changes that haven’t synced."
+            } else {
+                "This brings back everything as it was just before the import. Anything you logged since then is removed."
+            }}</p>
             <div class="stack" style="margin-top:24px">
                 <button class="btn" on:click=restore>"Undo import"</button>
                 <button class="btn soft" on:click=move |_| app.back()>"Keep things as they are"</button>

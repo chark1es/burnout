@@ -26,16 +26,15 @@ pub fn FigurePlayer(
     }
 }
 
-/// A navigation host can ask whether Back was handled by the editor.
-/// Clear the guard before leaving via the explicit save or discard callbacks.
-pub type BackGuard = RwSignal<Option<Callback<(), bool>>>;
+/// A layer reports unsaved changes. The navigation host asks before discarding.
+pub type BackGuard = ArcRwSignal<Option<Callback<(), bool>>>;
 
 #[component]
 pub fn AnimationEditor(
     initial: Animation,
     #[prop(into)] on_save: Callback<Animation>,
     #[prop(into)] on_cancel: Callback<()>,
-    #[prop(optional)] back_guard: Option<BackGuard>,
+    back_guard: BackGuard,
 ) -> impl IntoView {
     edit::editor(initial, on_save, on_cancel, back_guard)
 }

@@ -1,16 +1,75 @@
-//! Local deterministic OpenRouter stand-in. No request contents are logged.
+//! Local OpenRouter and Resend stand-ins. No request contents are logged.
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path},
-    http::StatusCode,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::post,
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+type Inbox = Arc<Mutex<VecDeque<Value>>>;
+
+#[derive(serde::Deserialize)]
+struct Filter {
+    to: Option<String>,
+}
+
+async fn list(State(inbox): State<Inbox>, Query(filter): Query<Filter>) -> Json<Vec<Value>> {
+    Json(
+        inbox
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|item| filter.to.as_ref().is_none_or(|to| item["to"] == *to))
+            .cloned()
+            .collect(),
+    )
+}
+
+async fn email(
+    State(inbox): State<Inbox>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    if headers
+        .get("authorization")
+        .is_none_or(|v| v != "Bearer fake")
+        || headers.get("user-agent").is_none_or(|v| v.is_empty())
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let to = if body["to"].is_array() {
+        &body["to"][0]
+    } else {
+        &body["to"]
+    };
+    if headers.get("idempotency-key").is_none_or(|v| v.is_empty())
+        || to.as_str().is_none_or(str::is_empty)
+        || ["from", "subject", "text", "html"]
+            .iter()
+            .any(|k| body[*k].as_str().is_none_or(str::is_empty))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut inbox = inbox.lock().unwrap();
+    inbox.push_front(json!({"to": to, "subject": body["subject"], "text": body["text"]}));
+    inbox.truncate(100);
+    Ok(Json(json!({"id": uuid::Uuid::new_v4().to_string()})))
+}
 
 pub fn router() -> Router {
     Router::new()
         .route("/{mode}/chat/completions", post(reply))
+        .route(
+            "/emails",
+            post(email).get(list).layer(DefaultBodyLimit::max(16384)),
+        )
+        .with_state(Inbox::default())
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
 }
 async fn reply(Path(mode): Path<String>, Json(body): Json<Value>) -> (StatusCode, Json<Value>) {

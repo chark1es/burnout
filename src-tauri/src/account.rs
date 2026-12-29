@@ -12,7 +12,6 @@ const RESPONSE: &str = "Could not read the server response.";
 
 static CLIENT: LazyLock<Result<Client>> = LazyLock::new(|| {
     Client::builder()
-        .use_rustls_tls()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(75))
@@ -73,9 +72,21 @@ pub struct Account(Mutex<Session>);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    Code,
     Login,
     Logout,
     Request,
+}
+
+fn action(method: &Method, path: &str) -> Action {
+    match (method.as_str(), path) {
+        ("POST", "/v1/auth/code") => Action::Code,
+        ("POST", "/v1/auth/verify") => Action::Login,
+        ("POST", "/v1/auth/logout" | "/v1/auth/logout-all") | ("DELETE", "/v1/me") => {
+            Action::Logout
+        }
+        _ => Action::Request,
+    }
 }
 
 impl Account {
@@ -89,13 +100,12 @@ impl Account {
             let mut session = self.0.lock().await;
             // The newest login/logout attempt supersedes any earlier one,
             // regardless of the order in which the network replies arrive.
-            if action != Action::Request {
+            if matches!(action, Action::Login | Action::Logout) {
                 session.generation += 1;
             }
-            let token = if action == Action::Login {
-                None
-            } else {
-                session.token(store).await?.map(str::to_owned)
+            let token = match action {
+                Action::Code | Action::Login => None,
+                Action::Request | Action::Logout => session.token(store).await?.map(str::to_owned),
             };
             (session.generation, token)
         };
@@ -217,18 +227,7 @@ pub async fn account_request(
         "DELETE" => Method::DELETE,
         _ => return Err("Unsupported account method.".into()),
     };
-    let login =
-        method == Method::POST && matches!(url.path(), "/v1/auth/login" | "/v1/auth/register");
-    let logout = (method == Method::POST
-        && matches!(url.path(), "/v1/auth/logout" | "/v1/auth/logout-all"))
-        || (method == Method::DELETE && url.path() == "/v1/me");
-    let action = if login {
-        Action::Login
-    } else if logout {
-        Action::Logout
-    } else {
-        Action::Request
-    };
+    let action = action(&method, url.path());
     account
         .exchange(&app, action, |token| send_request(method, url, body, token))
         .await
@@ -278,16 +277,16 @@ async fn send_request(
 }
 
 #[tauri::command]
-pub async fn wipe_account_data(app: AppHandle) -> Result<()> {
+pub async fn wipe_account_data(app: AppHandle) -> Result<Value> {
     let account = app.state::<Account>();
     let mut session = account.0.lock().await;
     let saves = app.state::<crate::Saves>();
     let _guard = saves.0.lock().await;
-    let token = session.forget(&app).await;
     let dir = crate::directory(&app)?;
-    let device = tauri_plugin_burnout::clear_device_data(&app).await;
+    session.forget(&app).await?;
     crate::blocking(move || crate::storage::wipe(&dir)).await?;
-    token.and(device)
+    let cleanup = tauri_plugin_burnout::clear_device_data(&app).await.is_ok();
+    Ok(json!({ "cleanup": cleanup }))
 }
 
 #[cfg(test)]
@@ -336,6 +335,43 @@ mod tests {
 
     fn signed_out() -> (u16, Value) {
         (401, json!({"error":{"code":"signed_out"}}))
+    }
+
+    #[test]
+    fn requesting_a_code_is_anonymous_and_leaves_pending_requests_alone() {
+        block_on(async {
+            for (path, reply, expected) in [
+                ("/v1/me/delete-code", (200, json!({})), Some("previous")),
+                ("/v1/auth/verify", login_reply("new"), Some("test-new")),
+                ("/v1/auth/logout", (204, Value::Null), None),
+            ] {
+                let account = Account::default();
+                let store = FakeStore::default();
+                store.saved.replace(Some("previous".into()));
+                account
+                    .exchange(&store, action(&Method::POST, path), async |token| {
+                        let authenticated = path != "/v1/auth/verify";
+                        assert_eq!(token.as_deref(), authenticated.then_some("previous"));
+                        let code = action(&Method::POST, "/v1/auth/code");
+                        let sent = account
+                            .exchange(&store, code, async |token| {
+                                assert!(token.is_none());
+                                Ok((200, json!({"challenge":"abc", "token":"unexpected"})))
+                            })
+                            .await?;
+                        assert_eq!(sent["body"], json!({"challenge":"abc"}));
+                        account
+                            .exchange(&store, code, |_| async { Ok(signed_out()) })
+                            .await?;
+                        assert_eq!(store.saved.borrow().as_deref(), Some("previous"));
+                        assert_eq!(store.reads.get(), usize::from(authenticated));
+                        Ok(reply)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(store.saved.borrow().as_deref(), expected);
+            }
+        })
     }
 
     #[test]

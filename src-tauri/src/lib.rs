@@ -76,12 +76,12 @@ async fn save_restore_point(app: AppHandle, json: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn save_state(app: AppHandle, json: String) -> Result<()> {
+async fn save_state(app: AppHandle, json: String, restore: Option<String>) -> Result<()> {
     let saves = app.state::<Saves>();
     let _guard = saves.0.lock().await;
     let handle = app.clone();
     let snapshot = blocking(move || {
-        let state = storage::save(&directory(&handle)?, STATE, &json)?;
+        let state = storage::save_state(&directory(&handle)?, &json, restore.as_deref())?;
         snapshot(&state)
     })
     .await?;

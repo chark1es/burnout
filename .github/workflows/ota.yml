@@ -1,5 +1,8 @@
 name: Publish UI update
 on:
+  # git tag -a ui-v1.0.1 -m "What changed, in words people will read"
+  push:
+    tags: ['ui-v*']
   workflow_dispatch:
     inputs:
       version:
@@ -10,49 +13,98 @@ on:
         description: User-visible release notes
         required: true
         type: string
-      min_host_api:
-        required: true
-        type: string
-        description: Minimum host API
-        default: "2"
-      schema_version:
-        required: true
-        type: string
-        description: Exact app data schema
-        default: "2"
 
 permissions:
   contents: read
 concurrency:
   group: ota-publish
   cancel-in-progress: false
+  queue: max
 jobs:
-  bundle:
+  details:
     runs-on: ubuntu-24.04
-    environment: ota
-    timeout-minutes: 30
-    env:
-      MANIFEST: ${{ vars.BURNOUT_OTA_URL }}
-      PUBLIC_KEY: ${{ vars.BURNOUT_OTA_PUBKEY }}
-      VERSION: ${{ inputs.version }}
+    timeout-minutes: 3
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      notes: ${{ steps.read.outputs.notes }}
+      api: ${{ steps.read.outputs.api }}
+      schema: ${{ steps.read.outputs.schema }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: {persist-credentials: false}
-      - uses: ./.github/actions/ui
-      - name: Prepare the signing tool and destination
+      - name: Read the version, notes and compatibility
+        id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST: ${{ vars.BURNOUT_OTA_URL }}
+          PUBLIC_KEY: ${{ vars.BURNOUT_OTA_PUBKEY }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.notes }}
         run: |
-          [[ "$MANIFEST" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._-]+)*/manifest\.json$ ]]
-          [[ "$PUBLIC_KEY" =~ ^[a-fA-F0-9]{64}$ ]]
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          stop() { echo "::error::$1"; exit 1; }
+          [[ "$MANIFEST" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._-]+)*/manifest\.json$ ]] ||
+            stop 'Set the BURNOUT_OTA_URL variable to the https address of manifest.json. See docs/OTA.md.'
+          [[ "$PUBLIC_KEY" =~ ^[a-fA-F0-9]{64}$ ]] || stop 'Set the BURNOUT_OTA_PUBKEY variable. See docs/OTA.md.'
+          if grep -n '\[OWNER:' docs/PRIVACY.md; then
+            stop 'Fill in the [OWNER: ...] entries in docs/PRIVACY.md. The app shows this text.'
+          fi
+          version=$INPUT_VERSION notes=$INPUT_NOTES
+          if [[ "$GITHUB_REF" == refs/tags/ui-v* && -z "$version" ]]; then
+            version=${GITHUB_REF_NAME#ui-v}
+            read -r kind sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object|"\(.type) \(.sha)"')
+            [[ "$kind" == tag ]] || stop 'Use an annotated tag. Its message becomes the notes people see: git tag -a ui-v1.0.1 -m "Notes"'
+            notes=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message)
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop 'The version must look like 1.0.1.'
+          [[ -n "$notes" ]] || stop 'Write notes for this update.'
+          newest() { printf '%s\n' "$@" | sort -V | tail -1; }
+          app=$(jq -r .version src-tauri/tauri.conf.json)
+          [[ "$version" != "$app" && "$(newest "$version" "$app")" == "$version" ]] ||
+            stop "Version $version must be higher than the app's own version $app."
+          # The bundle needs exactly the app and data versions it was built beside.
+          api=$(sed -nE 's/^pub\(crate\) const HOST_API: u32 = ([0-9]+);$/\1/p' src-tauri/src/ota.rs)
+          schema=$(sed -nE 's/^pub const SCHEMA_VERSION: u32 = ([0-9]+);$/\1/p' crates/core/src/lib.rs)
+          [[ "$api" =~ ^[0-9]+$ && "$schema" =~ ^[0-9]+$ ]] || stop 'Cannot read HOST_API or SCHEMA_VERSION.'
+          mark=$(openssl rand -hex 16)
+          {
+            echo "version=$version"
+            echo "api=$api"
+            echo "schema=$schema"
+            printf 'notes<<%s\n%s\n%s\n' "$mark" "$notes" "$mark"
+          } >> "$GITHUB_OUTPUT"
+  # The same checks as a store release. They leave the exact files to publish.
+  checks:
+    needs: details
+    uses: ./.github/workflows/ci.yml
+    with: {release: true}
+  publish:
+    needs: [details, checks]
+    runs-on: ubuntu-24.04
+    environment: ota
+    timeout-minutes: 15
+    env:
+      MANIFEST: ${{ vars.BURNOUT_OTA_URL }}
+      PUBLIC_KEY: ${{ vars.BURNOUT_OTA_PUBKEY }}
+      VERSION: ${{ needs.details.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: webview
+          path: crates/ui/dist
+      - name: Prepare the signing tool
+        run: |
           echo "BUNDLE=${MANIFEST%/*}/bundle-$VERSION.zip" >> "$GITHUB_ENV"
           sudo apt-get install -y --no-install-recommends python3-cryptography
           cargo build --locked --profile ci -p burnout-ota-tool --bin burnout-ota-tool
       - name: Sign the manifest and check the public key
         env:
           PRIVATE_KEY: ${{ secrets.BURNOUT_OTA_PRIVATE_KEY }}
-          API: ${{ inputs.min_host_api }}
-          SCHEMA: ${{ inputs.schema_version }}
-          NOTES: ${{ inputs.notes }}
+          API: ${{ needs.details.outputs.api }}
+          SCHEMA: ${{ needs.details.outputs.schema }}
+          NOTES: ${{ needs.details.outputs.notes }}
         run: |
           umask 077
           seed=$(mktemp)
@@ -73,16 +125,28 @@ jobs:
           name: signed-ui
           path: artifacts/ota/
           if-no-files-found: error
-      - name: Publish the immutable ZIP first and replace the manifest last
+      - name: Publish the ZIP first and replace the manifest last
         env:
           TOKEN: ${{ secrets.BURNOUT_OTA_UPLOAD_TOKEN }}
         run: |
-          put() {
-            local status
-            status=$(curl --silent --show-error --fail --proto '=https' --max-time 120 \
-              -H "Authorization: Bearer ${TOKEN:?}" -o /dev/null -w '%{http_code}' "$@")
-            [[ "$status" == 2?? ]]
-          }
-          put -H 'If-None-Match: *' -H 'Content-Type: application/zip' -T artifacts/ota/bundle.zip "$BUNDLE"
-          curl -fsS --proto '=https' --max-time 120 "$BUNDLE" | cmp artifacts/ota/bundle.zip -
-          put -H 'Cache-Control: no-cache' -H 'Content-Type: application/json' -T artifacts/ota/manifest.json "$MANIFEST"
+          stop() { echo "::error::$1"; exit 1; }
+          web() { curl --silent --show-error --proto '=https' --max-time 120 "$@"; }
+          put() { web -H "Authorization: Bearer ${TOKEN:?}" -o /dev/null -w '%{http_code}' "$@"; }
+          status=$(web -o live.json -w '%{http_code}' "$MANIFEST")
+          case "$status" in
+            404) ;;
+            200)
+              live=$(jq -er .ui_version live.json)
+              if [[ "$live" == "$VERSION" || "$(printf '%s\n' "$live" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]]; then
+                stop "Version $live is already published. Choose a higher one than $live."
+              fi ;;
+            *) stop "Reading the current manifest gave HTTP $status." ;;
+          esac
+          status=$(put -H 'If-None-Match: *' -H 'Content-Type: application/zip' -T artifacts/ota/bundle.zip "$BUNDLE")
+          # 412 is a second try after the manifest failed. The files must match.
+          [[ "$status" == 2?? || "$status" == 412 ]] || stop "Uploading the bundle gave HTTP $status."
+          web --fail "$BUNDLE" | cmp artifacts/ota/bundle.zip - ||
+            stop "The published bundle differs from this build. Publish a higher version."
+          status=$(put -H 'Cache-Control: no-cache' -H 'Content-Type: application/json' -T artifacts/ota/manifest.json "$MANIFEST")
+          [[ "$status" == 2?? ]] || stop "Uploading the manifest gave HTTP $status."
+          web --fail "$MANIFEST" | cmp artifacts/ota/manifest.json -

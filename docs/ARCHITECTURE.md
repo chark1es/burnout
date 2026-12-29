@@ -1,6 +1,6 @@
 # Burnout architecture
 
-Bundle id `dev.spwnd.burnout`. App name `Burnout`. Workout tracker for beginners.
+Bundle id `dev.spwnd.burnout`. App name `Burnout`. Workout log and food diary for beginners. See [the redesign contract](REDESIGN.md) for the current screens, data model and HTTP API.
 
 ## Framework choice
 
@@ -19,13 +19,21 @@ Bundle id `dev.spwnd.burnout`. App name `Burnout`. Workout tracker for beginners
 crates/anim      pure Rust: figure model, poses, interpolation, validation, starter animations
 crates/anim-ui   Leptos: <FigurePlayer>, <AnimationEditor>
 crates/core      pure Rust: state, actions, streaks, timer, stats, import/export, widget snapshot (re-exports anim)
+crates/api       shared HTTP request and response types
+server           Rust service for accounts, email codes via Resend, sync and estimates
 crates/ui        Leptos app (Trunk), all screens, the Backend bridge (Tauri or browser)
 crates/plugin    tauri-plugin-burnout: Rust bridge + android/ (Kotlin) + ios/ (Swift): health, widgets, timer notification, share/pick, haptics
-src-tauri        Tauri host: persistence, OTA, commands, gen/android, gen/apple
+src-tauri        Tauri host: persistence, session storage, OTA, commands, gen/android, gen/apple
 ```
 
-All business logic is in `core`/`anim`. Swift/Kotlin only call platform APIs and draw widgets from a precomputed snapshot.
+Workout, food and animation logic lives in `core` and `anim`. Swift/Kotlin only call platform APIs and draw widgets from a precomputed snapshot.
 `core` and `anim` never read the clock, never do I/O, and must compile for wasm32 and native. Time is always a parameter.
+
+## Account sessions
+
+The same email form handles first and returning sign-ins. The server sends an 8-digit code through Resend. The UI keeps the email, challenge and deadlines on the requesting device so the form survives a restart. Verification creates the account on first use. Account deletion requires a signed-in request for a separate code and explicit confirmation.
+
+The browser uses a same-origin HttpOnly cookie. On mobile, the Rust host requests and verifies sign-in codes without a bearer token. Requests for deletion codes use the current session. Only successful verification installs a new session in protected storage. The host removes the top-level token from replies before they reach the WebView. Requesting a code leaves the current session and pending requests alone.
 
 ## Domain model (crates/core)
 
@@ -122,7 +130,7 @@ pub fn starters() -> Vec<Animation>; // ids "starter-squat", ...
 - **Motion**: 120-240 ms, `cubic-bezier(.2,.9,.2,1)`, only transform/opacity/font-variation. Honour `prefers-reduced-motion`.
 - **Words**: plain, short, sentence case, no jargon ("Weight", "Reps", "Rest", "Log set"). Never "PR", "RPE", "volume"; say "Your best".
 
-## Screens (two tabs: Today, Exercises; gear for Settings)
+## Original offline screens (version 1)
 
 1. **First launch**: one screen, kg/lb choice (guessed from locale) and "Start my first workout". No account, no permission prompts.
 2. **Today**: streak numeral, contribution graph (weekday rows, scrolls to newest, tappable cells, legend "Fewer sets / More sets"), Start/Continue workout slab. Tap the streak for the plain-language rule and the rest-day setting. Tap a day for its sheet: sets by exercise, duration, health numbers if any, edit/delete.

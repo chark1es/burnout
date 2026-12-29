@@ -4,8 +4,10 @@ pub mod db;
 pub mod entitlements;
 mod error;
 pub mod fake;
+mod mail;
 mod nutrition;
 mod sync;
+mod updates;
 
 use axum::{
     Json, Router,
@@ -29,15 +31,14 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct App(Arc<Shared>);
-const MAIL_SLOTS: u32 = 8;
 
 pub struct Shared {
     db: PgPool,
     cfg: config::Settings,
     client: reqwest::Client,
-    dummy: String,
     cpu: Arc<Semaphore>,
-    mail: Arc<Semaphore>,
+    mail: Semaphore,
+    update_slots: Arc<Semaphore>,
     sync_slots: Semaphore,
     estimate_slots: Semaphore,
     requests: AtomicU64,
@@ -54,9 +55,6 @@ impl App {
     pub async fn new(db: PgPool, cfg: config::Settings) -> anyhow::Result<Self> {
         db::check_role(&db).await?;
         let cpu = Arc::new(Semaphore::new(2));
-        let dummy = auth::hash(cpu.clone(), "unused login placeholder".into())
-            .await
-            .map_err(|_| anyhow::anyhow!("Cannot initialize Argon2"))?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(cfg.timeout)
@@ -65,25 +63,20 @@ impl App {
             db,
             cfg,
             client,
-            dummy,
             cpu,
-            mail: Arc::new(Semaphore::new(MAIL_SLOTS as usize)),
+            mail: Semaphore::new(8),
+            update_slots: Arc::new(Semaphore::new(2)),
             sync_slots: Semaphore::new(4),
             estimate_slots: Semaphore::new(16),
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
         })))
     }
-    pub async fn drain_mail(&self) {
-        let _ =
-            tokio::time::timeout(Duration::from_secs(12), self.mail.acquire_many(MAIL_SLOTS)).await;
-    }
-
     pub fn router(&self) -> Router {
         let protected = Router::new()
             .route("/auth/logout", post(auth::logout))
             .route("/auth/logout-all", post(auth::logout_all))
-            .route("/auth/password", post(auth::password))
+            .route("/me/delete-code", post(auth::delete_code))
             .route("/me", get(auth::me).delete(auth::delete))
             .route(
                 "/sync",
@@ -101,13 +94,14 @@ impl App {
             ));
         let v1 = protected
             .route("/config", get(configuration))
-            .route("/auth/register", post(auth::register))
-            .route("/auth/login", post(auth::login))
-            .route("/auth/reset/request", post(auth::request_reset))
-            .route("/auth/reset/confirm", post(auth::confirm_reset))
+            .route("/auth/code", post(auth::code))
+            .route("/auth/verify", post(auth::verify))
             .route_layer(middleware::from_fn_with_state(self.clone(), auth::client));
-        Router::new()
-            .nest("/v1", v1)
+        let mut router = Router::new().nest("/v1", v1);
+        if self.cfg.ota_token.is_some() {
+            router = router.route("/updates/{name}", get(updates::get).put(updates::put));
+        }
+        router
             .fallback(|| async { Error(ErrorCode::NotFound, "No such endpoint.", None) })
             .method_not_allowed_fallback(|| async {
                 Error(
@@ -150,7 +144,7 @@ impl App {
 async fn configuration(State(app): State<App>) -> Json<Config> {
     Json(Config {
         min_client: burnout_api::CLIENT_VERSION,
-        password_reset: app.cfg.smtp.is_some(),
+        sign_in: app.cfg.mail.is_some(),
         estimates: app.cfg.key.is_some(),
     })
 }
@@ -159,7 +153,11 @@ async fn observe(State(app): State<App>, req: Request, next: Next) -> Response {
     let id = Uuid::new_v4().to_string();
     let path = req.extensions().get::<MatchedPath>().cloned();
     let start = Instant::now();
-    let timeout = app.cfg.timeout * 2 + Duration::from_secs(20);
+    let timeout = if req.uri().path().starts_with("/updates/") {
+        Duration::from_secs(120)
+    } else {
+        app.cfg.timeout * 2 + Duration::from_secs(20)
+    };
     let mut res = tokio::time::timeout(timeout, next.run(req))
         .await
         .unwrap_or_else(|_| Error(ErrorCode::Timeout, "Request timed out.", None).into_response());
@@ -171,7 +169,8 @@ async fn observe(State(app): State<App>, req: Request, next: Next) -> Response {
     res.headers_mut()
         .insert("x-request-id", id.parse().unwrap());
     res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     res
 }
 

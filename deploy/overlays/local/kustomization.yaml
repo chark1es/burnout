@@ -6,6 +6,7 @@ configMapGenerator:
     behavior: merge
     literals:
       - TRUSTED_PROXIES=0
+      - RESEND_BASE_URL=http://fake:8080
       - OPENROUTER_BASE_URL=http://fake:8080/ok
   - name: postgres-bootstrap
     files: [init.sql]
@@ -14,6 +15,9 @@ secretGenerator:
     literals:
       - DATABASE_URL=postgres://burnout_app:local-app@postgres/burnout
       - OPENROUTER_API_KEY=fake
+      - RESEND_API_KEY=fake
+      - EMAIL_FROM=signin@example.org
+      - OTA_UPLOAD_TOKEN=public-development-upload-token-only
   - name: burnout-migrator
     literals:
       - DATABASE_URL=postgres://postgres:local-owner@postgres/burnout

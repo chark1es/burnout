@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { backup, legacy, migrated } from './legacy.mjs';
+import { backup, deviceSettings, legacy, migrated } from './legacy.mjs';
 import { addFood, button, checkKeyboard, compose, field, food, guest, layout, see, start, state, suite, tap, top, visible } from './web.mjs';
 import { day, meal, send, streak, theme, ui } from './selectors.mjs';
 import { gestures, editor } from './touch.mjs';
@@ -145,16 +145,35 @@ async function restDays(page) {
   await visible(button(page, '0 day streak'));
 }
 
+async function signIn(page) {
+  await top(page).getByLabel('Email').fill('sam@example.com');
+  await tap(page, 'Email me a code');
+  await see(page, 'We sent an 8-digit code to sam@example.com.');
+  const countdown = button(page, /^Send a new code in \d+ s$/);
+  assert.ok(await countdown.isDisabled());
+  await page.clock.setFixedTime(await page.evaluate(() => Date.now() + 31000));
+  await tap(page, 'Send a new code');
+  await visible(countdown);
+  await page.reload();
+  const code = top(page).locator(ui.code);
+  await code.fill('00000000');
+  await see(page, 'That code didn’t work. Check it, or send a new one.');
+  assert.equal(await code.inputValue(), '');
+  await code.fill('01234567');
+  await visible(button(page, 'Pick another move'));
+  assert.equal(await page.evaluate(() => localStorage.getItem('burnout.pending-code')), null);
+}
+
 async function diary(page) {
-  await visible(button(page, 'Create account'));
-  await visible(top(page).getByLabel('Email'));
-  await visible(top(page).locator(ui.password));
+  await visible(button(page, 'Email me a code'));
   await layout(page, 'account welcome');
-  await tap(page, 'I already have an account');
-  await visible(button(page, 'Sign in'));
-  await layout(page, 'welcome sign in');
-  await tap(page, 'Create an account instead');
-  await visible(button(page, 'Create account'));
+  await top(page).getByLabel('Email').fill('sam@example.com');
+  await tap(page, 'Email me a code');
+  await visible(top(page).locator(ui.code));
+  await visible(button(page, 'Continue'));
+  await layout(page, 'welcome code');
+  await tap(page, 'Use a different email');
+  await visible(button(page, 'Email me a code'));
   await guest(page);
   await tap(page, 'Food');
   await visible(button(page, 'Estimate for me'));
@@ -287,7 +306,10 @@ async function backups(page) {
   assert.equal(file.format, 'burnout-export');
   assert.equal(file.version, 2);
   const before = await state(page);
-  for (const key of ['workouts', 'settings', 'foods', 'exercises']) assert.deepEqual(file.data[key], before[key]);
+  for (const key of ['workouts', 'foods', 'exercises']) assert.deepEqual(file.data[key], before[key]);
+  const device = Object.fromEntries(deviceSettings.map(key => [key, before.settings[key]]));
+  assert.deepEqual({ ...file.data.settings, ...device }, before.settings);
+  for (const key of deviceSettings) assert.ok(!(key in file.data.settings), key + ' belongs to one phone');
   assert.deepEqual(file.data.animations.map(a => a.id), before.animations.map(a => a.id));
   const upload = async buffer => {
     const [picker] = await Promise.all([page.waitForEvent('filechooser'), tap(page, 'Import a file')]);
@@ -302,7 +324,7 @@ async function backups(page) {
   await tap(page, 'Replace everything instead');
   await tap(page, 'Yes, replace everything');
   await visible(page.getByText('Backup imported.'));
-  migrated(await state(page));
+  migrated(await state(page), device);
   await page.reload();
   await see(page, 'Legacy curl');
   await data(page);
@@ -338,6 +360,7 @@ async function upgrade(page) {
 }
 
 const cases = {
+  'sign-in': async open => signIn(await open('?demo=empty')),
   'rest-days': async open => restDays(await open()),
   backups: async open => backups(await open()),
   upgrade: async open => upgrade(await open()),

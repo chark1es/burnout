@@ -5,7 +5,7 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
-    fn native() -> bool;
+    pub(crate) fn native() -> bool;
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
     fn demo() -> String;
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
@@ -195,6 +195,7 @@ pub async fn plugin(name: &str, args: Value) -> Result<Value, String> {
     call(&format!("plugin:burnout|{name}"), args).await
 }
 pub fn encode(state: &AppState) -> Result<String, String> {
+    validate(state)?;
     serde_json::to_string(state).map_err(|e| failure("save_state", e))
 }
 pub fn decode(command: &str, data: &str) -> Result<AppState, String> {

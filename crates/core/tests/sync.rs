@@ -1,6 +1,9 @@
-use burnout_api::{Change, Kind as K, PushResult, Record};
+use burnout_api::{Change, Kind as K, PushRequest, PushResult, Record};
 use burnout_core::{
-    sync::{SyncState, acknowledge, apply, changes},
+    sync::{
+        PAGE, PUSH_BYTES, Prefer, SyncState, acknowledge, apply, apply_page, batch_len, changes,
+        unsent,
+    },
     *,
 };
 use serde_json::{Value, json};
@@ -247,13 +250,10 @@ fn edit_beats_delete_in_either_direction_and_clean_deletions_remain_deleted() {
     let replay = apply(&removed, &mut old, tombstones).unwrap();
     assert!(changes(&replay, &old).is_empty());
     let mut meta = base;
-    assert_eq!(
-        changes(&empty(), &meta)
-            .iter()
-            .filter(|c| c.data.is_none())
-            .count(),
-        4
-    );
+    assert!(changes(&empty(), &meta).is_empty());
+    meta.prepare(&empty());
+    assert_eq!(meta.cursor, 0);
+    assert_eq!(meta.known.len(), 1);
     let restored = apply(&empty(), &mut meta, records(&edited, 200)).unwrap();
     assert_eq!(wire(&restored), wire(&edited));
     assert!(changes(&restored, &meta).is_empty());
@@ -326,9 +326,9 @@ fn acknowledgement_uses_the_sent_snapshot_and_only_accepts_successes() {
             },
         });
     }
-    let snapshot = s.clone();
+    meta.begin_push(&wire(&s));
     s.settings.theme = Theme::Dark;
-    acknowledge(&mut meta, &snapshot, results);
+    acknowledge(&mut meta, &mut s, results);
     assert_eq!(meta.cursor, 0);
     let pending = changes(&s, &meta);
     assert_eq!(pending.len(), 3);
@@ -345,9 +345,10 @@ fn acknowledgement_uses_the_sent_snapshot_and_only_accepts_successes() {
     );
     let mut meta = synced(&s);
     s.delete_food("food");
+    meta.begin_push(&changes(&s, &meta));
     acknowledge(
         &mut meta,
-        &s,
+        &mut s,
         vec![PushResult::Ok {
             kind: K::Food,
             id: "food".into(),
@@ -453,6 +454,7 @@ impl Cloud {
 
     fn sync(&mut self, device: &mut (AppState, SyncState), page_size: usize) {
         let (state, meta) = device;
+        meta.prepare(state);
         let mut page: Vec<_> = self
             .data
             .values()
@@ -460,14 +462,23 @@ impl Cloud {
             .cloned()
             .collect();
         page.sort_by_key(|r| r.rev);
-        for chunk in page.chunks(page_size) {
-            *state = apply(state, meta, chunk.to_vec()).unwrap();
+        if page.is_empty() {
+            *state = apply(state, meta, vec![]).unwrap();
+            meta.checkpoint(state);
         }
-        let result = changes(state, meta)
-            .into_iter()
-            .map(|c| self.push(c))
-            .collect();
+        let mut pages = page.chunks(page_size).peekable();
+        while let Some(chunk) = pages.next() {
+            *state = apply_page(state, meta, chunk.to_vec(), pages.peek().is_some()).unwrap();
+            meta.checkpoint(state);
+        }
+        let pending = changes(state, meta);
+        if pending.is_empty() {
+            return;
+        }
+        meta.begin_push(&pending);
+        let result = pending.into_iter().map(|c| self.push(c)).collect();
         acknowledge(meta, state, result);
+        meta.checkpoint(state);
     }
 }
 
@@ -522,4 +533,489 @@ fn two_devices_converge_under_interleaved_edits_and_different_page_sizes() {
             state.validate().unwrap();
         }
     }
+}
+
+#[test]
+fn rebuilding_unions_diaries_and_sets_and_respects_the_newer_copy_across_pages() {
+    for prefer in [Prefer::Account, Prefer::Phone] {
+        let mut cloud = Cloud::default();
+        let mut other = (sample(), SyncState::default());
+        edit(&mut other.0, 8);
+        other.0.edit_set("b", 8, 0).unwrap();
+        other.0.delete_set("a").unwrap();
+        other.0.add_food(food("account-only")).unwrap();
+        cloud.sync(&mut other, 1);
+
+        let mut phone = (sample(), synced(&other.0));
+        edit(&mut phone.0, 5);
+        phone.0.edit_set("b", 5, 0).unwrap();
+        phone.0.workouts[0].sets.pop();
+        phone.0.add_food(food("phone-only")).unwrap();
+        // Settings identical to factory defaults are still deliberate on Replace.
+        phone.0.settings = Settings::default();
+        match prefer {
+            Prefer::Account => phone.1.recover(&phone.0),
+            Prefer::Phone => phone.1.reset(prefer),
+        }
+        assert_eq!(phone.1.user_id, "user");
+        assert_eq!(phone.1.cursor, 0);
+        assert!(phone.1.known.is_empty());
+        assert!(changes(&phone.0, &phone.1).is_empty());
+        assert!(unsent(&phone.0, &phone.1));
+        let first = cloud.data.values().min_by_key(|r| r.rev).unwrap().clone();
+        phone.0 = apply_page(&phone.0, &mut phone.1, vec![first], true).unwrap();
+        phone.1 = serde_json::from_value(json!(phone.1)).unwrap();
+        assert_eq!(phone.1.rebuild, Some(prefer));
+        cloud.sync(&mut phone, 1);
+        cloud.sync(&mut other, 1);
+        assert_eq!(phone.1.rebuild, None);
+        assert_eq!(wire(&other.0), wire(&phone.0));
+        assert_eq!(phone.0.foods.len(), 3);
+        let n = if prefer == Prefer::Account { 8 } else { 5 };
+        assert_eq!(
+            phone.0.settings.default_rest_secs,
+            if n == 8 { 8 } else { 90 }
+        );
+        assert_eq!(
+            phone.0.foods.iter().find(|f| f.id == "food").unwrap().name,
+            format!("Meal {n}")
+        );
+        let w = &phone.0.workouts[0];
+        assert_eq!(w.note, format!("Workout {n}"));
+        assert_eq!(
+            w.sets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        assert_eq!(w.sets[0].reps, 5);
+        assert_eq!(w.sets[1].reps, n);
+        assert!(!unsent(&phone.0, &phone.1));
+    }
+}
+
+#[test]
+fn edits_made_offline_after_recovery_are_newer_than_the_fallback() {
+    let mut account = sample();
+    edit(&mut account, 40);
+    let mut phone = sample();
+    let mut meta = synced(&account);
+    meta.recover(&phone);
+    phone.foods[0].name = "Updated on the phone".into();
+    let restored = apply(&phone, &mut meta, records(&account, 1)).unwrap();
+    assert_eq!(restored.foods, phone.foods);
+    assert_eq!(restored.settings, account.settings);
+    let pending = changes(&restored, &meta);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, K::Food);
+    assert!(meta.recovered.is_empty());
+}
+
+#[test]
+fn undo_after_commit_with_no_reply_survives_restart_and_reaches_another_phone() {
+    for delete in [false, true] {
+        let mut cloud = Cloud::default();
+        let mut phone = (sample(), SyncState::default());
+        cloud.sync(&mut phone, 1);
+        cloud.sync(&mut phone, 1);
+        let mut other = (empty(), SyncState::default());
+        cloud.sync(&mut other, 1);
+        let original = phone.0.clone();
+        if delete {
+            phone.0.delete_food("food");
+            phone.0.delete_set("a").unwrap();
+        } else {
+            edit(&mut phone.0, 15);
+        }
+        let pending = changes(&phone.0, &phone.1);
+        phone.1.begin_push(&pending);
+        for change in pending {
+            assert!(matches!(cloud.push(change), PushResult::Ok { .. }));
+        }
+        cloud.sync(&mut other, 1);
+        assert_ne!(wire(&other.0), wire(&original));
+        if delete {
+            phone.0 = load_state(&json!(phone.0).to_string()).unwrap();
+            phone.0.add_food(original.foods[0].clone()).unwrap();
+            phone.0.workouts = original.workouts.clone();
+            phone.0.local.sets.clear();
+        } else {
+            phone.0 = original.clone();
+        }
+        phone.1 = serde_json::from_value(json!(phone.1)).unwrap();
+        assert!(unsent(&phone.0, &phone.1));
+        cloud.sync(&mut phone, 1);
+        assert!(phone.1.sent.is_empty());
+        assert_eq!(wire(&phone.0), wire(&original));
+        cloud.sync(&mut other, 1);
+        assert_eq!(wire(&other.0), wire(&original));
+    }
+}
+
+#[test]
+fn lost_push_does_not_mask_a_second_devices_set_edits_or_accumulate_history() {
+    let original = sample();
+    let mut meta = synced(&original);
+    let mut sent = original.clone();
+    sent.delete_set("a").unwrap();
+    meta.begin_push(&changes(&sent, &meta));
+    // A second device saw our deletion and edited another set before our pull.
+    sent.edit_set("b", 9, 0).unwrap();
+    let restored = apply(&original, &mut meta, vec![record(&sent, K::Workout, 100)]).unwrap();
+    assert_eq!(restored.workouts[0].sets.len(), 3);
+    assert_eq!(restored.workouts[0].sets[1].reps, 9);
+    assert!(meta.sent.is_empty());
+    // An interrupted write before the POST leaves the old server copy intact.
+    for _ in 0..5 {
+        meta.begin_push(&changes(&restored, &meta));
+        assert_eq!(meta.sent.len(), 1);
+        apply(&restored, &mut meta, vec![]).unwrap();
+        assert!(meta.sent.is_empty());
+        assert_eq!(changes(&restored, &meta).len(), 1);
+    }
+}
+
+#[test]
+fn guessed_unit_is_not_a_first_sign_in_edit_but_a_changed_preference_is() {
+    let mut other = empty();
+    other.settings.theme = Theme::Dark;
+    for unit in [Unit::Lb, Unit::Kg] {
+        let mut local = empty();
+        local.settings.unit = unit;
+        local.settings.estimate_consent = true;
+        let mut meta = SyncState::default();
+        let next = apply(&local, &mut meta, records(&other, 1)).unwrap();
+        assert_eq!(next.settings.theme, Theme::Dark);
+        assert_eq!(next.settings.unit, Unit::Kg);
+        assert!(next.settings.estimate_consent);
+        assert!(changes(&next, &meta).is_empty());
+        local.settings.default_rest_secs = 45;
+        let next = apply(&local, &mut SyncState::default(), records(&other, 1)).unwrap();
+        assert_eq!(next.settings, local.settings);
+    }
+}
+
+#[test]
+fn sign_out_warns_about_logged_sets_even_when_the_account_is_current() {
+    let mut phone = sample();
+    let meta = synced(&phone);
+    phone.start("current".into(), 500, 0).unwrap();
+    phone.select("exercise").unwrap();
+    assert!(!unsent(&phone, &meta));
+    phone.log("active-set".into(), 3, 0, 501).unwrap();
+    assert!(changes(&phone, &meta).is_empty());
+    assert!(unsent(&phone, &meta));
+    phone.finish(510);
+    assert!(unsent(&phone, &meta));
+    assert!(!unsent(&phone, &synced(&phone)));
+}
+
+#[test]
+fn bytes_and_count_bound_pushes_even_for_escaped_text() {
+    let mut c = wire(&empty()).pop().unwrap();
+    assert_eq!(batch_len(&vec![c.clone(); PAGE + 1]), PAGE);
+    c.data = Some(json!("\n".repeat(128 * 1024)));
+    let changes = vec![c.clone(); 32];
+    let n = batch_len(&changes);
+    let size = |n| {
+        serde_json::to_vec(&PushRequest {
+            changes: changes[..n].to_vec(),
+        })
+        .unwrap()
+        .len()
+    };
+    assert!(size(n) <= PUSH_BYTES);
+    assert!(size(n + 1) > PUSH_BYTES);
+    c.data = Some(json!("x".repeat(PUSH_BYTES)));
+    assert_eq!(batch_len(&[c]), 0);
+}
+
+#[test]
+fn generation_restarts_even_with_a_higher_cursor_and_between_pages() {
+    let mut phone = sample();
+    let mut meta = synced(&phone);
+    let original = meta.clone();
+    assert!(!meta.restart("first".into()));
+    assert_eq!(meta.cursor, original.cursor);
+    assert_eq!(meta.known, original.known);
+    phone.edit_set("a", 13, 0).unwrap();
+    phone.delete_set("b").unwrap();
+    phone.delete_food("food");
+    meta.begin_push(&changes(&phone, &meta));
+    assert!(meta.restart("second".into()));
+    assert_eq!(meta.cursor, 0);
+    assert!(meta.known.is_empty() && meta.sent.is_empty());
+    assert!(changes(&phone, &meta).is_empty());
+    let first = record(&sample(), K::Settings, 300);
+    let phone = apply_page(&phone, &mut meta, vec![first], true).unwrap();
+    assert_eq!(meta.cursor, 300);
+    let mut meta: SyncState = serde_json::from_value(json!(meta)).unwrap();
+    assert!(meta.restart("third".into()));
+    assert_eq!(meta.cursor, 0);
+    assert!(meta.known.is_empty());
+    assert!(!meta.restart("third".into()));
+    let mut remote = sample();
+    remote.edit_set("a", 14, 0).unwrap();
+    remote.edit_set("c", 15, 0).unwrap();
+    remote.add_food(food("another")).unwrap();
+    let next = apply(&phone, &mut meta, records(&remote, 400)).unwrap();
+    assert_eq!(next.foods, [food("another")]);
+    assert_eq!(
+        next.workouts[0]
+            .sets
+            .iter()
+            .map(|s| (s.id.as_str(), s.reps))
+            .collect::<Vec<_>>(),
+        [("a", 13), ("c", 1)]
+    );
+    let pending = changes(&next, &meta);
+    assert_eq!(pending.len(), 2);
+    assert!(pending.iter().all(|c| c.base_rev >= 400));
+    assert!(
+        pending
+            .iter()
+            .any(|c| c.kind == K::Food && c.data.is_none())
+    );
+}
+
+#[test]
+fn parent_deletions_wait_for_the_last_page_even_across_a_restart() {
+    let mut state = sample();
+    let mut meta = synced(&state);
+    for (i, kind) in [K::Animation, K::Exercise, K::Workout]
+        .into_iter()
+        .enumerate()
+    {
+        let mut r = record(&state, kind, 100 + i as i64);
+        r.deleted = true;
+        r.data = None;
+        state = apply_page(&state, &mut meta, vec![r], i < 2).unwrap();
+        meta = serde_json::from_value(json!(meta)).unwrap();
+        assert!(changes(&state, &meta).is_empty());
+        assert_eq!(meta.has_pending(), i < 2);
+    }
+    assert!(state.workouts.is_empty());
+    assert!(state.exercises.is_empty());
+    assert!(state.animations.is_empty());
+}
+
+#[test]
+fn replace_and_undo_never_delete_the_other_phones_records() {
+    let mut cloud = Cloud::default();
+    let mut other = (sample(), SyncState::default());
+    let mut phone = (empty(), SyncState::default());
+    cloud.sync(&mut other, 1);
+    cloud.sync(&mut phone, 1);
+    let before = phone.0.clone();
+
+    let mut backup = empty();
+    backup.add_food(food("from-backup")).unwrap();
+    let file = export(&backup, 100, "2").unwrap();
+    let next = preview_import(&file)
+        .unwrap()
+        .applied(&phone.0, ImportMode::Replace)
+        .unwrap();
+    let stored = json!(phone.1);
+    // A crash before committing the replacement still leaves a usable log.
+    let mut interrupted = (
+        before.clone(),
+        serde_json::from_value(stored.clone()).unwrap(),
+    );
+    cloud.sync(&mut interrupted, 1);
+    assert_eq!(wire(&before), wire(&interrupted.0));
+
+    phone = (next, serde_json::from_value(stored).unwrap());
+    cloud.sync(&mut phone, 1);
+    cloud.sync(&mut other, 1);
+    assert_eq!(phone.0.foods.len(), 2);
+    assert_eq!(phone.0.workouts.len(), 1);
+    assert_eq!(wire(&other.0), wire(&phone.0));
+
+    other.0.add_food(food("since-import")).unwrap();
+    cloud.sync(&mut other, 1);
+    cloud.sync(&mut phone, 1);
+    let mut restored = before;
+    restored.replacing(&phone.0);
+    phone.0 = restored;
+    cloud.sync(&mut phone, 1);
+    cloud.sync(&mut other, 1);
+    assert_eq!(wire(&other.0), wire(&phone.0));
+    assert_eq!(phone.0.foods.len(), 3);
+    assert!(cloud.data.values().all(|r| !r.deleted));
+}
+
+#[test]
+fn an_older_valid_diary_recovers_newer_values_without_repeating_the_full_pull() {
+    let mut cloud = Cloud::default();
+    let mut phone = (sample(), SyncState::default());
+    cloud.sync(&mut phone, 1);
+    let previous = json!(phone.0);
+    edit(&mut phone.0, 16);
+    phone.0.add_food(food("later")).unwrap();
+    cloud.sync(&mut phone, 1);
+    let expected = wire(&phone.0);
+    let revision = cloud.revision;
+    phone.0 = serde_json::from_value(previous).unwrap();
+    assert!(changes(&phone.0, &phone.1).is_empty());
+    phone.1.prepare(&phone.0);
+    assert_eq!(phone.1.cursor, 0);
+    cloud.sync(&mut phone, 1);
+    assert_eq!(wire(&phone.0), expected);
+    assert_eq!(cloud.revision, revision);
+    phone.1.prepare(&phone.0);
+    assert_eq!(phone.1.cursor, revision);
+}
+
+#[test]
+fn stale_tab_recovers_missing_rows_and_sets_but_keeps_its_edits() {
+    let mut cloud = Cloud::default();
+    let mut phone = (sample(), SyncState::default());
+    cloud.sync(&mut phone, 1);
+    cloud.sync(&mut phone, 1);
+    let mut tab = phone.0.clone();
+    tab.foods.clear();
+    tab.workouts[0].sets.pop();
+    tab.edit_set("b", 17, 0).unwrap();
+    tab.settings.theme = Theme::Dark;
+    // A stale tab must not upload a partial workout, even before preparing.
+    let pending = changes(&tab, &phone.1);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, K::Settings);
+    let mut tab = (tab, phone.1.clone());
+    tab.1.prepare(&tab.0);
+    assert_eq!(tab.1.cursor, 0);
+    assert_eq!(tab.1.known.len(), 3);
+    cloud.sync(&mut tab, 1);
+    assert_eq!(tab.0.foods, phone.0.foods);
+    assert_eq!(tab.0.workouts[0].sets.len(), 3);
+    assert_eq!(tab.0.workouts[0].sets[1].reps, 17);
+    assert!(cloud.data.values().all(|r| !r.deleted));
+    let cursor = tab.1.cursor;
+    tab.1.prepare(&tab.0);
+    assert_eq!(tab.1.cursor, cursor);
+    cloud.sync(&mut phone, 1);
+    assert_eq!(wire(&phone.0), wire(&tab.0));
+}
+
+#[test]
+fn offline_deletions_survive_restart_and_are_retired_on_ack_or_pull() {
+    for lost in [false, true] {
+        let mut cloud = Cloud::default();
+        let mut phone = (sample(), SyncState::default());
+        cloud.sync(&mut phone, 1);
+        cloud.sync(&mut phone, 1);
+        phone.0.delete_food("food");
+        for id in ["a", "b", "c"] {
+            phone.0.delete_set(id).unwrap();
+        }
+        phone.0 = load_state(&json!(phone.0).to_string()).unwrap();
+        let file: Value = serde_json::from_str(&export(&phone.0, 100, "2").unwrap()).unwrap();
+        assert!(file["data"].get("local").is_none());
+        phone.1.prepare(&phone.0);
+        assert_ne!(phone.1.cursor, 0);
+        let pending = changes(&phone.0, &phone.1);
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|c| c.data.is_none()));
+        phone.1.begin_push(&pending);
+        let results = pending.into_iter().map(|c| cloud.push(c)).collect();
+        if lost {
+            phone.1 = serde_json::from_value(json!(phone.1)).unwrap();
+            cloud.sync(&mut phone, 1);
+        } else {
+            acknowledge(&mut phone.1, &mut phone.0, results);
+        }
+        assert!(phone.0.local.foods.is_empty() && phone.0.local.sets.is_empty());
+        assert!(changes(&phone.0, &phone.1).is_empty());
+        let mut other = (empty(), SyncState::default());
+        cloud.sync(&mut other, 1);
+        assert!(other.0.foods.is_empty() && other.0.workouts.is_empty());
+    }
+}
+
+#[test]
+fn last_set_deletion_keeps_another_devices_new_set() {
+    let original = sample();
+    let mut meta = synced(&original);
+    let mut local = original.clone();
+    for id in ["a", "b", "c"] {
+        local.delete_set(id).unwrap();
+    }
+    let mut remote = original;
+    let mut added = remote.workouts[0].sets[0].clone();
+    added.id = "later".into();
+    added.at_ms = 40;
+    remote.workouts[0].sets.push(added.clone());
+    let merged = apply(&local, &mut meta, vec![record(&remote, K::Workout, 100)]).unwrap();
+    assert_eq!(merged.workouts[0].sets, [added]);
+    let pending = changes(&merged, &meta);
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].data.is_some());
+}
+
+#[test]
+fn replacing_even_with_the_old_baseline_wins_but_keeps_other_sets() {
+    let mut cloud = Cloud::default();
+    let mut other = (sample(), SyncState::default());
+    cloud.sync(&mut other, 1);
+    let mut phone = (empty(), SyncState::default());
+    cloud.sync(&mut phone, 1);
+    let mut backup = phone.0.clone();
+    backup.workouts[0].sets.pop();
+    edit(&mut other.0, 20);
+    let mut added = other.0.workouts[0].sets[0].clone();
+    added.id = "later".into();
+    added.at_ms = 40;
+    other.0.workouts[0].sets.push(added.clone());
+    cloud.sync(&mut other, 1);
+
+    let file = export(&backup, 100, "2").unwrap();
+    let next = preview_import(&file)
+        .unwrap()
+        .applied(&phone.0, ImportMode::Replace)
+        .unwrap();
+    // Failed diary write. The unapplied candidate must not affect the old diary.
+    let mut failed = phone.clone();
+    cloud.sync(&mut failed, 1);
+    assert_eq!(wire(&failed.0), wire(&other.0));
+
+    phone.0 = load_state(&json!(next).to_string()).unwrap();
+    cloud.sync(&mut phone, 1);
+    cloud.sync(&mut other, 1);
+    assert_eq!(wire(&phone.0), wire(&other.0));
+    assert_eq!(phone.0.foods, backup.foods);
+    assert_eq!(phone.0.settings, backup.settings);
+    assert_eq!(phone.0.workouts[0].sets[0], backup.workouts[0].sets[0]);
+    assert_eq!(phone.0.workouts[0].sets[2].id, "c");
+    assert_eq!(phone.0.workouts[0].sets[3], added);
+    assert!(!phone.0.local.replace);
+}
+
+#[test]
+fn open_forms_patch_the_latest_values_and_can_restore_a_removed_record() {
+    let original = sample();
+    let meal = &original.foods[0];
+    let set = original.set_edit("a").unwrap();
+    let mut remote = original.clone();
+    remote.foods[0].name = "Corrected".into();
+    remote.foods[0].detail = "One cup".into();
+    remote.foods[0].nutrition.sodium_mg = Some(100);
+    remote.edit_set("a", 1, 5500).unwrap();
+    let mut meta = synced(&original);
+    let mut state = apply(&original, &mut meta, records(&remote, 50)).unwrap();
+    let mut n = meal.nutrition;
+    n.kcal = 23;
+    state.save_food_edit(meal, meal.name.clone(), n).unwrap();
+    set.save(&mut state, 9, 0).unwrap();
+    assert_eq!(state.foods[0].name, "Corrected");
+    assert_eq!(state.foods[0].detail, "One cup");
+    assert_eq!(state.foods[0].nutrition.sodium_mg, Some(100));
+    assert_eq!(state.foods[0].nutrition.kcal, 23);
+    assert_eq!(state.workouts[0].sets[0].weight_g, 5500);
+    assert_eq!(state.workouts[0].sets[0].reps, 9);
+
+    let mut state = empty();
+    state.save_food_edit(meal, meal.name.clone(), n).unwrap();
+    set.save(&mut state, 9, 0).unwrap();
+    assert_eq!(state.foods[0].nutrition, n);
+    assert_eq!(state.workouts[0].sets.len(), 1);
+    assert_eq!(state.workouts[0].sets[0].reps, 9);
+    state.validate().unwrap();
 }

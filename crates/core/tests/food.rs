@@ -170,7 +170,8 @@ fn preserves_v1_poses_in_saved_state_and_checksums_before_import() {
         .unwrap()
         .applied(&AppState::default(), ImportMode::Replace)
         .unwrap();
-    assert_eq!(json!(loaded), json!(imported));
+    assert!(imported.local.replace);
+    assert_eq!(export(&loaded, 100, "1"), export(&imported, 100, "1"));
     file["data"]["animations"][0]["name"] = json!("Modified");
     assert!(preview_import(&file.to_string()).is_err());
 }

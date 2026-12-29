@@ -43,13 +43,18 @@ struct App {
     checking: RwSignal<Option<Check>>,
     preview: RwSignal<Option<ImportPreview>>,
     busy: RwSignal<bool>,
-    guard: burnout_anim_ui::BackGuard,
+    confirm: RwSignal<bool>,
+    restore_focus: StoredValue<Option<web_sys::HtmlElement>, LocalStorage>,
     session: RwSignal<Session>,
     sync: sync::Engine,
     meals: food::Meals,
 }
 fn timer(s: &AppState) -> Option<RestTimer> {
     s.active.as_ref()?.timer.clone()
+}
+fn reminder(s: &AppState) -> Option<(i64, bool)> {
+    let t = s.active.as_ref()?.timer.as_ref()?;
+    Some((t.end_ms(), s.settings.sound))
 }
 impl App {
     fn error(self, e: impl Into<String>) {
@@ -90,17 +95,12 @@ impl App {
         if self.busy.get_untracked() {
             return false;
         }
-        let old = self.state.with_untracked(timer);
         let changed = self.state.try_update(action);
         if let Some(Err(e)) = changed {
             self.error(e);
             return false;
         }
         self.persist();
-        let next = self.state.with_untracked(timer);
-        if old != next {
-            self.schedule(next)
-        }
         true
     }
     fn preferences(self, action: impl FnOnce(&mut Settings)) {
@@ -109,10 +109,17 @@ impl App {
             Ok(())
         });
     }
-    fn schedule(self, t: Option<RestTimer>) {
+    fn schedule(self, reminder: Option<(i64, bool)>) {
         spawn_local(async move {
-            let result = if let Some(t) = t.filter(|t| t.end_ms() > now()) {
-                plugin("timer_schedule",json!({"atMs":t.end_ms(),"title":"Rest complete","body":"Ready for your next set?"})).await
+            let result = if let Some((end, sound)) = reminder.filter(|(end, _)| *end > now()) {
+                plugin(
+                    "timer_schedule",
+                    json!({
+                        "atMs": end, "sound": sound,
+                        "title": "Rest complete", "body": "Ready for your next set?"
+                    }),
+                )
+                .await
             } else {
                 plugin("timer_cancel", json!({})).await
             };
@@ -234,6 +241,7 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
     let mut stack = vec![Entry {
         key: 0,
         route: Route::Home,
+        guard: ArcRwSignal::new(None),
         leaving: false,
         swapped: false,
     }];
@@ -256,7 +264,8 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         checking: RwSignal::new(None),
         preview: RwSignal::new(None),
         busy: RwSignal::new(false),
-        guard: RwSignal::new(None),
+        confirm: RwSignal::new(false),
+        restore_focus: StoredValue::new_local(None),
         session: RwSignal::new(Session::Unknown),
         sync: sync::Engine::new(),
         meals: food::Meals::new(),
@@ -265,6 +274,16 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         app.persist();
         app.schedule(None)
     }
+    // Sound may also change through sync while a reminder is pending.
+    Effect::watch(
+        move || app.state.with(reminder),
+        move |next, previous, _| {
+            if Some(next) != previous {
+                app.schedule(*next)
+            }
+        },
+        false,
+    );
     spawn_local(async move {
         let info = match call("app_info", json!({})).await {
             Ok(v) if v.is_object() => v,
@@ -347,6 +366,17 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
                 <Layer app entry/>
             </For>
             <Notices app/>
+            <Show when=move || app.confirm.get()>
+                <div class="layer discard" on:keydown=move |ev| {
+                    if ev.key() == "Escape" { ev.prevent_default(); app.keep_editing() }
+                }>
+                    <section role="alertdialog" aria-modal="true" aria-labelledby="discard-title" class="stack">
+                        <h2 id="discard-title">"Discard your changes?"</h2>
+                        <button class="btn" on:click=move |_| app.keep_editing()>"Keep editing"</button>
+                        <button class="quiet-btn" on:click=move |_| app.done()>"Discard changes"</button>
+                    </section>
+                </div>
+            </Show>
             {move || app.busy.get().then(|| view! { <div class="busy" role="status">"One moment…"</div> })}
         </div>
     }
@@ -358,6 +388,11 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
     let sheet = entry.route.sheet();
     let first = entry.key == 0;
     provide_context(Active(Signal::derive(move || place.get() == Place::Top)));
+    provide_context(entry.guard);
+    let title_id = format!("sheet-title-{}", entry.key);
+    if sheet {
+        provide_context(SheetTitle(title_id.clone()));
+    }
     let content = match entry.route {
         Route::Home => view! { <Home app/> }.into_any(),
         Route::Welcome => view! { <account::Welcome app/> }.into_any(),
@@ -367,10 +402,8 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         Route::EditSet(set) => view! { <logging::EditSet app set/> }.into_any(),
         Route::Detail(exercise) => view! { <exercises::Detail app exercise/> }.into_any(),
         Route::Editor(exercise) => view! { <exercises::Editor app exercise/> }.into_any(),
-        Route::SignIn { create } => view! { <account::SignIn app create/> }.into_any(),
-        Route::Reset => view! { <account::Reset app/> }.into_any(),
+        Route::SignIn => view! { <account::SignIn app/> }.into_any(),
         Route::Account => view! { <account::Account app/> }.into_any(),
-        Route::Password => view! { <account::Password app/> }.into_any(),
         Route::DeleteAccount => view! { <account::Delete app/> }.into_any(),
         Route::Health => view! { <settings::HealthScreen app/> }.into_any(),
         Route::Data => view! { <settings::Data app/> }.into_any(),
@@ -386,23 +419,24 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         Route::Food(draft) => view! { <food::Edit app draft/> }.into_any(),
         Route::Targets(day) => view! { <food::Targets app day/> }.into_any(),
         Route::Estimates => view! { <food::Locked app/> }.into_any(),
-        Route::Consent => view! { <food::Consent app/> }.into_any(),
+        Route::Consent(prepare) => view! { <food::Consent app prepare/> }.into_any(),
         Route::SignOut => view! { <account::SignOut app/> }.into_any(),
     };
     let under = move || place.get() == Place::Under;
     let leaving = move || place.get() == Place::Leaving;
-    let inert = move || place.get() != Place::Top;
+    let inert = move || place.get() != Place::Top || app.confirm.get() || app.busy.get();
+    let hidden = move || inert().then_some("true");
     if sheet {
         view! {
-            <div class="layer sheet-layer" class:leaving=leaving inert=inert>
+            <div class="layer sheet-layer" class:leaving=leaving inert=inert aria-hidden=hidden>
                 <button class="scrim" tabindex="-1" aria-hidden="true" on:click=move |_| app.back()></button>
-                <section class="sheet" role="dialog" aria-modal="true" tabindex="-1">{content}</section>
+                <section class="sheet" role="dialog" aria-modal="true" aria-labelledby=title_id tabindex="-1">{content}</section>
             </div>
         }
         .into_any()
     } else {
         view! {
-            <main class="layer" class:first=first class:under=under class:leaving=leaving inert=inert>
+            <main class="layer" class:first=first class:under=under class:leaving=leaving inert=inert aria-hidden=hidden>
                 {content}
             </main>
         }
@@ -460,7 +494,7 @@ fn Home(app: App) -> impl IntoView {
 #[component]
 fn Notices(app: App) -> impl IntoView {
     view! {
-        <div class="notices">
+        <div class="notices" inert=move || app.confirm.get() aria-hidden=move || app.confirm.get().then_some("true")>
             {move || (!app.unsaved.get().is_empty()).then(|| view! {
                 <aside role="alert" class="note">
                     <span>"Changes aren’t saved. "{move || app.unsaved.get()}</span>
@@ -483,5 +517,24 @@ fn Notices(app: App) -> impl IntoView {
                 }
             })}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_reminder_follows_sound_without_restarting_rest() {
+        let mut state = AppState::default();
+        state.start("workout".into(), 0, 0).unwrap();
+        state.select("squat").unwrap();
+        state.set_rest("squat", 60).unwrap();
+        state.log("set".into(), 5, 0, 1000).unwrap();
+        assert_eq!(reminder(&state), Some((61_000, true)));
+        state.settings.sound = false;
+        assert_eq!(reminder(&state), Some((61_000, false)));
+        state.skip_rest();
+        assert_eq!(reminder(&state), None);
     }
 }

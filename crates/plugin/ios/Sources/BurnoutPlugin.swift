@@ -13,6 +13,7 @@ private struct Reminder: Decodable {
     let atMs: Int64
     let title: String
     let body: String
+    let sound: Bool?
 }
 
 // Keep the web view's prefers-color-scheme tied to the phone even when
@@ -203,7 +204,7 @@ final class BurnoutPlugin: Plugin {
                     let content = UNMutableNotificationContent()
                     content.title = args.title
                     content.body = args.body
-                    content.sound = .default
+                    if args.sound ?? true { content.sound = .default }
                     let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
                     let request = UNNotificationRequest(identifier: self.restID, content: content, trigger: trigger)
                     self.notifications.add(request) { error in

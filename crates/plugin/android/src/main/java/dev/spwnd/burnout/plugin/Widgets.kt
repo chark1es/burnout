@@ -47,7 +47,7 @@ internal object Widgets {
     fun save(context: Context, snapshot: String) {
         if (store(context).getString("snapshot", null) == snapshot) return
         require(JSONObject(snapshot).getInt("v") == 1)
-        store(context).edit().putString("snapshot", snapshot).apply()
+        check(store(context).edit().putString("snapshot", snapshot).commit())
         refresh(context)
     }
 

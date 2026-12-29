@@ -63,11 +63,15 @@ pub(crate) fn Screen(
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct SheetTitle(pub String);
+
 #[component]
 pub(crate) fn SheetHead(app: App, #[prop(into)] title: String) -> impl IntoView {
+    let SheetTitle(id) = expect_context();
     view! {
         <header class="sheet-head"><div>
-            <h1>{title}</h1>
+            <h1 id=id>{title}</h1>
             <button class="icon" aria-label="Close" on:click=move |_| app.back()>{icon("close")}</button>
         </div></header>
     }

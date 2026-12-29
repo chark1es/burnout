@@ -6,7 +6,7 @@ Burnout is a workout log and food diary for beginners on iPhone, iPad and Androi
 - **Food** records meals, calories and nutrients by day. Enter values yourself or, if your account has access, ask for an estimate from a description or photo. You can correct the result.
 - **You** has preferences, export and import, and optional sign-in for sync across devices. Apple Health and Health Connect are read-only. Readings stay on the device.
 
-The Rust service connects to PostgreSQL and sends estimate requests through OpenRouter. Access is granted on the server. There is no purchase flow.
+The Rust service stores synced records in PostgreSQL. Resend delivers 8-digit sign-in codes. The first successful sign-in creates the account. Estimates use OpenRouter and need a server grant. There is no purchase flow.
 
 [Walkthrough](docs/USER_STORY.md) · [Privacy](docs/PRIVACY.md) · [Backup format](docs/DATA_FORMAT.md) · [Service guide](docs/BACKEND.md)
 
@@ -20,25 +20,46 @@ cd crates/ui
 trunk serve --open
 ```
 
-Open [localhost:8090](http://localhost:8090/) for a log stored in this browser. Try [a sample account with history](http://localhost:8090/?demo=1) or [empty onboarding](http://localhost:8090/?demo=empty). The demo URLs use sample replies and need no service. Use a native build for health permissions, reminders, haptics, widgets and signed updates.
+Open [localhost:8090](http://localhost:8090/) for a log stored in this browser. Try [a sample account with history](http://localhost:8090/?demo=1) or [empty onboarding](http://localhost:8090/?demo=empty). The demo URLs use sample replies and need no service. In the demo, enter `01234567` to sign in or `00000000` to try an incorrect code. Use a native build for health permissions, reminders, haptics, widgets and signed updates.
 
 ## Run the app and service locally
 
 With Docker Compose v2 installed, run this in a second terminal at the repository root.
 
 ```sh
-docker compose up --build
+docker compose -f compose.dev.yaml up -d --build
 ```
 
-Wait for the [readiness check](http://127.0.0.1:8080/readyz) to succeed. Reload [localhost:8090](http://localhost:8090/) without a demo query and create an account. [Trunk](crates/ui/Trunk.toml) proxies `/v1/` to the API on port 8080. Keep the page and API on one origin. Use a local HTTPS proxy if the browser blocks Secure cookies on localhost.
+The [development stack](compose.dev.yaml) starts PostgreSQL 17, migrations, the API and a local stand-in for Resend and OpenRouter. No provider keys are needed. Keep it on loopback and use sample data only. Anyone with access to the test inbox can read its codes.
 
-Compose starts PostgreSQL 17, migrations, the API and a fake estimate provider. Use only local sample data. No OpenRouter key is needed. Grant access to the account you just made, then reload.
+Once the [API is ready](http://127.0.0.1:8080/readyz), reload [localhost:8090](http://localhost:8090/) without a demo query. Enter `person@example.org` and tap **Email me a code**. Open [http://localhost:8081/emails](http://localhost:8081/emails) and enter the 8 digits from the newest subject in Burnout. [Trunk](crates/ui/Trunk.toml) proxies `/v1/` to port 8080. Keep the page and API on one origin. Use a local HTTPS proxy if your browser blocks Secure cookies on localhost.
+
+To try estimates, grant the account access and reload the app.
 
 ```sh
-docker compose run --rm migrate grant person@example.org estimates --days 30
+docker compose -f compose.dev.yaml run --rm migrate grant person@example.org estimates --days 30
 ```
 
-Replace `person@example.org` with the registered address. Run `docker compose down` to stop the services. The database volume persists. Keep this stack on loopback. Its passwords are public development values.
+Run `docker compose -f compose.dev.yaml down` to stop the services. The database volume persists.
+
+## Deploy the service
+
+The default [compose.yaml](compose.yaml) uses real email delivery and a separate database. Both stacks bind port 8080, so stop the development stack first if you use the same host. Point your service domain at the host and open ports 80 and 443 for Caddy. From the repository root, make a private copy of the [environment template](.env.example).
+
+```sh
+umask 077
+cp -n .env.example .env
+openssl rand -hex 24
+openssl rand -hex 24
+```
+
+In `.env`, use a different result for each of `POSTGRES_PASSWORD` and `APP_PASSWORD`. Set `DOMAIN` to the hostname, `RESEND_API_KEY` to a sending key and `EMAIL_FROM` to a sender on your verified domain. Keep `COMPOSE_PROFILES=https` for Caddy. Set `OPENROUTER_API_KEY` only if you offer estimates.
+
+```sh
+docker compose up -d --build
+```
+
+Check `https://<your-domain>/readyz` and use that HTTPS origin for the app. See the [service guide](docs/BACKEND.md) for proxy configuration, grants and backups.
 
 ## Run on mobile
 
@@ -76,7 +97,7 @@ For a physical iPhone, configure both identifiers and profiles as described in [
 | [src-tauri](src-tauri) | Rust host, local files, account sessions, signed UI updates and platform projects |
 | [crates/ota-tool](crates/ota-tool) | Update key generation, packaging and signing |
 | [server](server) | Rust HTTP service, PostgreSQL migrations, account access and estimates |
-| [deploy](deploy) and [compose.yaml](compose.yaml) | Kubernetes overlays, rollout checks and local development services |
+| [deploy](deploy), [compose.yaml](compose.yaml) and [compose.dev.yaml](compose.dev.yaml) | Kubernetes overlays, rollout checks, production and local development services |
 
 ## Checks
 

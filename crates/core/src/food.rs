@@ -107,6 +107,7 @@ impl AppState {
         if self.foods.len() >= MAX_FOODS || self.foods.iter().any(|f| f.id == entry.id) {
             return Err("Cannot add this food.".into());
         }
+        self.local.foods.remove(&entry.id);
         self.foods.push(entry);
         Ok(())
     }
@@ -122,9 +123,43 @@ impl AppState {
         Ok(())
     }
 
+    /// Apply just the fields changed while the food sheet was open.
+    pub fn save_food_edit(
+        &mut self,
+        before: &FoodEntry,
+        name: String,
+        nutrition: Nutrition,
+    ) -> Result<(), String> {
+        let current = self.foods.iter().find(|f| f.id == before.id);
+        let mut next = current.unwrap_or(before).clone();
+        if name != before.name {
+            next.name = name;
+        }
+        macro_rules! update {
+            ($($field:ident),*) => {
+                $(if nutrition.$field != before.nutrition.$field {
+                    next.nutrition.$field = nutrition.$field;
+                })*
+            }
+        }
+        update!(
+            kcal, protein_mg, carbs_mg, fat_mg, fiber_mg, sugar_mg, sat_fat_mg, sodium_mg
+        );
+        next.edited = true;
+        if current.is_some() {
+            self.edit_food(next)
+        } else {
+            self.add_food(next)
+        }
+    }
+
     pub fn delete_food(&mut self, id: &str) -> Option<FoodEntry> {
         let index = self.foods.iter().position(|f| f.id == id)?;
-        Some(self.foods.remove(index))
+        let food = self.foods.remove(index);
+        self.local
+            .foods
+            .insert(id.into(), sync::hash(&serde_json::json!(food)));
+        Some(food)
     }
 
     pub fn foods_on<'a>(&'a self, day: &'a str) -> impl Iterator<Item = &'a FoodEntry> {

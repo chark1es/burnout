@@ -56,7 +56,9 @@ fn explicit_data<'de, D: serde::Deserializer<'de>>(
     Option::deserialize(deserializer)
 }
 
-pub const CLIENT_VERSION: u32 = 2;
+pub const CLIENT_VERSION: u32 = 3;
+/// Length of an emailed one-time code.
+pub const CODE_DIGITS: usize = 8;
 pub const CLIENT_HEADER: &str = "x-burnout-client";
 pub const WEB_CLIENT: &str = "web";
 pub const APP_CLIENT: &str = "app";
@@ -90,15 +92,14 @@ pub enum ErrorCode {
     EstimateUnavailable,
     EstimateTimeout,
     InvalidImage,
-    EmailTaken,
-    BadCredentials,
     SignedOut,
     ClientOutdated,
     InvalidRequest,
     NotFound,
     MethodNotAllowed,
-    WeakPassword,
-    ResetUnavailable,
+    /// The service cannot send sign-in codes right now, or is not set up to.
+    EmailUnavailable,
+    /// Wrong, used, expired or tried too often. One answer for all of them.
     InvalidCode,
     Forbidden,
     TooLarge,
@@ -124,7 +125,8 @@ pub struct ErrorResponse {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     pub min_client: u32,
-    pub password_reset: bool,
+    /// Whether codes can be emailed, and so whether anyone can sign in.
+    pub sign_in: bool,
     pub estimates: bool,
 }
 
@@ -136,10 +138,24 @@ pub struct User {
     pub created_at: String,
 }
 
+/// Ask for a one-time code. The answer is the same whether or not the address has an account.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthRequest {
+pub struct CodeRequest {
     pub email: String,
-    pub password: String,
+}
+/// `challenge` is random and stays on the device that asked, so a code that
+/// is overheard or read out to someone else does not work anywhere else.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeSent {
+    pub challenge: String,
+    pub expires_in_s: u32,
+    pub resend_in_s: u32,
+}
+/// Sign in. The first use of an address creates its account.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeSignIn {
+    pub challenge: String,
+    pub code: String,
     pub device: String,
 }
 
@@ -150,25 +166,11 @@ pub struct AuthResponse {
     pub token: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangePassword {
-    pub current: String,
-    pub new: String,
-}
+/// Needs a code requested through the signed-in account for this purpose.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteAccount {
-    pub password: String,
-}
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResetRequest {
-    pub email: String,
-}
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResetConfirm {
-    pub email: String,
+    pub challenge: String,
     pub code: String,
-    #[serde(alias = "password")]
-    pub new: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +201,9 @@ pub struct PullQuery {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PullResponse {
+    /// Changes when the service returns to an older copy of its database.
+    /// Revisions from another generation mean nothing.
+    pub generation: String,
     pub records: Vec<Record>,
     pub cursor: i64,
     pub more: bool,

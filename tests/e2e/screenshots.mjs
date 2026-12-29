@@ -18,11 +18,8 @@ for (const colorScheme of ['light', 'dark']) {
   }
   cases['welcome-' + colorScheme] = async open => {
     const page = await open('?demo=empty', options);
-    await visible(button(page, 'Create account'));
+    await visible(button(page, 'Email me a code'));
     await shot(page, 'welcome');
-    await tap(page, 'I already have an account');
-    await visible(button(page, 'Sign in'));
-    await shot(page, 'sign-in');
     await guest(page);
     await shot(page, 'train-new');
     await tap(page, 'Food');
@@ -34,9 +31,12 @@ for (const colorScheme of ['light', 'dark']) {
     await shot(page, 'add-food');
     await tap(page, 'Add to diary');
     await tap(page, 'You');
-    await tap(page, 'Create account');
-    await see(page, 'Create your account');
-    await shot(page, 'create-account');
+    await tap(page, 'Sign in or create an account');
+    await field(page, 'Email').fill('sam@example.com');
+    await shot(page, 'sign-in');
+    await tap(page, 'Email me a code');
+    await see(page, 'We sent an 8-digit code to sam@example.com.');
+    await shot(page, 'code');
   };
   cases['train-' + colorScheme] = async open => {
     const page = await open('?demo=empty', options);

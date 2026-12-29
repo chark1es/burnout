@@ -4,10 +4,15 @@ use sqlx::{
     ConnectOptions, PgPool, Postgres, Transaction,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 use uuid::Uuid;
 
-pub static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!();
+pub static MIGRATIONS: LazyLock<sqlx::migrate::Migrator> = LazyLock::new(|| {
+    let mut migrations = sqlx::migrate!();
+    // A rollback can leave compatible migrations from a newer image in place.
+    migrations.set_ignore_missing(true);
+    migrations
+});
 pub type Tx = Transaction<'static, Postgres>;
 
 pub async fn connect(url: &str, size: u32) -> anyhow::Result<PgPool> {
@@ -61,11 +66,16 @@ pub async fn ready(pool: &PgPool) -> Result<()> {
 
 pub async fn scoped(pool: &PgPool, id: Uuid) -> Result<Tx> {
     let mut tx = pool.begin().await?;
+    scope(&mut tx, id).await?;
+    Ok(tx)
+}
+
+pub async fn scope(tx: &mut Tx, id: Uuid) -> Result<()> {
     sqlx::query("SELECT set_config('burnout.user_id',$1,true)")
         .bind(id.to_string())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    Ok(tx)
+    Ok(())
 }
 
 // Hold the account lock until commit. Both revision allocation and quota reservations
