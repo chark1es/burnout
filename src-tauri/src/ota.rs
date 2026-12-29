@@ -206,12 +206,16 @@ pub fn wrap(context: &mut tauri::Context<Wry>, updates: Updates) {
     let _ = fallback.set(context.set_assets(Box::new(overlay)));
 }
 
-async fn download(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
+/// None means there is nothing at that address yet.
+async fn download(client: &reqwest::Client, url: &str, limit: usize) -> Result<Option<Vec<u8>>> {
     let mut response = client
         .get(https(url)?)
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
     if !response.status().is_success()
         || response.content_length().is_some_and(|n| n > limit as u64)
     {
@@ -224,7 +228,7 @@ async fn download(client: &reqwest::Client, url: &str, limit: usize) -> Result<V
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 // Evaluate again under the index lock after the download. Another check may
@@ -253,7 +257,10 @@ pub async fn ota_check(app: tauri::AppHandle, updates: tauri::State<'_, Updates>
         .timeout(Duration::from_secs(45))
         .build()
         .map_err(|e| e.to_string())?;
-    let data = download(&client, URL, MAX_MANIFEST).await?;
+    let Some(data) = download(&client, URL, MAX_MANIFEST).await? else {
+        // The channel exists but nothing has been published on it.
+        return Ok(json!({"status":"up_to_date"}));
+    };
     let manifest: Manifest = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
     manifest.verify(&key)?;
     let running = updates.version();
@@ -273,7 +280,9 @@ pub async fn ota_check(app: tauri::AppHandle, updates: tauri::State<'_, Updates>
     if !fields.compatible(HOST_API, SCHEMA_VERSION) {
         return Ok(response("needs_store"));
     }
-    let bytes = download(&client, &fields.bundle_url, MAX_DOWNLOAD).await?;
+    let bytes = download(&client, &fields.bundle_url, MAX_DOWNLOAD)
+        .await?
+        .ok_or("The update is missing")?;
     let result = response("ready");
     let (manifest, bytes) = crate::blocking(move || {
         manifest.fields.unpack(&bytes)?;

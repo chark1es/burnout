@@ -201,6 +201,9 @@ pub struct PullQuery {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PullResponse {
+    /// Changes when the service returns to an older copy of its database.
+    /// Revisions from another generation mean nothing.
+    pub generation: String,
     pub records: Vec<Record>,
     pub cursor: i64,
     pub more: bool,

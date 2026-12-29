@@ -129,13 +129,22 @@ pub fn load(dir: &Path, name: &str) -> Result<Option<Box<Saved>>> {
         return Ok(Some(saved));
     }
     let backup = dir.join(format!("{name}.previous.json"));
-    let previous = inspect(&backup)?;
+    let mut previous = inspect(&backup)?;
+    // A fallback must not repeat an old deletion or replacement.
+    if name == STATE
+        && let Copy::Good(saved) = &mut previous
+        && saved.state.local != Default::default()
+    {
+        saved.state.local = Default::default();
+        saved.json = serde_json::to_string(&saved.state).map_err(|e| e.to_string())?;
+    }
     // Do this before promoting a previous copy, quarantining a bad one or
     // starting empty. On failure the next launch must take this path again.
     if name == STATE
         && let Some(json) = load_sync(dir)?
     {
         let mut meta: SyncState = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        meta.checkpoint = 0;
         match &previous {
             Copy::Good(saved) => meta.recover(&saved.state),
             _ => meta.reset(Prefer::Account),
@@ -435,12 +444,20 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path();
         let original = serde_json::to_string(&AppState::default()).unwrap();
-        let metadata = r#"{"user_id":"me","cursor":8,"known":{"food/a":{"rev":8,"hash":"new"}}}"#;
+        let metadata = r#"{"user_id":"me","generation":"g","checkpoint":6,"cursor":8,"known":{"food/a":{"rev":8,"hash":"new"}}}"#;
         save_sync(dir, metadata).unwrap();
         fs::write(dir.join("pre-import.previous.json"), &original).unwrap();
         load(dir, RESTORE).unwrap();
         assert_eq!(load_sync(dir).unwrap().unwrap(), metadata);
-        fs::write(dir.join("state.previous.json"), &original).unwrap();
+        let mut fallback = AppState::default();
+        fallback.local.replace = true;
+        fallback.local.checkpoint = 5;
+        fallback.local.foods.insert("a".into(), "new".into());
+        fs::write(
+            dir.join("state.previous.json"),
+            serde_json::to_vec(&fallback).unwrap(),
+        )
+        .unwrap();
         fs::write(dir.join("state.json"), "bad").unwrap();
         // Simulate a failed atomic write of the reset.
         fs::create_dir(dir.join("sync.json.tmp")).unwrap();
@@ -451,6 +468,8 @@ mod tests {
         assert_eq!(load(dir, STATE).unwrap().unwrap().json, original);
         let meta: SyncState = serde_json::from_str(&load_sync(dir).unwrap().unwrap()).unwrap();
         assert_eq!(meta.user_id, "me");
+        assert_eq!(meta.generation, "g");
+        assert_eq!(meta.checkpoint, 0);
         assert_eq!(meta.rebuild, Some(Prefer::Account));
         assert_eq!(meta.cursor, 0);
         assert!(meta.known.is_empty());
@@ -496,6 +515,45 @@ mod tests {
         save_state(dir, &state(40), None).unwrap();
         assert_eq!(load(dir, RESTORE).unwrap().unwrap().json, first);
         assert!(!dir.join("pre-import.pending").exists());
+    }
+
+    #[test]
+    fn failed_replace_or_undo_leaves_the_original_diary_and_sync_together() {
+        for blocked in [
+            "pre-import.pending.tmp",
+            "state.previous.json.tmp",
+            "state.json.tmp",
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let dir = folder.path();
+            let original = AppState::default();
+            let mut replacement = original.clone();
+            replacement.settings.default_rest_secs = 42;
+            replacement.replacing(&original);
+            let original = serde_json::to_string(&original).unwrap();
+            let replacement = serde_json::to_string(&replacement).unwrap();
+            let metadata = r#"{"user_id":"me","generation":"server","cursor":8,"known":{}}"#;
+            save_state(dir, &original, None).unwrap();
+            save_sync(dir, metadata).unwrap();
+            fs::create_dir(dir.join(blocked)).unwrap();
+            assert!(save_state(dir, &replacement, Some(&original)).is_err());
+            if blocked != "pre-import.pending.tmp" {
+                assert!(save_state(dir, &replacement, None).is_err());
+            }
+            fs::remove_dir(dir.join(blocked)).unwrap();
+            assert_eq!(load(dir, STATE).unwrap().unwrap().json, original);
+            assert!(load(dir, RESTORE).unwrap().is_none());
+            assert_eq!(load_sync(dir).unwrap().unwrap(), metadata);
+
+            save_state(dir, &replacement, Some(&original)).unwrap();
+            // An interrupted Undo write after the diary rename is retryable.
+            fs::create_dir(dir.join("pre-import.json.tmp")).unwrap();
+            assert!(load(dir, RESTORE).is_err());
+            assert!(load(dir, STATE).unwrap().unwrap().state.local.replace);
+            assert_eq!(load_sync(dir).unwrap().unwrap(), metadata);
+            fs::remove_dir(dir.join("pre-import.json.tmp")).unwrap();
+            assert_eq!(load(dir, RESTORE).unwrap().unwrap().json, original);
+        }
     }
 
     #[test]

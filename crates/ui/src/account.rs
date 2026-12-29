@@ -311,9 +311,15 @@ fn AuthForm(app: App) -> impl IntoView {
                         mixed.try_set(true);
                     } else {
                         load(app).await;
-                        app.state.update(|s| s.settings.onboarded = true);
-                        app.persist();
-                        app.finish_sign_in();
+                        if app.session.with_untracked(|s| *s == Session::Guest) {
+                            // For example, the browser refused the cookie.
+                            pending.try_set(None);
+                            problem.try_set("Couldn’t keep you signed in. Try again.".into());
+                        } else {
+                            app.state.update(|s| s.settings.onboarded = true);
+                            app.persist();
+                            app.finish_sign_in();
+                        }
                     }
                 }
             }
@@ -408,7 +414,9 @@ pub(super) fn Account(app: App) -> impl IntoView {
             <div class="who" style="margin-top:4px"><h1>{move || me().map(|m| m.user.email).unwrap_or_else(|| "Offline".into())}</h1>
                 <p class="quiet" role="status">{move || app.sync.status.with(sync_text)}</p></div>
             <div class="rows" style="margin-top:24px">
-                <button class="row" on:click=move |_| spawn_local(async move { app.sync.run(app).await })>
+                <button class="row" on:click=move |_| if app.session.with_untracked(Session::signed_in) {
+                    spawn_local(async move { app.sync.run(app).await })
+                } else { refresh(app) }>
                     <span>"Sync now"</span></button>
                 <div class="row"><span>"Food estimates"</span><span class="end">{move || match me() {
                     Some(m) if m.entitlements.iter().any(|e| e.feature == "estimates") =>

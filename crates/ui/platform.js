@@ -86,7 +86,7 @@
     }
     if (path.startsWith("/v1/auth/") || path === "/v1/me") { sessionStorage.demoAccount = "out"; return reply(200, {}); }
     if (path.startsWith("/v1/sync")) return method === "GET"
-      ? reply(200, {records: [], cursor: revision, more: false})
+      ? reply(200, {generation: "demo", records: [], cursor: revision, more: false})
       : reply(200, {results: body.changes.map(c => ({status: "ok", kind: c.kind, id: c.id, rev: ++revision})), cursor: revision});
     if (path === "/v1/nutrition/estimate") {
       await wait(1600);
@@ -317,8 +317,10 @@
         case "load_state": {
           const state = localStorage.getItem(key);
           if (state === null) {
-            const owner = JSON.parse(localStorage.getItem(key + ".sync"))?.user_id;
-            if (owner) localStorage.setItem(key + ".sync", JSON.stringify({user_id: owner, cursor: 0, known: {}, rebuild: "account"}));
+            const meta = JSON.parse(localStorage.getItem(key + ".sync"));
+            if (meta?.user_id) localStorage.setItem(key + ".sync", JSON.stringify({
+              user_id: meta.user_id, generation: meta.generation, cursor: 0, known: {}, rebuild: "account"
+            }));
           }
           return JSON.stringify(state);
         }

@@ -1,14 +1,35 @@
 //! Revisions are per record. Only a complete pull page advances the cursor.
 //! A push acknowledgement must refer to the snapshot used to build that push.
 use super::*;
-use burnout_api::{Change, Kind, PushResponse, PushResult, Record};
+use burnout_api::{Change, Kind, PushResult, Record};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+
+/// Kept with the diary. Hashes identify what the person actually removed,
+/// even if a restored server has assigned entirely different revisions.
+#[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Local {
+    pub checkpoint: u64,
+    pub replace: bool,
+    pub foods: BTreeMap<String, String>,
+    pub sets: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl Local {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
 
 #[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SyncState {
     pub user_id: String,
     pub cursor: i64,
+    #[serde(default)]
+    pub generation: String,
+    #[serde(default)]
+    pub checkpoint: u64,
     pub known: BTreeMap<String, Known>,
     /// A different copy of the diary is in use. Absences tell us nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,19 +78,44 @@ impl SyncState {
         self.known.values().any(|k| k.pending.is_some())
     }
 
-    // Acknowledgements can be ahead of the read cursor. Even with no new
-    // edits to push, a completed pull must have reached those revisions.
-    pub fn behind(&self, cursor: i64) -> bool {
-        cursor < self.cursor || self.known.values().any(|k| k.rev > cursor)
+    /// Run before choosing the first cursor. Forget only the missing rows,
+    /// so unrelated unsent edits still have their three-way merge baselines.
+    pub fn prepare(&mut self, state: &AppState) {
+        if state.local.checkpoint < self.checkpoint {
+            // A failed request can leave time for new edits before retry.
+            if self.rebuild.is_none() {
+                self.recover(state);
+            }
+        } else if state.local.replace {
+            self.reset(Prefer::Phone);
+        } else {
+            let missing = missing(state, self);
+            if !missing.is_empty() {
+                self.cursor = 0;
+                self.known.retain(|key, _| !missing.contains(key));
+                self.sent.retain(|key, _| !missing.contains(key));
+            }
+        }
     }
 
-    pub fn rolled_back(&self, reply: &PushResponse) -> bool {
-        self.behind(reply.cursor)
-            || reply.results.iter().any(|r| match r {
-                PushResult::Ok { rev, .. } => *rev <= self.cursor,
-                PushResult::Conflict { record } => record.rev <= self.cursor,
-                PushResult::Rejected { .. } => false,
-            })
+    /// A page from a different database cannot be applied at the old cursor.
+    pub fn restart(&mut self, generation: String) -> bool {
+        let changed = !self.generation.is_empty() && self.generation != generation;
+        self.generation = generation;
+        if changed {
+            self.reset(Prefer::Phone);
+        }
+        changed
+    }
+
+    /// Save the diary first. A newer diary can replay an interrupted page,
+    /// but an older diary must never pass stale values off as fresh edits.
+    pub fn checkpoint(&mut self, state: &mut AppState) {
+        self.checkpoint = self
+            .checkpoint
+            .max(state.local.checkpoint)
+            .saturating_add(1);
+        state.local.checkpoint = self.checkpoint;
     }
 }
 
@@ -82,10 +128,13 @@ pub fn active_sets(state: &AppState) -> bool {
 
 pub fn unsent(state: &AppState, sync: &SyncState) -> bool {
     active_sets(state)
+        || state.local.replace
+        || state.local.checkpoint < sync.checkpoint
         || sync.rebuild.is_some()
         || !sync.sent.is_empty()
         || sync.has_pending()
         || !changes(state, sync).is_empty()
+        || !missing(state, sync).is_empty()
 }
 
 pub const PAGE: usize = 200;
@@ -169,7 +218,7 @@ fn key(kind: Kind, id: &str) -> String {
     format!("{}/{id}", json!(kind).as_str().unwrap())
 }
 
-fn hash(value: &Value) -> String {
+pub(crate) fn hash(value: &Value) -> String {
     checksum(&mut value.clone()).expect("serializable JSON")
 }
 
@@ -212,61 +261,138 @@ fn rows(state: &AppState) -> Rows {
     rows
 }
 
+/// Missing set IDs matter too. An upsert of an incomplete workout would
+/// otherwise silently remove the rest of its sets from the account.
+fn missing(state: &AppState, sync: &SyncState) -> HashSet<String> {
+    let mut missing: HashSet<_> = sync
+        .known
+        .iter()
+        .filter(|(_, k)| !k.hash.is_empty() && k.pending.is_none())
+        .map(|(key, _)| key.clone())
+        .collect();
+    missing.remove("settings/settings");
+    for a in &state.animations {
+        missing.remove(&key(Kind::Animation, &a.id));
+    }
+    for e in &state.exercises {
+        missing.remove(&key(Kind::Exercise, &e.id));
+    }
+    for id in state
+        .foods
+        .iter()
+        .map(|f| &f.id)
+        .chain(state.local.foods.keys())
+    {
+        missing.remove(&key(Kind::Food, id));
+    }
+    if let Some(active) = &state.active {
+        missing.remove(&key(Kind::Workout, &active.workout.id));
+    }
+    for w in &state.workouts {
+        let key = key(Kind::Workout, &w.id);
+        if let Some(known) = sync.known.get(&key) {
+            let sets: HashSet<_> = w.sets.iter().map(|s| &s.id).collect();
+            let deleted = state.local.sets.get(&w.id);
+            if known
+                .sets
+                .keys()
+                .all(|id| sets.contains(id) || deleted.is_some_and(|d| d.contains_key(id)))
+            {
+                missing.remove(&key);
+            }
+        }
+    }
+    for (id, deleted) in &state.local.sets {
+        let key = key(Kind::Workout, id);
+        if sync
+            .known
+            .get(&key)
+            .is_some_and(|k| k.sets.keys().all(|id| deleted.contains_key(id)))
+        {
+            missing.remove(&key);
+        }
+    }
+    missing
+}
+
 pub fn changes(state: &AppState, sync: &SyncState) -> Vec<Change> {
-    if sync.rebuild.is_some() {
+    if sync.rebuild.is_some() || state.local.replace || state.local.checkpoint < sync.checkpoint {
         return Vec::new();
     }
-    let mut rows = rows(state);
+    let missing = missing(state, sync);
+    let mut rows: BTreeMap<_, _> = rows(state).into_iter().map(|(k, v)| (k, Some(v))).collect();
+    for id in state.local.foods.keys() {
+        rows.entry((Kind::Food, id.clone())).or_default();
+    }
+    for id in state.local.sets.keys() {
+        if !state.active.as_ref().is_some_and(|a| a.workout.id == *id) {
+            rows.entry((Kind::Workout, id.clone())).or_default();
+        }
+    }
     let mut result = Vec::new();
-    for (key, old) in &sync.known {
-        let Some((kind, id)) = key.split_once('/') else {
-            continue;
-        };
-        let Ok(kind) = decode::<Kind>(&json!(kind)) else {
-            continue;
-        };
-        let data = rows.remove(&(kind, id.into()));
-        if old.pending.is_some()
-            || (kind == Kind::Workout && state.active.as_ref().is_some_and(|a| a.workout.id == id))
-        {
+    for ((kind, id), data) in rows {
+        let key = key(kind, &id);
+        let known = sync.known.get(&key);
+        if missing.contains(&key) || known.is_some_and(|k| k.pending.is_some()) {
             continue;
         }
-        if data.as_ref().map(hash).unwrap_or_default() != old.hash {
+        let old = known.map_or("", |k| k.hash.as_str());
+        if data.as_ref().map(hash).unwrap_or_default() != old {
             result.push(Change {
                 kind,
-                id: id.into(),
-                base_rev: old.rev,
+                id,
+                base_rev: known.map_or(0, |k| k.rev),
                 data,
             });
         }
     }
-    result.extend(rows.into_iter().map(|((kind, id), data)| Change {
-        kind,
-        id,
-        base_rev: 0,
-        data: Some(data),
-    }));
     result
 }
 
-/// Conflicts must go through apply (which also needs the local state). Rejections
-/// stay dirty. Never skip unseen pull revisions by adopting a push cursor.
-pub fn acknowledge(sync: &mut SyncState, sent: &AppState, results: Vec<PushResult>) {
+/// A complete pull also retires deletions of records never uploaded.
+fn prune(state: &mut AppState, sync: &SyncState) {
+    state.local.foods.retain(|id, _| {
+        sync.known
+            .get(&key(Kind::Food, id))
+            .is_some_and(|k| k.pending.is_some() || !k.hash.is_empty())
+    });
+    state.local.sets.retain(|id, sets| {
+        let Some(k) = sync.known.get(&key(Kind::Workout, id)) else {
+            return false;
+        };
+        sets.retain(|id, _| k.pending.is_some() || k.sets.contains_key(id));
+        !sets.is_empty()
+    });
+}
+
+/// Only changes captured by begin_push can be acknowledged. Never advance
+/// the pull cursor or use the live diary as the sent snapshot.
+pub fn acknowledge(sync: &mut SyncState, state: &mut AppState, results: Vec<PushResult>) {
     let mut batch = std::mem::take(&mut sync.sent);
-    let snapshot = std::cell::OnceCell::new();
     for result in results {
         if let PushResult::Ok { kind, id, rev } = result {
             let key = key(kind, &id);
-            if sync
-                .known
-                .get(&key)
-                .is_none_or(|k| k.rev < rev && k.pending.is_none())
+            if let Some(mut ack) = batch.remove(&key)
+                && sync
+                    .known
+                    .get(&key)
+                    .is_none_or(|k| k.rev < rev && k.pending.is_none())
             {
-                let mut ack = batch.remove(&key).unwrap_or_else(|| {
-                    let rows = snapshot.get_or_init(|| rows(sent));
-                    baseline(kind, rev, rows.get(&(kind, id)))
-                });
                 ack.rev = rev;
+                match kind {
+                    Kind::Food if ack.hash.is_empty() => {
+                        state.local.foods.remove(&id);
+                    }
+                    Kind::Workout => {
+                        if let Some(sets) = state.local.sets.get_mut(&id) {
+                            sets.retain(|id, _| ack.sets.contains_key(id));
+                            if sets.is_empty() {
+                                state.local.sets.remove(&id);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 sync.known.insert(key, ack);
             }
         }
@@ -289,12 +415,10 @@ fn merge(
     let mut unseen: HashSet<_> = base.sets.keys().collect();
     for set in remote.sets {
         unseen.remove(&set.id);
-        let old = base.sets.get(&set.id);
-        let take = match sets.get(&set.id) {
-            Some(ours) => unchanged(&set.id, ours),
-            None => old != Some(&hash(&json!(set))),
-        };
-        if take {
+        if sets
+            .get(&set.id)
+            .is_none_or(|ours| unchanged(&set.id, ours))
+        {
             sets.insert(set.id.clone(), set);
         }
     }
@@ -327,7 +451,7 @@ fn apply_one(
             }
         }
         Kind::Food => {
-            state.delete_food(id);
+            state.foods.retain(|f| f.id != id);
             if let Some(data) = data {
                 state.foods.push(decode(data)?);
             }
@@ -409,6 +533,10 @@ pub fn apply_page(
 ) -> Result<AppState, String> {
     let mut state = local.clone();
     let mut next = sync.clone();
+    if state.local.checkpoint < sync.checkpoint {
+        state.local = Local::default();
+    }
+    state.local.replace = false;
     // A fresh installation's built-in library and default preferences are
     // not local edits. Adopt existing account customisations on first pull.
     let defaults = std::cell::OnceCell::new();
@@ -485,11 +613,38 @@ pub fn apply_page(
         let account = known.rev == 0
             && next.rebuild == Some(Prefer::Account)
             && (next.recovered.is_empty() || next.recovered.get(&key) == ours_hash.as_ref());
+        // A concurrent edit beats a deletion. On a fresh generation the
+        // recorded hashes still distinguish the removed values from edits.
+        let mut filtered;
+        let theirs = match (kind, theirs) {
+            (Kind::Food, Some(_))
+                if state.local.foods.get(id).is_some_and(|removed| {
+                    *removed == incoming.hash
+                        || known.hash == incoming.hash
+                        || sent.is_some_and(|s| s.hash == incoming.hash)
+                }) =>
+            {
+                None
+            }
+            (Kind::Workout, Some(data)) if state.local.sets.contains_key(id) => {
+                let deleted = &state.local.sets[id];
+                filtered = data.clone();
+                filtered["sets"].as_array_mut().unwrap().retain(|set| {
+                    let id = set["id"].as_str().unwrap();
+                    let Some(removed) = deleted.get(id) else {
+                        return true;
+                    };
+                    let h = &incoming.sets[id];
+                    removed != h
+                        && known.sets.get(id) != Some(h)
+                        && sent.and_then(|s| s.sets.get(id)) != Some(h)
+                });
+                Some(&filtered)
+            }
+            _ => theirs,
+        };
         let merged;
         let candidate = match (ours, theirs) {
-            // The reply was lost, but this is exactly what we sent. Treat
-            // it as acknowledged, preserving even a return to the old hash.
-            _ if sent.is_some_and(|s| s.hash == incoming.hash) => ours,
             (Some(a), Some(b)) if dirty && kind == Kind::Workout && a != b => {
                 merged = if account {
                     merge(b, a, known, None)?
@@ -505,11 +660,29 @@ pub fn apply_page(
         if candidate == ours || apply_one(&mut state, kind, id, candidate)? {
             *known = incoming;
             next.sent.remove(&key);
+            match kind {
+                Kind::Food if candidate.is_some() => {
+                    state.local.foods.remove(id);
+                }
+                Kind::Workout => {
+                    if let Some(sets) = state.local.sets.get_mut(id) {
+                        for set in candidate
+                            .and_then(|w| w["sets"].as_array())
+                            .into_iter()
+                            .flatten()
+                        {
+                            sets.remove(set["id"].as_str().unwrap());
+                        }
+                    }
+                }
+                _ => {}
+            }
         } else {
             known.pending = Some(record);
         }
     }
     if !more {
+        prune(&mut state, &next);
         next.rebuild = None;
         next.recovered.clear();
         // Nothing newer for the remaining keys. Their acknowledged baselines

@@ -652,9 +652,20 @@ async fn restored_database_accepts_missing_records_with_a_prior_revision() {
     let f = Fixture::new(16).await;
     let app = f.router(|_| {}).await;
     let (_, _, token) = f.account(&app).await;
+    let generation: Uuid = sqlx::query_scalar("SELECT generation FROM sync_generation")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query("UPDATE sync_generation SET generation=gen_random_uuid()")
+            .execute(&f.pool)
+            .await
+            .is_err()
+    );
+    let generation = generation.to_string();
     assert_eq!(
         pull(&app, &token, 73, 10).await,
-        json!({"cursor":0, "records":[], "more":false})
+        json!({"generation":generation, "cursor":0, "records":[], "more":false})
     );
     let change = exercise("restored", "Press", 73);
     let ok = push(&app, &token, change.clone()).await;
@@ -663,7 +674,7 @@ async fn restored_database_accepts_missing_records_with_a_prior_revision() {
     assert_eq!(push(&app, &token, change).await, ok);
     assert_eq!(
         pull(&app, &token, 73, 10).await,
-        json!({"cursor":1, "records":[], "more":false})
+        json!({"generation":generation, "cursor":1, "records":[], "more":false})
     );
     let conflict = push(&app, &token, exercise("restored", "Other", 73)).await;
     assert_eq!(conflict["status"], "conflict");
@@ -671,8 +682,109 @@ async fn restored_database_accepts_missing_records_with_a_prior_revision() {
     let deleted = json!({"kind":"exercise","id":"removed","base_rev":85,"data":null});
     assert_eq!(push(&app, &token, deleted).await["rev"], 2);
     let page = pull(&app, &token, 0, 100).await;
+    assert_eq!(page["generation"], generation);
     assert_eq!(page["records"][0]["data"]["name"], "Press");
     assert_eq!(page["records"][1]["deleted"], true);
+}
+
+fn full(result: &Value) {
+    assert_eq!(result["status"], "rejected");
+    assert!(
+        result["reason"]
+            .as_str()
+            .unwrap()
+            .contains("account is full")
+    );
+}
+
+async fn seed_exercises(admin: &PgPool, id: Uuid, rows: i64, data: &Value) {
+    sqlx::query(
+        "INSERT INTO records(user_id,kind,id,rev,data)
+         SELECT $1,'exercise',n::text,n,$2::jsonb || jsonb_build_object('id',n::text)
+         FROM generate_series(1,$3::bigint) n",
+    )
+    .bind(id)
+    .bind(data)
+    .bind(rows)
+    .execute(admin)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE accounts SET revision=$2 WHERE user_id=$1")
+        .bind(id)
+        .bind(rows)
+        .execute(admin)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_pushes_share_the_last_slot_and_tombstones_free_it() {
+    let f = Fixture::new(20).await;
+    let app = f.router(|_| {}).await;
+    let (id, _, token) = f.account(&app).await;
+    let initial = burnout_core::MAX_EXERCISES as i64 - 1;
+    seed_exercises(&f.admin, id, initial, &exercise("seed", "Press", 0)["data"]).await;
+    let replica = f.router(|_| {}).await;
+    let (a, b) = tokio::join!(
+        push(&app, &token, exercise("a", "Press", 0)),
+        push(&replica, &token, exercise("b", "Press", 0)),
+    );
+    let (ok, rejected) = if a["status"] == "ok" { (a, b) } else { (b, a) };
+    assert_eq!(ok["rev"], initial + 1);
+    full(&rejected);
+    let delete = json!({"kind":"exercise","id":"1","base_rev":1,"data":null});
+    let changes = json!([
+        delete,
+        exercise("new", "Squat", 0),
+        exercise("extra", "Squat", 0)
+    ]);
+    let reply = api(&app, "POST", "/v1/sync", &token, json!({"changes":changes}))
+        .await
+        .expect(200);
+    assert_eq!(reply["cursor"], initial + 3);
+    assert_eq!(reply["results"][0]["status"], "ok");
+    assert_eq!(reply["results"][1]["status"], "ok");
+    full(&reply["results"][2]);
+    full(&push(&app, &token, exercise("1", "Press", initial + 2)).await);
+    assert_eq!(
+        push(&app, &token, exercise("2", "Longer name", 2)).await["rev"],
+        initial + 4
+    );
+}
+
+#[tokio::test]
+async fn oversized_diary_allows_shrinks_and_deletions_but_no_growth() {
+    let f = Fixture::new(21).await;
+    let app = f.router(|_| {}).await;
+    let (id, _, token) = f.account(&app).await;
+    let mut large = exercise("seed", "Press", 0);
+    large["data"]["tip"] = json!("🟢".repeat(1000));
+    // Highly compressible data must still count at its full JSON size.
+    let rows = burnout_core::MAX_EXERCISES as i64;
+    seed_exercises(&f.admin, id, rows, &large["data"]).await;
+    let mut grow = large;
+    grow["id"] = json!("1");
+    grow["data"]["id"] = json!("1");
+    grow["data"]["name"] = json!("Longer name");
+    grow["base_rev"] = json!(1);
+    full(&push(&app, &token, grow).await);
+    let motion = burnout_core::anim::starters().remove(0);
+    let animation = json!({"kind":"animation","id":motion.id,"base_rev":0,"data":motion});
+    full(&push(&app, &token, animation.clone()).await);
+    let changes = json!([
+        exercise("1","Press",1),
+        {"kind":"exercise","id":"2","base_rev":2,"data":null},
+        exercise("extra","Squat",0)
+    ]);
+    let reply = api(&app, "POST", "/v1/sync", &token, json!({"changes":changes}))
+        .await
+        .expect(200);
+    assert_eq!(reply["cursor"], rows + 2);
+    assert_eq!(reply["results"][0]["status"], "ok");
+    assert_eq!(reply["results"][1]["status"], "ok");
+    full(&reply["results"][2]);
+    let (_, _, other) = f.account(&app).await;
+    assert_eq!(push(&app, &other, animation).await["status"], "ok");
 }
 
 #[tokio::test]

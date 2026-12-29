@@ -17,7 +17,7 @@ For canonical bytes, parse `data` as a Rust `serde_json::Value` with `float_roun
 
 ## Saved state
 
-Schema 2 stores `schema_version`, `settings`, `exercises`, `workouts`, `animations`, `foods` and optionally `active`. The compact saved state must fit within 20 MiB. The export envelope also counts toward the backup file limit.
+Schema 2 stores `schema_version`, `settings`, `exercises`, `workouts`, `animations`, `foods` and optionally `active` and `local`. The compact saved state must fit within 20 MiB. The export envelope also counts toward the backup file limit.
 
 IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Each collection has unique IDs. Set IDs are unique across all workouts, including the current one. Text lengths count Unicode scalar values unless specified in bytes. Numeric fields are integers except for the figure and pose measurements. Timestamps count UTC milliseconds since the Unix epoch, from 0 through 253370764799999. Nullable fields may be omitted. Reading a supported version ignores unknown fields, which may be discarded on export.
 
@@ -67,12 +67,18 @@ Burnout checks the envelope and checksum, migrates the data, validates records a
 
 **Merge** keeps local preferences and matching IDs, then appends missing exercises, animations, workouts and foods. Repeating a merge adds nothing. **Replace** takes the full imported state including preferences. Both sort workouts by start time. Import requires finishing any active workout. The combined candidate must pass the same validation, including set ID uniqueness and size limits. Failure leaves live state intact.
 
-Before installing an import the app saves a separate local copy of the previous state. Restore it from Settings. A later successful import replaces this restore point. Browser storage is separate from native app storage.
+The app stages a copy of the previous state for Undo. The diary write commits the import and selects that restore point. A failed write leaves the prior diary, restore point and sync baselines in place. Browser storage is separate from native app storage.
+
+Replace and Undo record the request in the new diary. Only after it is saved does sync start a full pull, preferring the chosen copy for matching records and sets. This includes values that match an older account revision. Account-only records and sets come back on that pull. Merge clears pending deletions for entries it adds back.
 
 ## Account sync
 
 The wire kinds are `settings` (ID `settings`), `exercise`, `animation`, `workout` and `food`. Preferences omit the four device flags. Only finished workouts sync. Each record uses the saved-state shape for that item. A null change payload deletes a record.
 
-Native `sync.json` stores the owner ID, pull cursor and a `known` map keyed by `kind/id`. Entries carry the server revision and canonical content hash. An empty hash records a deletion. Workout entries also keep hashes by set ID for three-way merges. An optional pending record waits for dependencies from later pages. Save the local state before its updated metadata so a repeated pull can safely replay a page. Acknowledgements refer to the exact snapshot sent and never advance the pull cursor.
+The diary’s optional `local` object holds a `checkpoint`, a one-time `replace` flag and hashes of explicitly deleted foods (`foods`, by ID) and sets (`sets`, by workout ID then set ID). Removing the last set deletes the workout. Adding a record back cancels its deletion. Push acknowledgements and completed pulls retire resolved deletions. Exports omit `local` and imports ignore it.
+
+Native `sync.json` stores the owner ID, server `generation`, pull cursor, matching `checkpoint` and a `known` map keyed by `kind/id`. Entries carry the server revision and canonical content hash. An empty hash records a deletion. Workout entries also keep hashes by set ID for three-way merges. An optional pending record waits for dependencies from later pages. The `sent` map holds the outstanding batch so an Undo survives a lost reply. Acknowledgements never advance the pull cursor.
+
+Save the diary before its updated checkpoint and baselines. A newer diary can replay an interrupted page. An older checkpoint triggers recovery with account priority for matching records. Missing records or sets without a matching deletion invalidate only the affected baselines and rewind the cursor for a full pull. The first generation initializes the metadata. A changed generation invalidates every revision, even between pages. Sync starts again from zero with phone priority before pushing.
 
 A device wipe removes local data, sync metadata, recovery files and the widget snapshot. Backups already shared or saved outside the app remain with their recipients.

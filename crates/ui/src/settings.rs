@@ -347,14 +347,10 @@ fn install(app: App, mode: Option<ImportMode>) {
                     "load_restore_point",
                     v.as_str().ok_or("There’s no earlier copy on this phone.")?,
                 )?;
-                app.state
-                    .with_untracked(|s| next.settings.keep_device(&s.settings));
+                app.state.with_untracked(|s| next.replacing(s));
                 (next, None)
             };
             let json = backend::encode(&next)?;
-            if mode != Some(ImportMode::Merge) {
-                app.sync.replace(app).await?;
-            }
             call("save_state", json!({"json":json, "restore":restore})).await?;
             Ok(next)
         }

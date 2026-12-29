@@ -9,8 +9,8 @@ Do this once. Afterwards a `v1.1.0` tag sends the app to Google Play internal te
 ### 1. Before any store work
 
 1. Put the server online with the [backend guide](BACKEND.md) and note its address, such as `https://api.example.org`.
-2. Fill in the four `[OWNER: ...]` entries in [PRIVACY.md](PRIVACY.md). The build stops while they remain, because the app shows this text.
-3. Tell GitHub where the server is: `gh variable set BURNOUT_API_URL --body https://api.example.org`
+2. Fill in the four `[OWNER: ...]` entries in [PRIVACY.md](PRIVACY.md), commit the file and push it to main. The build stops while they remain, because the app shows this text.
+3. Install the [GitHub CLI](https://cli.github.com), run `gh auth login`, then tell GitHub where the server is: `gh variable set BURNOUT_API_URL --body https://api.example.org`
 
 ### 2. Over-the-air updates
 
@@ -46,7 +46,7 @@ The address and public key are built into the app, so set them **before the firs
 
 ### 5. Save the secrets and send the first build
 
-1. `gh auth login` if needed, then `scripts/signing.sh upload`. It checks the files, saves them as GitHub secrets and asks for the Issuer ID.
+1. Run `scripts/signing.sh upload`. It checks the files, saves them as GitHub secrets and asks for the Issuer ID.
 2. `git switch main && git pull && git tag v1.0.0 && git push origin v1.0.0`, then follow [the run](../../../actions/workflows/release.yml).
 3. **iPhone:** when processing ends, TestFlight on your phone offers the build.
 4. **Android, first time only:** the upload step fails until Google has seen one build. Download `signed-android` from the run, open **Testing > Internal testing > Create new release**, upload `Burnout.aab`, then **Next** and **Save and publish**. Open the tester link on your phone. Always use the file from GitHub: a locally built one has a build number so high that later builds are refused.

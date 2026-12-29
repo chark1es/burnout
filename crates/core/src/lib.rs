@@ -36,6 +36,8 @@ pub struct AppState {
     pub animations: Vec<anim::Animation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<ActiveWorkout>,
+    #[serde(default, skip_serializing_if = "sync::Local::is_empty")]
+    pub local: sync::Local,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
@@ -197,6 +199,7 @@ impl Default for AppState {
             foods: vec![],
             animations,
             active: None,
+            local: sync::Local::default(),
         }
     }
 }
@@ -398,6 +401,7 @@ impl AppState {
     pub fn finish(&mut self, now: i64) -> Option<&Workout> {
         let mut w = self.active.take()?.workout;
         w.ended_at_ms = Some(now.clamp(w.sets.last()?.at_ms, 253_370_764_799_999));
+        self.local.sets.remove(&w.id);
         self.workouts.push(w);
         self.workouts.last()
     }
@@ -432,8 +436,100 @@ impl AppState {
             .iter_mut()
             .find(|w| w.sets.iter().any(|s| s.id == id))
             .ok_or("Set missing.")?;
-        w.sets.retain(|s| s.id != id);
+        let index = w.sets.iter().position(|s| s.id == id).unwrap();
+        let set = w.sets.remove(index);
+        self.local
+            .sets
+            .entry(w.id.clone())
+            .or_default()
+            .insert(set.id.clone(), sync::hash(&serde_json::json!(set)));
         self.workouts.retain(|w| !w.sets.is_empty());
+        Ok(())
+    }
+}
+
+/// Keep just the edited set and its parents in case a sync removes them.
+#[derive(Clone)]
+pub struct SetEdit {
+    workout: Workout,
+    exercise: Exercise,
+    animation: Option<anim::Animation>,
+}
+
+impl AppState {
+    pub fn set_edit(&self, id: &str) -> Option<SetEdit> {
+        let mut workout = self
+            .workouts
+            .iter()
+            .find(|w| w.sets.iter().any(|s| s.id == id))?
+            .clone();
+        workout.sets.retain(|s| s.id == id);
+        let exercise = self.exercise(&workout.sets[0].exercise_id)?.clone();
+        let animation = exercise
+            .animation_id
+            .as_ref()
+            .and_then(|id| self.animations.iter().find(|a| a.id == *id))
+            .cloned();
+        Some(SetEdit {
+            workout,
+            exercise,
+            animation,
+        })
+    }
+}
+
+impl SetEdit {
+    pub fn original(&self) -> &SetEntry {
+        &self.workout.sets[0]
+    }
+
+    pub fn save(&self, state: &mut AppState, reps: u32, weight_g: u32) -> Result<(), String> {
+        check_set(reps, weight_g)?;
+        let original = self.original();
+        if (reps, weight_g) == (original.reps, original.weight_g) {
+            return Ok(());
+        }
+        if let Some(current) = state
+            .workouts
+            .iter_mut()
+            .flat_map(|w| &mut w.sets)
+            .find(|s| s.id == original.id)
+        {
+            if original.reps != reps {
+                current.reps = reps;
+            }
+            if original.weight_g != weight_g {
+                current.weight_g = weight_g;
+            }
+            return Ok(());
+        }
+
+        let mut next = state.clone();
+        if next.exercise(&self.exercise.id).is_none() {
+            if let Some(a) = &self.animation
+                && !next.animations.iter().any(|v| v.id == a.id)
+            {
+                next.animations.push(a.clone());
+            }
+            next.add_exercise(self.exercise.clone())?;
+        }
+        let id = &self.workout.id;
+        if let Some(w) = next.workouts.iter_mut().find(|w| w.id == *id) {
+            w.sets.push(original.clone());
+            w.sets.sort_by_key(|s| s.at_ms);
+            w.started_at_ms = w.started_at_ms.min(original.at_ms);
+            w.day = local_day(w.started_at_ms, w.tz_offset_min)?;
+            w.ended_at_ms = w.ended_at_ms.max(Some(original.at_ms));
+        } else {
+            next.workouts.push(self.workout.clone());
+            next.workouts.sort_by_key(|w| w.started_at_ms);
+        }
+        if let Some(sets) = next.local.sets.get_mut(id) {
+            sets.remove(&original.id);
+        }
+        next.edit_set(&original.id, reps, weight_g)?;
+        next.validate()?;
+        *state = next;
         Ok(())
     }
 }

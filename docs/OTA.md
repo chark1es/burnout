@@ -46,9 +46,9 @@ Any static host works instead of the server if it offers public GET and bearer-a
 To package locally without uploading, first build the release UI as in the README. Then run
 
 ```sh
-cargo run --locked -p burnout-ota-tool -- pack "$HOME/burnout-ota.key" \
+cargo run --locked -p burnout-ota-tool -- pack "$HOME/burnout-signing/ota.key" \
   crates/ui/dist artifacts/ota 1.0.1 3 2 \
-  https://updates.example.org/bundle-1.0.1.zip "Clearer calendar labels"
+  https://api.example.org/updates/bundle-1.0.1.zip "Clearer calendar labels"
 ```
 
 ## What happens on a phone

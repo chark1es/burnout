@@ -59,9 +59,12 @@ Practice restoring to an **empty volume on an isolated replacement host** with t
 docker compose up -d --wait postgres
 docker compose exec -T postgres pg_restore -U postgres -d burnout --no-owner \
   --exit-on-error --single-transaction < "$HOME/burnout.dump"
-docker compose exec -T postgres psql -U postgres -d burnout -v ON_ERROR_STOP=1 \
-  -c 'TRUNCATE sessions, challenges; DELETE FROM estimates WHERE pending_until IS NOT NULL;'
+docker compose build server
+docker compose run --rm migrate
+docker compose run --rm migrate after-restore
 ```
+
+**Run `after-restore` after every restore, before serving traffic. Skipping it can leave phones out of sync.** The command uses the owner login. In one transaction it changes the sync generation, signs everyone out, clears email challenges and releases unfinished estimate reservations. It preserves completed estimates. Even if later writes bring the revision back to a phone's old cursor, the new generation tells the phone to pull the full diary and resend missing records after sign-in. Ordinary restarts and updates keep the same generation.
 
 Reapply account erasures and grant changes since the backup. Check the restored update version against the latest release before allowing publication. Stop writes to the old host for cutover. Start the replacement with `docker compose up -d --build`, verify readiness and account isolation, then direct traffic to it. When a device's cursor exceeds the restored revision, the server returns the lower cursor so the device can reconcile from a full pull.
 
@@ -129,7 +132,7 @@ All server variables in the table also accept a file path via the suffix `_FILE`
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | required for DB commands | Secret PostgreSQL connection string. Use the runtime login for `serve` and a separate schema owner for `migrate`, `grant` and `revoke`. Use `sslmode=verify-full` with a trusted CA in production. |
+| `DATABASE_URL` | required for DB commands | Secret PostgreSQL connection string. Use the runtime login for `serve` and a separate schema owner for `migrate`, `after-restore`, `grant` and `revoke`. Use `sslmode=verify-full` with a trusted CA in production. |
 | `LISTEN_ADDR` | `0.0.0.0:8080` | HTTP bind IP and port for `serve`, `fake` and the local `healthcheck` target. Terminate TLS at the ingress. |
 | `METRICS_ADDR` | unset | Optional second listener for private Prometheus `/metrics`. Provides request and server error totals. |
 | `TRUSTED_PROXIES` | `0` | Number of trusted forwarding hops, 0–16. Zero uses the socket peer. Otherwise take the Nth address from the right of X-Forwarded-For and reject missing or invalid addresses. |
@@ -159,7 +162,8 @@ All server variables in the table also accept a file path via the suffix `_FILE`
 * PostgreSQL groups IPv6 by /64 and counts IPv4 individually. IP limits also include 1200 API requests per minute, 100 authentication or deletion requests per 15 minutes and 120 update requests per minute. Accounts get 600 authenticated calls per minute, 30 estimate attempts per minute and 10 deletion attempts per 15 minutes. HTTP 429 includes retry guidance.
 * Only use a positive trusted proxy count when ingress controls prevent direct access and each trusted hop appends or sanitizes the forwarding chain. The production overlay assumes one hop and a NetworkPolicy-enforcing CNI. Configure connection, request-size and rate controls at the edge as well.
 * The runtime account must be a member of `burnout_app` or that role itself, with no role administration, superuser, BYPASSRLS or owner membership. Startup rejects an unsafe role. Pre-authentication identity lookups and expired-row cleanup use narrowly scoped owner functions. Account queries use explicit user keys and a transaction-local PostgreSQL setting checked by row-level policies. The runtime login cannot write grants. RLS protects against missing predicates. Protect database credentials independently because the service selects the transaction identity.
-* POST sync accepts up to 500 changes and 8 MiB, with a 512 KiB limit per canonical record. Other JSON requests allow 16 KiB except estimates, which allow 3 MiB. Use explicit `data: null` to delete. Core validates and canonicalizes records before storage. Settings are shared without device-only fields. A per-user row lock serializes revision assignment through commit. Identical replays succeed without advancing the revision. Stale writes to existing keys return the current record. A key missing after a restore accepts an insert even if the client remembers a prior revision. Only advance the read cursor from a successfully applied pull page. Pull requests default to 100 rows and allow 1–500. A byte cap can shorten a page. Keep pulling while `more` is true. A `since` above the current revision yields an empty page with that lower cursor and `more: false`. Reconcile with a full pull before resuming incremental sync. Tombstones remain until account deletion.
+* POST sync accepts up to 500 changes and 8 MiB, with a 512 KiB limit per canonical record. Other JSON requests allow 16 KiB except estimates, which allow 3 MiB. Use explicit `data: null` to delete. Core validates and canonicalizes records before storage. Settings are shared without device-only fields. A per-user row lock serializes revision assignment through commit. Identical replays succeed without advancing the revision. Stale writes to existing keys return the current record. A key missing after a restore accepts an insert even if the client remembers a prior revision. Each pull page includes the database generation UUID. A changed generation invalidates old revisions even when the cursor is unchanged. Only advance the read cursor from a successfully applied pull page. Pull requests default to 100 rows and allow 1–500. A byte cap can shorten a page. Keep pulling while `more` is true. A `since` above the current revision yields an empty page with that lower cursor and `more: false`. Reconcile with a full pull before resuming incremental sync. Tombstones remain until account deletion.
+* The server counts live records under the same account lock. It allows 5,000 exercises, 2,000 animations, 100,000 foods, one settings record and 49,999 completed workouts, leaving one workout slot for an active session. The combined limit is 18 MiB of uncompressed PostgreSQL JSON text. The remaining 2 MiB of the diary file budget allows for file structure, device settings and local data. A change that exceeds a limit gets an account-full rejection without consuming a revision. Other valid changes in the batch still apply in order. Deletions and smaller replacements free space even if the account already exceeds a limit.
 
 ## Estimates and privacy
 
@@ -202,7 +206,7 @@ kubectl rollout status deployment/burnout --timeout=240s
 kubectl port-forward service/burnout 8080:80
 ```
 
-The [server workflow](../.github/workflows/server.yml) runs integration tests with PostgreSQL 17 and builds the image. Its kind job uses [smoke.py](../deploy/smoke.py) to exercise two accounts, a sync round trip, the access gate, a CLI grant, fake inference and persistence across a rolling restart. Metrics-based scaling needs metrics-server. A kind cluster without it can still run at the configured replica count.
+The [server workflow](../.github/workflows/server.yml) runs integration tests with PostgreSQL 17 and builds the image. Its kind job uses [smoke.py](../deploy/smoke.py) to exercise two accounts, a sync round trip, the access gate, a CLI grant, fake inference, persistence across a rolling restart and generation changes after restore. Metrics-based scaling needs metrics-server. A kind cluster without it can still run at the configured replica count.
 
 ### Production
 
@@ -236,5 +240,16 @@ Each pod first runs `migrate` as an init container. SQLx uses a PostgreSQL advis
 ## Backups, restore and rotation
 
 * Enable encrypted managed snapshots and point-in-time recovery with separate access controls. For a logical backup, use the **owner** with a protected libpq service and password file. For example, `PGSERVICE=burnout-owner pg_dump --format=custom --file=/secure/burnout.dump`. Store the encrypted archive off-cluster. Back up role definitions and secret-manager configuration separately. A runtime-role dump may miss rows or fail under RLS.
-* Regularly restore into an isolated, empty database with the owner and runtime role provisioned. Use `PGSERVICE=burnout-restore pg_restore --exit-on-error --single-transaction --no-owner --dbname=burnout_restore /secure/burnout.dump` as its owner. Preserve ACLs and confirm that ownership of security-definer functions is correct. Check row counts and RLS using separate roles. Invalidate restored sessions and email challenges, remove stale pending usage and reapply erasures and billing changes made after the snapshot before exposing it. Run the matching image's migrations and check readiness and isolation. For an incident, pause writes during cutover and retain the old database read-only until verification. If recovery rolled revisions back, preserve device data and reconcile from a full pull before resuming incremental sync with old cursors.
+* Restore into an isolated, empty database with owner and runtime roles provisioned. Preserve ACLs and confirm ownership of security-definer functions. For example, run the following from a trusted administration environment with the release binary and owner credentials pointing at the replacement database.
+
+```sh
+PGSERVICE=burnout-restore pg_restore --exit-on-error --single-transaction --no-owner \
+  --dbname=burnout_restore /secure/burnout.dump
+export DATABASE_URL_FILE=/run/secrets/restore-owner-url
+burnout-server migrate
+burnout-server after-restore
+```
+
+**Run `after-restore` before opening traffic on every restored database, including snapshot and point-in-time recoveries. Skipping it can leave phones out of sync.** This rotates the generation, invalidates restored sessions and codes and removes pending estimate reservations. Reapply erasures and billing changes since the snapshot. Verify row counts, readiness and isolation with separate roles. Pause writes during cutover and keep the old database read-only until verification.
+
 * For mail or OpenRouter, issue replacement credentials, update the runtime Secret, run `kubectl -n burnout rollout restart deployment/burnout`, wait for rollout success, verify the feature and revoke the old credentials. Rotate the DB login using a second unprivileged login inheriting `burnout_app` during the rollout. Drain old connections before disabling the previous login. Rotate the owner password separately and update the migrator Secret before another rollout. Keep the schema owner identity stable. Rotate the TLS Secret through the ingress controller. There is no signing secret for sessions. To invalidate all sessions after a compromise, delete the session and challenge rows in an owner transaction.

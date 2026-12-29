@@ -81,17 +81,14 @@ impl AppState {
 
 ### Sync (`core::sync`, pure)
 
-Record kinds: `settings` (id `settings`; excludes health_enabled, auto_update, onboarded), `exercise`, `workout` (finished only), `animation`, `food`.
+The client syncs shared settings, exercises, animations, finished workouts and food. The diary keeps pending food and set deletions, a checkpoint and a one-time flag for Replace or Undo. These stay out of exports. Removing the last set deletes a workout.
 
-```rust
-pub struct SyncState { user_id: String, cursor: i64, known: BTreeMap<String /*"kind/id"*/, Known { rev: i64, hash: String }> }
-pub fn changes(&AppState, &SyncState) -> Vec<api::Change>;                    // upserts and deletions, found by comparing hashes, so no mutation needs to remember to mark anything
-pub fn apply(&AppState, &mut SyncState, pulled: Vec<api::Record>) -> Result<AppState, String>; // on a copy, fully validated
-pub fn acknowledge(&mut SyncState, &AppState, Vec<api::PushResult>) ;
-```
-Conflict rule (both sides changed since the last sync): workouts merge set by set, local wins per set; an edit beats a deletion; otherwise the device in use wins. The merged record is pushed again. Seed exercises and animations that are identical never conflict.
-First sign-in uploads what is on the phone and merges what is in the account. Nothing is deleted. If the phone holds another account's data the client refuses to mix them.
-Signing out syncs first, then removes that account's data from the device; unsynced changes require an explicit confirmation.
+1. Call `SyncState::prepare` before pulling. Missing rows or sets without explicit deletions invalidate their baselines and rewind the cursor once. An older diary checkpoint starts account recovery. A committed Replace or Undo starts a fresh merge with phone priority.
+2. Check `SyncState::restart` on every pull page. A changed server generation discards the page and old revisions and starts over at zero with phone priority. The first value initializes the generation.
+3. Apply each page on a validated copy with `apply_page`. When both sides changed, merge workouts by set ID. Edits beat deletions and the device in use wins conflicting edits. Open forms apply only changed fields to the latest record.
+4. Use `changes` for upserts and explicit deletions. Save the outstanding batch with `begin_push` before sending it. Call `acknowledge(&mut SyncState, &mut AppState, Vec<api::PushResult>)` against the live diary to retire acknowledged deletions. After each page or acknowledgement, assign a shared checkpoint and save the diary before its metadata.
+
+First sign-in combines the phone and account diaries. The client refuses to mix accounts. Signing out syncs first and requires confirmation before discarding unsynced changes.
 
 ## HTTP API (`crates/api` holds the serde types used by server and app)
 
@@ -106,7 +103,7 @@ The base path is `/v1`. Requests and replies use JSON. Client revision 3 uses `X
 | `GET /me` | `{ user: { id, email, created_at }, entitlements: [{ feature, expires_at? }], estimates: { used, limit, resets_at } }` |
 | `POST /me/delete-code` | Signed in, no body -> `{ challenge, expires_in_s, resend_in_s }`. Sends a separate deletion code to the account email. |
 | `DELETE /me` | Signed in, `{ challenge, code }` from the deletion flow -> account and associated records deleted (204) |
-| `GET /sync?since=<cursor>&limit=` | `{ records: [Record], cursor, more }` |
+| `GET /sync?since=<cursor>&limit=` | `{ generation, records: [Record], cursor, more }` |
 | `POST /sync` | `{ changes: [Change] }` (max 500) -> `{ results: [PushResult], cursor }` |
 | `POST /nutrition/estimate` | `{ text, detail?, image? (data URL, max 2 MB, jpeg/png/webp), locale }` -> see below |
 

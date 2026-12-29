@@ -301,14 +301,10 @@ fn Exercising(app: App, exercise: String) -> impl IntoView {
 #[component]
 pub(super) fn EditSet(app: App, set: String) -> impl IntoView {
     let state = app.state.read_untracked();
-    let Some(s) = state
-        .workouts
-        .iter()
-        .flat_map(|w| &w.sets)
-        .find(|s| s.id == set)
-    else {
+    let Some(edit) = state.set_edit(&set) else {
         return view! { <Screen app title="Edit set"><div class="empty"><p>"This set was removed on another device."</p></div></Screen> }.into_any();
     };
+    let s = edit.original();
     let x = state.exercise(&s.exercise_id).unwrap();
     let e = Entry::new(Some(s), x, state.settings.unit);
     let before = (s.reps, s.weight_g);
@@ -321,7 +317,7 @@ pub(super) fn EditSet(app: App, set: String) -> impl IntoView {
             <h1 style="margin:8px 0 12px">{name}</h1>
             {dials(e)}
             <button class="btn" style="margin-top:8px" on:click=move |_| match e.values() {
-                Ok((n, g)) => if app.change(|s| s.edit_set(&key.get_value(), n, g)) { app.done() },
+                Ok((n, g)) => if app.change(|s| edit.save(s, n, g)) { app.done() },
                 Err(err) => app.error(err),
             }>"Save"</button>
             {move || if deleting.get() {

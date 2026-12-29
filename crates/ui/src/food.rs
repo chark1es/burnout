@@ -663,13 +663,20 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
             // A sync may have refreshed the entry underneath an untouched sheet.
             return app.done();
         }
-        if title.trim() != e.name.trim() {
-            e.name = title.trim().chars().take(200).collect();
-            e.edited |= !new;
-        }
-        e.edited |= !new && next != e.nutrition;
-        e.nutrition = next;
-        if app.change(|s| if new { s.add_food(e) } else { s.edit_food(e) }) {
+        let name = if title.trim() == e.name.trim() {
+            e.name.clone()
+        } else {
+            title.trim().chars().take(200).collect()
+        };
+        if app.change(|s| {
+            if new {
+                e.name = name;
+                e.nutrition = next;
+                s.add_food(e)
+            } else {
+                s.save_food_edit(&e, name, next)
+            }
+        }) {
             app.tap("success");
             app.done()
         }
@@ -781,13 +788,17 @@ pub(super) fn Targets(app: App, day: String) -> impl IntoView {
     app.guard_form(move || read().ok() != Some((k, p)));
     let save = move |ev: web_sys::SubmitEvent| {
         ev.prevent_default();
-        let (k, p) = match read() {
+        let (calories, grams) = match read() {
             Ok(v) => v,
             Err(message) => return problem.set(message),
         };
         if app.change(|s| {
-            s.settings.kcal_target = k;
-            s.settings.protein_target_mg = p;
+            if calories != k {
+                s.settings.kcal_target = calories;
+            }
+            if grams != p {
+                s.settings.protein_target_mg = grams;
+            }
             Ok(())
         }) {
             app.done()

@@ -1,6 +1,6 @@
 //! Keeps the phone and the account in step. Local edits never wait for it.
 use super::*;
-use burnout_core::sync::{PAGE, Prefer, SyncState, acknowledge, apply_page, batch_len, changes};
+use burnout_core::sync::{PAGE, SyncState, acknowledge, apply_page, batch_len, changes};
 use std::task::{Poll, Waker};
 
 #[derive(Clone, PartialEq)]
@@ -125,19 +125,22 @@ impl Engine {
         self.pause();
         self.meta.set_value(None);
     }
-    /// Called under app.busy, before the new diary can become durable.
-    pub(crate) async fn replace(self, app: App) -> Result<(), String> {
-        let mut meta = self.load().await?;
-        if meta.user_id.is_empty() {
-            let Some(user) = app.session.with_untracked(Session::user) else {
-                return Ok(());
-            };
-            meta.user_id = user.id;
-        }
-        meta.reset(Prefer::Phone);
-        self.store(&meta, self.generation.get_value())
+    async fn save_diary(
+        self,
+        app: App,
+        mut next: AppState,
+        meta: &mut SyncState,
+        generation: u32,
+    ) -> Result<(), Halt> {
+        self.check(generation)?;
+        meta.checkpoint(&mut next);
+        let json = backend::encode(&next).map_err(Halt::Problem)?;
+        app.state.set(next);
+        // A crash between these writes replays the page or outstanding push.
+        call("save_state", json!({"json":json}))
             .await
-            .map_err(|_| backend::user_message("save_sync").to_string())
+            .map_err(Halt::Problem)?;
+        self.store(meta, generation).await
     }
     /// Sign-out must also wait for an already running sync.
     pub(crate) async fn flush(self, app: App) -> bool {
@@ -236,14 +239,19 @@ impl Engine {
                 "This phone holds data from another account.".into(),
             ));
         }
+        // The replacement flag is durable before we reset anything. Save
+        // that reset before the first page can clear the flag in the diary.
+        app.state.with_untracked(|s| meta.prepare(s));
+        if meta.rebuild.is_some() {
+            self.store(&meta, generation).await?;
+        }
         // Pull before every retry. Never adopt a push cursor.
         'round: for _ in 0..4 {
             loop {
                 let path = format!("/v1/sync?since={}&limit={PAGE}", meta.cursor);
                 let page = backend::request::<api::PullResponse>("GET", &path, &()).await?;
                 self.check(generation)?;
-                if !page.more && meta.behind(page.cursor) {
-                    meta.reset(Prefer::Phone);
+                if meta.restart(page.generation) {
                     self.store(&meta, generation).await?;
                     continue 'round;
                 }
@@ -251,20 +259,20 @@ impl Engine {
                     || meta.has_pending()
                     || meta.rebuild.is_some()
                     || !meta.sent.is_empty()
+                    || app
+                        .state
+                        .with_untracked(|s| !s.local.foods.is_empty() || !s.local.sets.is_empty())
                 {
                     let next = app
                         .state
                         .with_untracked(|s| apply_page(s, &mut meta, page.records, page.more))
                         .map_err(Halt::Problem)?;
-                    let json = backend::encode(&next).map_err(Halt::Problem)?;
-                    app.state.set(next);
-                    // State first. After a crash the page is applied again.
-                    call("save_state", json!({"json":json}))
-                        .await
-                        .map_err(Halt::Problem)?;
+                    meta.cursor = meta.cursor.max(page.cursor);
+                    self.save_diary(app, next, &mut meta, generation).await?;
+                } else {
+                    meta.cursor = meta.cursor.max(page.cursor);
+                    self.store(&meta, generation).await?;
                 }
-                meta.cursor = meta.cursor.max(page.cursor);
-                self.store(&meta, generation).await?;
                 if !page.more {
                     break;
                 }
@@ -272,8 +280,7 @@ impl Engine {
             let sent = app.state.get_untracked();
             let pending = changes(&sent, &meta);
             if !pending.is_empty() {
-                // Do not acknowledge a change whose local save failed. An older
-                // file on restart would otherwise look like a new deletion.
+                // Never push a change whose local save failed.
                 let json = backend::encode(&sent).map_err(Halt::Problem)?;
                 call("save_state", json!({"json":json}))
                     .await
@@ -311,11 +318,6 @@ impl Engine {
                     }
                     other => other?,
                 };
-                if meta.rolled_back(&reply) {
-                    meta.reset(Prefer::Phone);
-                    self.store(&meta, generation).await?;
-                    continue 'round;
-                }
                 for r in &reply.results {
                     match r {
                         api::PushResult::Conflict { .. } => conflict = true,
@@ -326,8 +328,9 @@ impl Engine {
                         api::PushResult::Ok { .. } => {}
                     }
                 }
-                acknowledge(&mut meta, &sent, reply.results);
-                self.store(&meta, generation).await?;
+                let mut current = app.state.get_untracked();
+                acknowledge(&mut meta, &mut current, reply.results);
+                self.save_diary(app, current, &mut meta, generation).await?;
                 rest = &rest[n..];
             }
             if rejected > 0 {

@@ -1,10 +1,10 @@
 """Exercise only the disposable local overlay in CI. Never print response bodies."""
 import contextlib
 import json
-import urllib.parse
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -53,7 +53,7 @@ def request(path, body=None, token=None, status=200):
         return json.load(response)
 
 
-def sign_in(email):
+def challenge(email):
     sent = request("auth/code", {"email": email})
     assert sent["expires_in_s"] == 600 and sent["resend_in_s"] == 30
     url = "http://127.0.0.1:18081/emails?" + urllib.parse.urlencode({"to": email})
@@ -61,18 +61,22 @@ def sign_in(email):
         message = json.load(inbox)[0]
     code = message["subject"].split()[0]
     assert len(code) == 8 and code.isdigit() and code in message["text"]
-    body = {"challenge": sent["challenge"], "code": code, "device": "kind"}
+    return {"challenge": sent["challenge"], "code": code, "device": "kind"}
+
+
+def sign_in(email):
+    body = challenge(email)
     token = request("auth/verify", body)["token"]
     assert request("auth/verify", body, status=422)["error"]["code"] == "invalid_code"
     return token
 
 
-def grant(email):
+def admin(command, *args):
     init = json.loads(kube("get", "deploy/burnout", "-o", "json"))["spec"]["template"]["spec"]
     container = init["initContainers"][0]
-    container["args"] = ["grant", email, "estimates", "--days", "1"]
+    container["args"] = [command, *args]
     job = {
-        "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "grant"},
+        "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": command},
         "spec": {"backoffLimit": 1, "template": {"spec": {
             "securityContext": init["securityContext"],
             "automountServiceAccountToken": False, "restartPolicy": "Never",
@@ -80,7 +84,7 @@ def grant(email):
         }}},
     }
     kube("create", "-f", "-", data=json.dumps(job))
-    kube("wait", "--for=condition=complete", "--timeout=90s", "job/grant")
+    kube("wait", "--for=condition=complete", "--timeout=90s", f"job/{command}")
 
 
 for resource in ["statefulset/postgres", "deployment/fake", "deployment/burnout"]:
@@ -97,20 +101,33 @@ with forward(), forward("fake", 18081, 8080, "/emails"):
                  "rest_secs": None, "animation_id": None},
     }
     assert request("sync", {"changes": [change]}, first)["results"][0]["status"] == "ok"
-    records = request("sync?since=0", token=first)["records"]
+    page = request("sync?since=0", token=first)
+    records = page["records"]
+    assert page["generation"]
     assert len(records) == 1 and records[0]["data"]["name"] == "Squat"
     second = sign_in("two@example.org")
     assert request("sync?since=0", token=second)["records"] == []
     meal = {"text": "toast", "locale": "en"}
     path = "nutrition/estimate"
     assert request(path, meal, first, 402)["error"]["code"] == "entitlement_required"
-    grant(email)
+    admin("grant", email, "estimates", "--days", "1")
     assert request(path, meal, first)["estimate"]["total"]["kcal"] == 200
 
 kube("rollout", "restart", "deployment/burnout")
 kube("rollout", "status", "deployment/burnout", "--timeout=240s")
-with forward():
-    assert request("sync?since=0", token=first)["records"] == records
+with forward(), forward("fake", 18081, 8080, "/emails"):
+    assert request("sync?since=0", token=first) == page
     assert request("sync?since=0", token=second)["records"] == []
     assert request("me", token=first)["estimates"]["used"] == 1
-print("Account isolation, sync, estimates and restart passed")
+    outstanding = challenge(email)
+    admin("after-restore")
+    request("me", token=first, status=401)
+    request("me", token=second, status=401)
+    request("auth/verify", outstanding, status=422)
+    fresh = sign_in(email)
+    same_cursor = request(f"sync?since={page['cursor']}", token=fresh)
+    assert same_cursor["cursor"] == page["cursor"] and not same_cursor["records"]
+    assert same_cursor["generation"] != page["generation"]
+    assert request("sync?since=0", token=fresh)["records"] == records
+    assert request("me", token=fresh)["estimates"]["used"] == 1
+print("Account isolation, sync, estimates, restart and restore passed")

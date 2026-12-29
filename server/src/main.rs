@@ -22,6 +22,8 @@ struct Cli {
 enum Command {
     Serve,
     Migrate,
+    /// Rotate the sync generation and invalidate credentials after restoring a backup.
+    AfterRestore,
     Grant {
         email: String,
         feature: Feature,
@@ -60,6 +62,21 @@ async fn main() -> anyhow::Result<()> {
                 .run(&pool)
                 .await
                 .context("Migration failed")?;
+        }
+        Command::AfterRestore => {
+            let pool = db::connect(&config::database()?, 1).await?;
+            let mut tx = pool.begin().await?;
+            let rotated = sqlx::query("UPDATE sync_generation SET generation=gen_random_uuid()")
+                .execute(&mut *tx)
+                .await?;
+            ensure!(rotated.rows_affected() == 1, "Missing sync generation");
+            sqlx::query("TRUNCATE sessions, challenges")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM estimates WHERE pending_until IS NOT NULL")
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
         }
         Command::Grant { email, days, .. } => {
             let event = if let Some(n) = days {

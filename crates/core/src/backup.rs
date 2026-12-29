@@ -224,6 +224,7 @@ pub fn export(state: &AppState, now: i64, app_version: &str) -> Result<String, S
     )?;
     let mut data = serde_json::to_value(state).map_err(|e| e.to_string())?;
     data.as_object_mut().unwrap().remove("active");
+    data.as_object_mut().unwrap().remove("local");
     data["settings"] = shared(&state.settings);
     let digest = checksum(&mut data)?;
     let file=json!({"format":"burnout-export","version":SCHEMA_VERSION,"exported_at_ms":now,"app_version":app_version,"checksum":digest,"data":data}).to_string();
@@ -250,6 +251,8 @@ pub(crate) struct SavedState {
     animations: Vec<anim::Animation>,
     foods: Option<Vec<FoodEntry>>,
     active: Option<ActiveWorkout>,
+    #[serde(default)]
+    local: sync::Local,
 }
 
 impl TryFrom<SavedState> for AppState {
@@ -279,6 +282,7 @@ impl TryFrom<SavedState> for AppState {
             animations: saved.animations,
             foods,
             active: saved.active,
+            local: saved.local,
         })
     }
 }
@@ -325,6 +329,7 @@ pub fn preview_import(file: &str) -> Result<ImportPreview, String> {
     // Verify the original checksum before ignoring legacy device preferences.
     Settings::default()
         .insert_device(env.data.get_mut("settings").ok_or("Invalid preferences.")?)?;
+    env.data.as_object_mut().unwrap().remove("local");
     let data = migrate(env.version, env.data)?;
     validate(&data)?;
     Ok(ImportPreview {
@@ -338,6 +343,18 @@ pub fn preview_import(file: &str) -> Result<ImportPreview, String> {
         data,
     })
 }
+impl AppState {
+    /// Commit the request for a fresh merge in the same write as Replace or Undo.
+    pub fn replacing(&mut self, previous: &Self) {
+        self.settings.keep_device(&previous.settings);
+        self.local = sync::Local {
+            checkpoint: previous.local.checkpoint,
+            replace: true,
+            ..Default::default()
+        };
+    }
+}
+
 choices!(ImportMode, Merge, Replace);
 impl ImportPreview {
     /// Construct a candidate so the caller can durably save a restore point before swapping.
@@ -382,10 +399,18 @@ impl ImportPreview {
                         .filter(|a| !motions.contains(&a.id))
                         .cloned(),
                 );
+                for food in &next.foods[local.foods.len()..] {
+                    next.local.foods.remove(&food.id);
+                }
+                for workout in &next.workouts[local.workouts.len()..] {
+                    next.local.sets.remove(&workout.id);
+                }
                 next
             }
         };
-        next.settings.keep_device(&local.settings);
+        if mode == ImportMode::Replace {
+            next.replacing(local);
+        }
         next.workouts.sort_by_key(|w| w.started_at_ms);
         validate(&next)?;
         Ok(next)
