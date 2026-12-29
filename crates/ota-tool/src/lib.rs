@@ -78,7 +78,7 @@ impl Fields {
         let mut left = MAX_EXPANDED;
         for i in 0..zip.len() {
             let file = zip.by_index(i).map_err(|e| e.to_string())?;
-            let name = file.name().to_owned();
+            let name = file.name().map_err(|e| e.to_string())?.into_owned();
             if name.len() > 512
                 || name.contains(['\\', ':', '\0'])
                 || name.split('/').any(|p| matches!(p, "" | "." | ".."))
