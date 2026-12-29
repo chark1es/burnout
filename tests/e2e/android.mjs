@@ -35,6 +35,7 @@ async function firstSet() {
     });
     assert.equal(saved.workout.sets.length, 1);
     assert.equal(saved.workout.sets[0].exercise_id, 'squat');
+    assert.equal(saved.workout.sets[0].reps, 10);
     assert.equal(saved.timer.duration_secs, 90);
     screenshot('first-set');
     return saved;
@@ -54,7 +55,11 @@ function reminder() {
 async function resume(page, saved) {
   await page.tap(/^Continue workout/);
   await page.see(/1 set so far/);
-  await page.see(/01 Squat\s*10 reps/);
+  await until('saved Squat set in the log', () => page.evaluate(() => {
+    const set = document.querySelector('.sets .line');
+    return set?.querySelector('span')?.innerText.trim().replace(/\s+/g, ' ') === '01 Squat' &&
+      set.querySelector('b')?.innerText.trim() === '10 reps';
+  }));
   assert.deepEqual(active(), saved);
   await until('countdown matching the original deadline', () => page.evaluate(timer => {
     const text = document.querySelector('[role=timer]')?.textContent;
@@ -107,6 +112,7 @@ async function navigation(page, originalPid) {
     // The WebView is edge-to-edge under gesture and three-button navigation.
     // Let the editor finish scrolling and apply the current system insets.
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // DOTS in anim-ui/src/edit/stage.rs puts the near hand fifth.
     const hand = document.querySelectorAll('.anim-canvas .anim-dot')[4].getBoundingClientRect();
     return [hand.x + hand.width / 2, hand.y + hand.height / 2, devicePixelRatio];
   });
@@ -217,14 +223,14 @@ async function release() {
   assert.doesNotMatch(logs, /ClassNotFound|NoSuchMethod|NoClassDefFoundError/);
 }
 
-// sys.boot_completed can precede the first usable launcher window.
-await until('launcher after boot', launcher, 45000);
-if (process.argv[2] === 'debug') {
-  await debug();
-  assertNoCrash();
-  await widget().catch(error => console.warn(`::warning::Optional history widget: ${error.message}`));
+const variant = process.argv[2];
+if (variant === 'widget') {
+  await widget();
 } else {
-  assert.equal(process.argv[2], 'release');
-  await release();
+  // sys.boot_completed can precede the first usable launcher window.
+  await until('launcher after boot', launcher, 45000);
+  assert.ok(['debug', 'release'].includes(variant));
+  if (variant === 'debug') await debug();
+  else await release();
   assertNoCrash();
 }

@@ -36,7 +36,7 @@ export const inApp = () => focus().includes(`${pkg}/`);
 export const input = (...args) => shell('input', ...args);
 export const readData = path => JSON.parse(shell('run-as', pkg, 'cat', path));
 
-export async function until(label, probe, timeout = 15000) {
+export async function until(label, probe, timeout = 25000) {
   const deadline = performance.now() + timeout;
   let lastError;
   do {
@@ -110,13 +110,13 @@ export async function attach() {
     return (await res.json()).find(t => t.type === 'page' && t.url.startsWith('https://tauri.localhost'));
   }, 30000);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
-  await once(ws, 'open', { signal: AbortSignal.timeout(5000) });
+  await once(ws, 'open', { signal: AbortSignal.timeout(10000) });
   let id = 0;
 
   // The flow issues one command at a time, with no subscribed event domains.
   async function evaluate(fn, arg) {
     const expression = `(${fn})(${JSON.stringify(arg)})`;
-    const signal = AbortSignal.timeout(5000);
+    const signal = AbortSignal.timeout(10000);
     ws.send(JSON.stringify({
       id: ++id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true },
     }));

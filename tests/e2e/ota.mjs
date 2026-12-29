@@ -38,7 +38,8 @@ export async function updates() {
   stop();
   const good = stage('1.0.1');
   await checkInterface('ota-confirmed');
-  await until('ota_ready acknowledgement', () => index().attempts === null);
+  // ota_check can hold the same lock as ota_ready for its 45s network timeout.
+  await until('ota_ready acknowledgement', () => index().attempts === null, 60000);
   assert.deepEqual(index().active, good);
   stop();
 
