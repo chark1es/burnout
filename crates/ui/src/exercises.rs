@@ -17,7 +17,17 @@ fn open(app: App, picking: bool, id: &str) {
     }
 }
 #[component]
-pub(super) fn List(app: App, picking: bool) -> impl IntoView {
+pub(super) fn Library(app: App) -> impl IntoView {
+    view! { <h1 class="top">"Moves"</h1><List app picking=false/> }
+}
+#[component]
+pub(super) fn Pick(app: App) -> impl IntoView {
+    view! {
+        <Screen app title="Workout"><h1 style="margin-top:14px">"Pick a move"</h1><List app picking=true/></Screen>
+    }
+}
+#[component]
+fn List(app: App, picking: bool) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let search = NodeRef::<leptos::html::Input>::new();
     let clear = move |_| {
@@ -27,80 +37,117 @@ pub(super) fn List(app: App, picking: bool) -> impl IntoView {
             let _ = input.focus();
         }
     };
-    let state = app.state.read_untracked();
-    let mut recent = HashMap::new();
-    for set in state.workouts_including_active().flat_map(|w| &w.sets) {
-        let t = recent.entry(set.exercise_id.clone()).or_insert(0);
-        *t = (*t).max(set.at_ms);
-    }
-    let mut list = state
-        .exercises
-        .iter()
-        .filter(|x| !x.archived)
-        .cloned()
-        .collect::<Vec<_>>();
-    list.sort_by_key(|x| {
-        (
-            std::cmp::Reverse(recent.get(&x.id).copied()),
-            x.name.to_lowercase(),
-        )
+    // Follows new exercises and sync, without rebuilding rows on every set.
+    let list = Memo::new(move |_| {
+        app.state.with(|state| {
+            let mut recent = HashMap::new();
+            for set in state.workouts_including_active().flat_map(|w| &w.sets) {
+                let t = recent.entry(set.exercise_id.as_str()).or_insert(0);
+                *t = (*t).max(set.at_ms);
+            }
+            let mut list = state
+                .exercises
+                .iter()
+                .filter(|x| !x.archived)
+                .collect::<Vec<_>>();
+            list.sort_by_key(|x| {
+                (
+                    std::cmp::Reverse(recent.get(x.id.as_str()).copied()),
+                    x.name.to_lowercase(),
+                )
+            });
+            list.into_iter()
+                .map(|x| (x.clone(), recent.contains_key(x.id.as_str())))
+                .collect::<Vec<_>>()
+        })
     });
-    let list = StoredValue::new(list);
+    let rows = move |used: bool| {
+        view! {
+            <For each=move || {
+                    let term = query.get().trim().to_lowercase();
+                    let all = !term.is_empty();
+                    list.with(|l| l.iter()
+                        .filter(|(_, recent)| if all { !used } else { *recent == used })
+                        .filter(|(x, _)| x.name.to_lowercase().contains(&term) || x.muscles.to_lowercase().contains(&term))
+                        .map(|(x, _)| x.clone()).collect::<Vec<_>>())
+                } key=|x| (x.id.clone(), x.name.clone(), x.animation_id.clone()) let:x>
+                <Item app picking x/>
+            </For>
+        }
+    };
+    let recent =
+        move || query.with(|q| q.trim().is_empty()) && list.with(|l| l.iter().any(|(_, r)| *r));
+    let missing = move || {
+        let term = query.get().trim().to_owned();
+        let lower = term.to_lowercase();
+        (!term.is_empty() && !list.with(|l| l.iter().any(|(x, _)| x.name.to_lowercase() == lower)))
+            .then_some(term)
+    };
+    view! {
+        <div class="search">
+            <label>{icon("search")}
+                <input node_ref=search type="search" autocomplete="off" maxlength="100" enterkeyhint="search"
+                    placeholder="Find or add a move" aria-label="Find or add a move"
+                    on:input=move |ev| query.set(event_target_value(&ev))/></label>
+            <button type="button" class="icon" aria-label="Clear search" hidden=move || query.with(String::is_empty)
+                on:click=clear>{icon("close")}</button>
+        </div>
+        <Show when=recent><h2 class="label">"Recent"</h2></Show>
+        {rows(true)}
+        <Show when=recent><h2 class="label">"All moves"</h2></Show>
+        {rows(false)}
+        {move || missing().map(|term| {
+            let name = term.clone();
+            view! {
+                <button class="row" on:click=move |_| app.push(Route::NewExercise(name.clone(), picking))>
+                    <span style="font-weight:600;color:var(--accent)">{format!("Add “{term}”")}</span>{icon("plus")}</button>
+            }
+        })}
+        <div style="height:16px;flex:none"></div>
+    }
+}
+#[component]
+fn Item(app: App, picking: bool, x: Exercise) -> impl IntoView {
+    let motion = app.state.with_untracked(|s| movement(s, &x));
+    let subtitle = if x.muscles.is_empty() {
+        kind(x.kind).to_owned()
+    } else {
+        format!("{}, {}", x.muscles, kind(x.kind).to_lowercase())
+    };
+    let key = x.id.clone();
+    view! {
+        <button class="row move" on:click=move |_| open(app, picking, &key)>
+            <div class="thumb" aria-hidden="true" style="flex:none">{motion.map(still)}</div>
+            <span><strong>{x.name}</strong><small>{subtitle}</small></span>
+            {icon("next")}
+        </button>
+    }
+}
+#[component]
+pub(super) fn New(app: App, name: String, picking: bool) -> impl IntoView {
     let k = RwSignal::new(Kind::Machine);
     let measure = RwSignal::new(Measure::Reps);
+    let title = StoredValue::new(name.clone());
     view! {
-    {if picking{view!{<Header app title="Workout"/>}.into_any()}else{view!{<Header app/>}.into_any()}}
-    <h1>{if picking{"Pick an exercise"}else{"Exercises"}}</h1>
-    <div class="search">
-        <label>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-            <input node_ref=search type="search" autocomplete="off" maxlength="100"
-                placeholder="Find or add an exercise" aria-label="Find or add an exercise"
-                on:input=move |ev|query.set(event_target_value(&ev))/>
-        </label>
-        <button type="button" aria-label="Clear search" hidden=move||query.with(String::is_empty)
-            on:click=clear>"×"</button>
-    </div>
-    {move||{
-     let term=query.get().trim().to_owned();
-     let lower=term.to_lowercase();
-     let items=list.with_value(|xs|xs.iter().filter(|x|x.name.to_lowercase().contains(&lower)||x.muscles.to_lowercase().contains(&lower)).cloned().collect::<Vec<_>>());
-     let exact=items.iter().any(|x|x.name.to_lowercase()==lower);
-     let empty=items.is_empty();
-     let mut was_recent=false;
-     let rows=items.into_iter().enumerate().map(|(i,x)|{
-       let used=recent.contains_key(&x.id);
-       let heading=lower.is_empty()&&(i==0||used!=was_recent);
-       was_recent=used;
-       let subtitle=if x.muscles.is_empty(){kind(x.kind).to_owned()}else{format!("{} · {}",kind(x.kind),x.muscles)};
-       view!{
-        {heading.then(||view!{<h2 class="eyebrow">{if used{"Recent"}else{"Library"}}</h2>})}
-        <button class="row item" on:click=move |_|open(app,picking,&x.id)>
-        <span><strong>{x.name}</strong><small>{subtitle}</small></span>
-        {x.animation_id.is_some().then(||view!{<svg class="play" role="img" aria-label="Has movement demo" viewBox="0 0 24 24"><path d="M7 4v16l12-8Z"/></svg>})}
-        <Arrow/></button>
-       }
-     }).collect_view();
-     let add=(!term.is_empty()&&!exact).then(||{
-      let label=format!("Add “{term}”");
-      view!{
-       <div class="add">
-       {empty.then(||view!{<p>"No match yet. Add your own exercise."</p>})}
-       <label>"Type"<select on:change=move |e|k.set(match event_target_value(&e).as_str(){"Free weights"=>Kind::FreeWeight,"Bodyweight"=>Kind::Bodyweight,"Cardio"=>Kind::Cardio,_=>Kind::Machine})>
-         {[Kind::Machine,Kind::FreeWeight,Kind::Bodyweight,Kind::Cardio].map(|v|view!{<option selected=k.get_untracked()==v>{kind(v)}</option>})}
-       </select></label>
-       <div class="choices" role="group" aria-label="Measure">
-       {[Measure::Reps,Measure::Seconds].map(|m|view!{<button aria-pressed=move||(measure.get()==m).to_string() on:click=move |_|measure.set(m)>{if m==Measure::Reps{"Reps"}else{"Seconds"}}</button>})}
-       </div>
-       <button class="slab" on:click=move |_|{
-        let x=Exercise{id:id(),name:term.clone(),kind:k.get_untracked(),measure:measure.get_untracked(),muscles:String::new(),tip:String::new(),rest_secs:None,animation_id:None,custom:true,archived:false};
-        let key=x.id.clone();
-        if app.change(|s|s.add_exercise(x)){open(app,picking,&key)}
-       }>{label}<Arrow/></button></div>
-      }
-     });
-     view!{{rows}{add}}
-    }}
+        <SheetHead app title=name/>
+        <div class="sheet-body"><div class="form" style="margin-top:6px">
+            <div class="field"><span>"What do you use?"</span>
+                {segments("Kind", vec![(Kind::Machine, "Machine".into()), (Kind::FreeWeight, "Weights".into()),
+                    (Kind::Bodyweight, "Body".into()), (Kind::Cardio, "Cardio".into())], move || k.get(), move |v| k.set(v))}</div>
+            <div class="field"><span>"What do you count?"</span>
+                {segments("Measure", vec![(Measure::Reps, "Reps".into()), (Measure::Seconds, "Seconds".into())],
+                    move || measure.get(), move |v| measure.set(v))}</div>
+            <button class="btn" on:click=move |_| {
+                let x = Exercise { id: id(), name: title.get_value(), kind: k.get_untracked(), measure: measure.get_untracked(),
+                    muscles: String::new(), tip: String::new(), rest_secs: None, animation_id: None, custom: true, archived: false };
+                let key = x.id.clone();
+                if app.change(|s| s.add_exercise(x)) {
+                    app.back();
+                    // Wait for the sheet to leave the stack before opening the move.
+                    gloo_timers::callback::Timeout::new(80, move || open(app, picking, &key)).forget();
+                }
+            }>"Add move"</button>
+        </div></div>
     }
 }
 pub(super) fn movement(s: &AppState, x: &Exercise) -> Option<anim::Animation> {
@@ -109,22 +156,60 @@ pub(super) fn movement(s: &AppState, x: &Exercise) -> Option<anim::Animation> {
         .find(|a| Some(&a.id) == x.animation_id.as_ref())
         .cloned()
 }
+/// A looping figure that rests while its screen is covered.
 pub(super) fn figure(a: anim::Animation) -> impl IntoView {
     let animation = RwSignal::new(a);
-    view! {<div class="figure"><FigurePlayer animation/></div>}
+    let Active(active) = expect_context::<Active>();
+    view! { <FigurePlayer animation playing=active/> }
+}
+fn still(a: anim::Animation) -> impl IntoView {
+    // The end of the first movement says more than the starting stance.
+    let frame = a.keyframes.get(1).or(a.keyframes.first()).copied();
+    let mut a = a;
+    a.keyframes = frame.into_iter().collect();
+    view! { <FigurePlayer animation=RwSignal::new(a) playing=Signal::from(false)/> }
 }
 #[component]
 pub(super) fn Detail(app: App, exercise: String) -> impl IntoView {
+    let key = StoredValue::new(exercise);
+    // Rebuild for a saved animation or new results, not for every change.
+    let version = Memo::new(move |_| {
+        app.state.with(|s| {
+            let id = key.get_value();
+            let x = s.exercise(&id);
+            (
+                x.and_then(|x| movement(s, x)),
+                progress(s, &id)
+                    .into_values()
+                    .map(|s| (s.id.clone(), s.reps, s.weight_g))
+                    .collect::<Vec<_>>(),
+            )
+        })
+    });
+    let name = app
+        .state
+        .with_untracked(|s| s.exercise(&key.get_value()).map(|x| x.name.clone()))
+        .unwrap_or_default();
+    view! {
+        <div class="screen" tabindex="-1"><div class="col">
+            <Bar app title=name/>
+            {move || { version.track(); body(app, key) }}
+            <div class="stick"><button class="btn" on:click=move |_| app.choose(&key.get_value())>"Log this move"</button></div>
+        </div></div>
+    }
+}
+fn body(app: App, xid: StoredValue<String>) -> AnyView {
     let s = app.state.read_untracked();
-    let x = s.exercise(&exercise).unwrap();
+    let Some(x) = s.exercise(&xid.get_value()) else {
+        return ().into_any();
+    };
     let u = s.settings.unit;
     let motion = movement(&s, x);
     let label = if motion.is_some() {
-        "Edit animation"
+        "Adjust the figure"
     } else {
-        "Create animation"
+        "Show how it’s done"
     };
-    let xid = StoredValue::new(exercise);
     let points = progress(&s, &x.id);
     let weighted = points.values().any(|set| set.weight_g > 0);
     let last = points
@@ -164,35 +249,45 @@ pub(super) fn Detail(app: App, exercise: String) -> impl IntoView {
     } else {
         "Longest time · seconds".into()
     };
+    let steps = last.len();
+    let line = last
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let x = if steps < 2 {
+                0.
+            } else {
+                i as f64 * 320. / (steps - 1) as f64
+            };
+            let y = 126. - p.1.saturating_sub(floor) as f64 * 116. / (max - floor).max(1) as f64;
+            format!("{}{x:.1} {y:.1}", if i == 0 { 'M' } else { 'L' })
+        })
+        .collect::<String>();
     view! {
-    <Header app title="Exercise"/>
-    <h1>{x.name.clone()}</h1>
-    <p class="eyebrow">{if x.muscles.is_empty(){kind(x.kind).into()}else{format!("{} · {}",kind(x.kind),x.muscles)}}</p>
-    {motion.map(figure)}
-    {(!x.tip.is_empty()).then(||view!{<p>{x.tip.clone()}</p>})}
-    <button class="row action" on:click=move |_|app.push(Route::Editor(xid.get_value()))>{label}<Arrow/></button>
-    <h2 class="rule">"Your best"</h2>
-    {if let Some(set)=best(&s,&x.id){view!{
-      <strong class="big">{set_text(set,x,u)}</strong>
-      <p class="small">{title}</p>
-      <div class="plot">
-        <div class="axis">{tick(max)}<span>{tick(floor)}</span></div>
-        <div class="progress" aria-label="Progress by workout day">
-          {last.iter().map(|(d,v,text)|view!{
-            <span style=format!("height:{}%",((*v-floor) as f64*100./(max-floor) as f64).max(1.)) title=format!("{d}: {text}")></span>
-          }).collect_view()}
+        {motion.map(|a| view! { <div class="stage">{figure(a)}</div> })}
+        <p class="quiet" style="margin-top:18px">{if x.muscles.is_empty() { kind(x.kind).into() } else { format!("{}, {}", x.muscles, kind(x.kind).to_lowercase()) }}</p>
+        {(!x.tip.is_empty()).then(|| view! { <p style="margin-top:6px;font-size:1.0625rem">{x.tip.clone()}</p> })}
+        <div class="rows" style="margin-top:18px"><button class="row" on:click=move |_| app.push(Route::Editor(xid.get_value()))>
+            <span>{label}</span>{icon("next")}</button></div>
+        <div class="group"><h2>"Your best"</h2>
+            {if let Some(set) = best(&s, &x.id) {
+                view! {
+                    <p class="num best">{set_text(set, x, u)}</p>
+                    {(steps > 1).then(|| view! {
+                        <p class="quiet">{title}</p>
+                        <svg class="chart" viewBox="0 0 320 132" preserveAspectRatio="none" role="img"
+                            aria-label=format!("From {} to {}", tick(last[0].1), tick(last[steps - 1].1))><path d=line/></svg>
+                        <div class="ends"><span>{last[0].0.clone()}</span><span>{last[steps - 1].0.clone()}</span></div>
+                    })}
+                    <details><summary>"All days"</summary><div class="rows">{last.into_iter().rev().map(|(d, _, text)| view! {
+                        <div class="row"><span>{d}</span><b class="tnum">{text}</b></div> }).collect_view()}</div></details>
+                }.into_any()
+            } else {
+                view! { <p class="quiet">"Log one set and your best shows up here."</p> }.into_any()
+            }}
         </div>
-      </div>
-      <div class="line small">
-        <span>{last.first().unwrap().0.clone()}</span>
-        {(last.len()>1).then(||view!{<span>{last.last().unwrap().0.clone()}</span>})}
-      </div>
-      <details><summary>"See progress by day"</summary>{last.into_iter().rev().map(|(d,_,text)|view!{<div class="line"><span>{d}</span><b>{text}</b></div>}).collect_view()}</details>
-    }.into_any()}else{view!{<p>"Log your first set to see your best here. Each workout day adds a bar to your progress chart."</p>}.into_any()}}
-    <h2 class="rule">"Rest between sets"</h2>
-    <logging::RestControl app exercise=x.id.clone()/>
-    <div class="dock"><Notices app/><button class="slab" on:click=move |_|app.choose(&xid.get_value())>"Log this exercise"<Arrow/></button></div>
-    }
+        <div class="group" style="margin-bottom:12px"><h2>"Rest between sets"</h2><logging::RestControl app exercise=x.id.clone()/></div>
+    }.into_any()
 }
 #[component]
 pub(super) fn Editor(app: App, exercise: String) -> impl IntoView {
@@ -207,23 +302,34 @@ pub(super) fn Editor(app: App, exercise: String) -> impl IntoView {
         .filter(|a| a.starter)
         .cloned()
         .collect::<Vec<_>>();
+    let (name, templates) = (StoredValue::new(name), StoredValue::new(templates));
     let xid = StoredValue::new(exercise);
     view! {
-    {move||if let Some(mut a)=initial.get(){
-      if a.starter{a.id=id();a.starter=false;a.name=name.clone();}
-      let key=a.id.clone();
-      view!{<AnimationEditor initial=a back_guard=app.guard on_save=Callback::new(move |mut a:anim::Animation|{
-       a.id=key.clone();a.starter=false;
-       if app.change(|s|s.attach(&xid.get_value(),a)){app.guard.set(None);app.back()}
-      }) on_cancel=Callback::new(move |()|{app.guard.set(None);app.back()})/>}.into_any()
-    }else{
-       let blank=anim::Animation{id:id(),name:name.clone(),keyframes:vec![anim::Keyframe::default()],..Default::default()};
-       view!{
-        <Header app title="Animation"/><h1>"Choose a starting pose"</h1>
-        <button class="slab" on:click=move |_|initial.set(Some(blank.clone()))>"Start from scratch"<Arrow/></button>
-        <h2>"Or edit a movement"</h2>
-        {templates.iter().cloned().map(|a|view!{<button class="row" on:click=move |_|initial.set(Some(a.clone()))>{a.name.clone()}<Arrow/></button>}).collect_view()}
-       }.into_any()
-    }}
+        {move || if let Some(mut a) = initial.get() {
+            if a.starter { a.id = id(); a.starter = false; a.name = name.get_value(); }
+            let key = a.id.clone();
+            view! {
+                <div class="screen" tabindex="-1"><div class="col">
+                    <AnimationEditor initial=a back_guard=app.guard on_save=Callback::new(move |mut a: anim::Animation| {
+                        a.id = key.clone();
+                        a.starter = false;
+                        if app.change(|s| s.attach(&xid.get_value(), a)) { app.guard.set(None); app.back() }
+                    }) on_cancel=Callback::new(move |()| { app.guard.set(None); app.back() })/>
+                </div></div>
+            }.into_any()
+        } else {
+            let blank = anim::Animation { id: id(), name: name.get_value(), keyframes: vec![anim::Keyframe::default()], ..Default::default() };
+            view! {
+                <Screen app>
+                    <h1 style="margin:14px 0 18px">"Start from"</h1>
+                    <button class="btn soft" on:click=move |_| initial.set(Some(blank.clone()))>"A standing figure"</button>
+                    <h2 class="label">"Or a similar move"</h2>
+                    {templates.get_value().into_iter().map(|a| { let shown = a.clone(); view! {
+                        <button class="row move" on:click=move |_| initial.set(Some(a.clone()))>
+                            <div class="thumb" aria-hidden="true" style="flex:none">{still(shown.clone())}</div>
+                            <span><strong>{shown.name.clone()}</strong></span>{icon("next")}</button> } }).collect_view()}
+                </Screen>
+            }.into_any()
+        }}
     }
 }

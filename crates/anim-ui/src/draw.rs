@@ -228,15 +228,15 @@ pub fn art(scene: impl Fn() -> Scene + Send + Sync + 'static) -> impl IntoView {
     let outline = move || scene.get().style.colour != Ink::Inherit;
     let ink = move || match scene.get().style.colour {
         Ink::Inherit => "currentColor",
-        Ink::Straw => "var(--t1)",
-        Ink::Bronze => "var(--t2)",
-        Ink::Violet => "var(--t3)",
-        Ink::Blue => "var(--t4)",
+        Ink::Straw => "var(--a1)",
+        Ink::Bronze => "var(--a2)",
+        Ink::Violet => "var(--a3)",
+        Ink::Blue => "var(--a4)",
     };
     view! {
         <g stroke-linecap="round" stroke-linejoin="round" fill="none" stroke="currentColor">
             <path d=move || props.with(|p| p.0.clone()) stroke-width="4.5" />
-            // An inherited edge keeps pale inks legible on chalk and dark inks on iron.
+            // An inherited edge keeps pale inks legible on light and dark grounds.
             <g stroke-width=move || scene.get().style.thickness+3.
                 display=move || if outline() { "inline" } else { "none" }>
                 <path d=move || far.get() opacity="0.44" />

@@ -1,9 +1,13 @@
+use leptos::prelude::Callback;
+
 /// Ordinary errors stay visible. A success message has four seconds of
 /// unfocused time. Save failures live independently until a successful save.
 #[derive(Clone)]
 pub(crate) struct Notice {
     pub(crate) text: String,
     pub(crate) deadline: Option<i64>,
+    /// A single way to act on the message, such as Undo.
+    pub(crate) action: Option<(&'static str, Callback<()>)>,
     focused_at: Option<i64>,
 }
 impl Notice {
@@ -11,6 +15,7 @@ impl Notice {
         Self {
             text: text.into(),
             deadline: None,
+            action: None,
             focused_at: None,
         }
     }
@@ -19,6 +24,11 @@ impl Notice {
             deadline: Some(at + 4000),
             ..Self::error(text)
         }
+    }
+    pub(crate) fn with(mut self, label: &'static str, action: Callback<()>) -> Self {
+        self.action = Some((label, action));
+        self.deadline = self.deadline.map(|t| t + 2000);
+        self
     }
     pub(crate) fn expired(&self, at: i64) -> bool {
         self.focused_at.is_none() && self.deadline.is_some_and(|t| at >= t)
