@@ -8,6 +8,8 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/linux
+      with:
+        cache-key: wasm32-${{ inputs.profile }}
     - name: Build Wasm and local assets
       shell: bash
       working-directory: crates/ui

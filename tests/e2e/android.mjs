@@ -12,7 +12,7 @@ const launcher = () => /launcher/i.test(focus());
 const permission = /:id\/permission_allow_button$|^Allow$/;
 
 async function allowNotifications() {
-  await until('Android notification prompt', () => /permissioncontroller/i.test(focus()));
+  await until('Android notification prompt', () => /permissioncontroller|GrantPermissionsActivity/i.test(focus()), 30000);
   screenshot('notification-permission');
   await nativeTap(permission);
   await until('notification permission granted', () => inApp() &&
@@ -68,7 +68,8 @@ async function resume(page, saved) {
   // Force-stop cancels Android alarms. Log again to schedule a fresh reminder.
   await page.tap(/^Log set/);
   await page.see(/2 sets so far/);
-  for (let seconds = 75; seconds >= 15; seconds -= 15) {
+  // Leave headroom for adb and the system launcher on two-core runners.
+  for (let seconds = 75; seconds >= 30; seconds -= 15) {
     await page.tap(/^Subtract 15 seconds/);
     await until(`${seconds}s rest`, () => active().timer.duration_secs === seconds);
   }
@@ -90,7 +91,8 @@ async function navigation(page, originalPid) {
   console.log('Testing Android Back after the system share sheet');
   await page.tap(/^Settings$/);
   await page.tap(/^Export backup/);
-  await until('system share sheet', () => /ChooserActivity|intentresolver/i.test(focus()));
+  // Export opens ACTION_SEND. Do not select Files or another share target.
+  await until('system share sheet', () => /ChooserActivity|ResolverActivity|intentresolver/i.test(focus()));
   screenshot('share-sheet');
   await back();
   await until('Settings after share', inApp);
@@ -101,7 +103,10 @@ async function navigation(page, originalPid) {
   await page.tap(/^Edit animation/);
   await page.see(/Add pose/);
 
-  const [x, y, scale] = await page.evaluate(() => {
+  const [x, y, scale] = await page.evaluate(async () => {
+    // The WebView is edge-to-edge under gesture and three-button navigation.
+    // Let the editor finish scrolling and apply the current system insets.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const hand = document.querySelectorAll('.anim-canvas .anim-dot')[4].getBoundingClientRect();
     return [hand.x + hand.width / 2, hand.y + hand.height / 2, devicePixelRatio];
   });
@@ -136,6 +141,8 @@ async function navigation(page, originalPid) {
 function assertNoCrash() {
   const crash = adb(['logcat', '-b', 'crash', '-d']);
   assert.equal(crash.replace(/^-+ beginning of crash$/gm, '').trim(), '', crash);
+  const anrs = adb(['logcat', '-b', 'events', '-d', '-s', 'am_anr:I']);
+  assert.ok(!anrs.includes(pkg), anrs);
 }
 
 async function debug() {
@@ -193,7 +200,7 @@ function checkPixels(bytes) {
 async function release() {
   console.log('Checking R8 release without a debug WebView');
   const originalPid = await launch();
-  await until('rendered welcome screen', () => nativeFind(/Start my first workout/i), 30000);
+  await until('rendered welcome screen', () => inApp() && nativeFind(/Start my first workout/i), 30000);
   checkPixels(screenshot('release-welcome'));
   await nativeTap(/Start my first workout/i);
   await nativeTap(/^Bent-over row\b/i);
@@ -210,6 +217,8 @@ async function release() {
   assert.doesNotMatch(logs, /ClassNotFound|NoSuchMethod|NoClassDefFoundError/);
 }
 
+// sys.boot_completed can precede the first usable launcher window.
+await until('launcher after boot', launcher, 45000);
 if (process.argv[2] === 'debug') {
   await debug();
   assertNoCrash();

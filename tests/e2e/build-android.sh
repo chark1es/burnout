@@ -5,6 +5,8 @@ umask 077
 
 build=(cargo tauri android build --ci --apk --target x86_64 --config '{"build":{"beforeBuildCommand":null}}')
 outputs=src-tauri/gen/android/app/build/outputs
+dist="$RUNNER_TEMP/device"
+mkdir "$dist"
 case "$1" in
   debug)
     cargo build --locked -p burnout-ota-tool --bin burnout-ota-tool
@@ -13,15 +15,18 @@ case "$1" in
     public=$("$tool" keygen "$key")
     export BURNOUT_OTA_PUBKEY="${public#BURNOUT_OTA_PUBKEY=}"
     export BURNOUT_OTA_URL=https://updates.invalid/manifest.json
-    "$tool" pack "$key" crates/ui/dist "$RUNNER_TEMP/1.0.1" 1.0.1 1 1 \
+    "$tool" pack "$key" crates/ui/dist "$dist/1.0.1" 1.0.1 1 1 \
       https://updates.invalid/1.0.1.zip "Working interface"
     # A valid, renderable bundle that never calls ota_ready.
     mkdir "$RUNNER_TEMP/unconfirmed"
     echo '<!doctype html><title>Pending</title><h1>Unconfirmed 1.0.2</h1>' > "$RUNNER_TEMP/unconfirmed/index.html"
-    "$tool" pack "$key" "$RUNNER_TEMP/unconfirmed" "$RUNNER_TEMP/1.0.2" 1.0.2 1 1 \
+    "$tool" pack "$key" "$RUNNER_TEMP/unconfirmed" "$dist/1.0.2" 1.0.2 1 1 \
       https://updates.invalid/1.0.2.zip "Unconfirmed interface"
     rm "$key"
-    "${build[@]}" --debug
+    # Tauri initializes the plugins once. Gradle packages separate APKs
+    # while both native targets share the host build and toolchain.
+    "${build[@]}" --debug --target aarch64 --split-per-abi
+    cp "$outputs"/apk/x86_64/debug/*.apk "$dist/burnout.apk"
     ;;
   release)
     # Use the app's release signing configuration and R8.
@@ -33,8 +38,8 @@ case "$1" in
       -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Burnout CI"
     "${build[@]}"
     test -s "$outputs/mapping/universalRelease/mapping.txt"
+    cp "$outputs"/apk/universal/release/*.apk "$dist/burnout.apk"
     ;;
   *) exit 2 ;;
 esac
-cp "$outputs/apk/universal/$1/"*.apk "$RUNNER_TEMP/burnout.apk"
-apksigner verify "$RUNNER_TEMP/burnout.apk"
+apksigner verify "$dist/burnout.apk"

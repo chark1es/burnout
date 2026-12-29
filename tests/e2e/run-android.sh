@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Capture diagnostics here, before the emulator action shuts down the device.
+# Capture diagnostics before the parent script shuts down the device.
 set -euo pipefail
 out=artifacts/android
 mkdir -p "$out"
@@ -11,10 +11,10 @@ capture() {
 }
 trap capture EXIT
 
-timeout 10 adb logcat -b main -b system -b crash -c
+timeout 10 adb logcat -b main -b system -b crash -b events -c
 # Quick boot can fall back to a cold boot after an emulator upgrade.
 if timeout 10 adb shell pm path dev.spwnd.burnout | grep -q '^package:'; then
   timeout 30 adb uninstall dev.spwnd.burnout
 fi
-timeout 60 adb install "$RUNNER_TEMP/burnout.apk"
+timeout 60 adb install "$RUNNER_TEMP/device/burnout.apk"
 timeout 300 node tests/e2e/android.mjs "$1"

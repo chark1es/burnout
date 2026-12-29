@@ -1,9 +1,9 @@
 name: Android toolchain
 description: Fetch the WebView distribution and prepare Android packaging
 inputs:
-  target:
-    description: Rust architecture for a single-ABI build
-    default: aarch64
+  variant:
+    description: CI APK build type
+    default: debug
   release:
     description: Build all Android targets
     default: "false"
@@ -11,11 +11,23 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/linux
+      with:
+        cache-key: android-${{ inputs.release == 'true' && 'store' || inputs.variant }}
     - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
       with:
         distribution: temurin
         java-version: "21"
+        # One dependency and wrapper cache for both APK variants, keyed by
+        # the Gradle inputs instead of creating a new entry on every commit.
+        cache: gradle
+        cache-dependency-path: |
+          src-tauri/gen/android/**/*.gradle.kts
+          src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
+          src-tauri/gen/android/gradle.properties
+          crates/plugin/android/*.gradle.kts
     - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+      with:
+        cache-provider: external
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: webview
@@ -24,11 +36,13 @@ runs:
       shell: bash
       env:
         RELEASE: ${{ inputs.release }}
-        TARGET: ${{ inputs.target }}
+        VARIANT: ${{ inputs.variant }}
       run: |
-        targets=("$TARGET-linux-android")
+        targets=(x86_64-linux-android)
         if [[ "$RELEASE" == true ]]; then
           targets=(aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android)
+        elif [[ "$VARIANT" == debug ]]; then
+          targets+=(aarch64-linux-android)
         fi
         rustup target add "${targets[@]}"
         ndk="$ANDROID_HOME/ndk/29.0.14206865"

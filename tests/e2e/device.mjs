@@ -14,7 +14,24 @@ export function adb(args, options = {}) {
 
 export const shell = (...args) => adb(['shell', ...args.map(String)]).trim();
 export const pid = () => shell('pidof', pkg);
-export const focus = () => shell('dumpsys window | grep mCurrentFocus');
+
+// System UI and the launcher can stall on the first cold boot. Only press
+// Wait for those processes, and never obscure an ANR in Burnout itself.
+let waitedForSystem = false;
+export function focus() {
+  const window = shell('dumpsys window | grep mCurrentFocus');
+  if (!/Application Not Responding|isn.t responding/i.test(window)) return window;
+  if (!waitedForSystem && /com\.android\.(systemui|launcher3)|nexuslauncher/i.test(window)) {
+    const wait = nativeFind(/:id\/aerr_wait$|^Wait$/);
+    if (wait) {
+      screenshot('system-anr');
+      console.warn(`::warning::Waiting for ${window}`);
+      waitedForSystem = true;
+      input('tap', wait.x, wait.y);
+    }
+  }
+  return '';
+}
 export const inApp = () => focus().includes(`${pkg}/`);
 export const input = (...args) => shell('input', ...args);
 export const readData = path => JSON.parse(shell('run-as', pkg, 'cat', path));
@@ -41,8 +58,9 @@ export function screenshot(name) {
 }
 
 export async function launch() {
-  shell('am', 'start', '-W', '-n', `${pkg}/.MainActivity`);
-  await until('Burnout in foreground', inApp);
+  // Avoid blocking on am -W while a system dialog has focus.
+  shell('am', 'start', '-n', `${pkg}/.MainActivity`);
+  await until('Burnout in foreground', inApp, 30000);
   return pid();
 }
 
@@ -56,7 +74,9 @@ export async function back() {
 
 // UIAutomator is also available in the release APK, where CDP is disabled.
 export function nativeNodes() {
-  const xml = shell('uiautomator dump /sdcard/burnout.xml >/dev/null && cat /sdcard/burnout.xml');
+  // A dump can fail to acquire a root during transitions. Never reuse an
+  // earlier window's bounds, especially after a permission prompt.
+  const xml = shell('rm -f /sdcard/burnout.xml && uiautomator dump /sdcard/burnout.xml >/dev/null && cat /sdcard/burnout.xml');
   writeFileSync(`${out}/last-window.xml`, xml);
   const nodes = [];
   for (const [node] of xml.matchAll(/<node\b[^>]+>/g)) {
@@ -77,7 +97,7 @@ export function nativeFind(pattern) {
 }
 
 export async function nativeTap(pattern) {
-  const { x, y } = await until(String(pattern), () => nativeFind(pattern));
+  const { x, y } = await until(String(pattern), () => focus() && nativeFind(pattern));
   input('tap', x, y);
 }
 
@@ -113,6 +133,7 @@ export async function attach() {
   const text = () => evaluate(() => document.body?.innerText.replace(/\s+/g, ' ') || '');
   const see = pattern => until(String(pattern), async () => pattern.test(await text()));
   async function tap(pattern) {
+    await until('WebView input focus', inApp);
     const [x, y] = await until(`tappable ${pattern}`, () => evaluate(async source => {
       const match = new RegExp(source, 'i');
       const button = [...document.querySelectorAll('button')].find(b =>

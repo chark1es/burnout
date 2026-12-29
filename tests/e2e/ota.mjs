@@ -8,7 +8,7 @@ const index = () => readData('ota/index.json');
 // Tauri resolves app_data_dir to Activity.dataDir. Stage while stopped using
 // Index::install's on-disk representation, then let the real host verify it.
 function stage(version) {
-  const dir = `${process.env.RUNNER_TEMP}/${version}`;
+  const dir = `${process.env.RUNNER_TEMP}/device/${version}`;
   const active = JSON.parse(readFileSync(`${dir}/manifest.json`, 'utf8'));
   assert.equal(active.ui_version, version);
   assert.match(active.sha256, /^[0-9a-f]{64}$/);
