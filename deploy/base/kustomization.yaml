@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service.yaml
+  - deployment.yaml
+  - availability.yaml
+  - network.yaml
+configMapGenerator:
+  - name: burnout-config
+    literals:
+      - LISTEN_ADDR=0.0.0.0:8080
+      - METRICS_ADDR=0.0.0.0:9090
+      - DB_POOL_SIZE=12
+      - TRUSTED_PROXIES=1
+      - OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+      - OPENROUTER_MODEL=openai/gpt-4.1-mini
+      - OPENROUTER_TIMEOUT_S=20
+      - ESTIMATES_DAILY_LIMIT=20

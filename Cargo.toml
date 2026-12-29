@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/anim", "crates/anim-ui", "crates/core", "crates/ui", "crates/plugin", "crates/ota-tool", "src-tauri"]
+members = ["crates/anim", "crates/anim-ui", "crates/core", "crates/ui", "crates/plugin", "crates/ota-tool", "crates/api", "server", "src-tauri"]
 default-members = ["crates/anim", "crates/core"]
 
 [workspace.package]
@@ -13,6 +13,7 @@ publish = false
 burnout-anim = { path = "crates/anim" }
 burnout-anim-ui = { path = "crates/anim-ui" }
 burnout-core = { path = "crates/core" }
+burnout-api = { path = "crates/api" }
 tauri-plugin-burnout = { path = "crates/plugin" }
 leptos = { version = "0.8.23", features = ["csr"] }
 serde = { version = "1", features = ["derive"] }

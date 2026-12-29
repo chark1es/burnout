@@ -1,0 +1,12 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/*/Cargo.toml
+!crates/anim/src/**
+!crates/core/src/**
+!crates/api/src/**
+!src-tauri/Cargo.toml
+!server/Cargo.toml
+!server/build.rs
+!server/migrations/**
+!server/src/**

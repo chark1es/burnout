@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake
+spec:
+  selector: {app: fake}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fake}
+  template:
+    metadata:
+      labels: {app: fake}
+    spec:
+      serviceAccountName: burnout
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: fake
+          image: burnout-server:local
+          imagePullPolicy: IfNotPresent
+          args: [fake-openrouter]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          readinessProbe:
+            tcpSocket: {port: 8080}

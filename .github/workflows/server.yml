@@ -1,0 +1,86 @@
+name: Server
+on:
+  pull_request:
+    paths: &paths
+      - '.github/workflows/server.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/*/Cargo.toml'
+      - 'src-tauri/Cargo.toml'
+      - 'crates/api/**'
+      - 'crates/core/**'
+      - 'crates/anim/**'
+      - 'server/**'
+      - 'deploy/**'
+      - 'compose.yaml'
+      - '.dockerignore'
+  push:
+    branches: [main, redesign-accounts-food]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: server-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      db:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_PASSWORD: ci-owner
+          POSTGRES_DB: burnout
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d burnout"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      TEST_ADMIN_URL: postgres://postgres:ci-owner@127.0.0.1/burnout
+      TEST_DATABASE_URL: postgres://burnout_app:local-app@127.0.0.1/burnout
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' }}
+      - run: cargo fmt -p burnout-server -p burnout-api -- --check
+      - run: cargo clippy --locked --no-deps -p burnout-server -p burnout-api --all-targets -- -D warnings
+      - run: psql "$TEST_ADMIN_URL" -v ON_ERROR_STOP=1 -f deploy/overlays/local/init.sql
+      - run: cargo test --locked -p burnout-server -p burnout-api
+  image-and-kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - run: |
+          docker compose config --quiet
+          kubectl kustomize deploy/overlays/production >/dev/null
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: server/Dockerfile
+          tags: burnout-server:local
+          load: true
+          cache-from: type=gha,scope=burnout-server
+          cache-to: type=gha,scope=burnout-server,mode=max
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: burnout
+      - name: Deploy and exercise local overlay
+        timeout-minutes: 12
+        run: |
+          kind load docker-image burnout-server:local --name burnout
+          kubectl apply -k deploy/overlays/local
+          python3 deploy/smoke.py
+      - if: failure()
+        run: |
+          kubectl get pods,pvc,events
+          kubectl logs deployment/burnout -c migrate --tail=20
+          kubectl logs deployment/burnout -c server --tail=20
