@@ -1,0 +1,520 @@
+use burnout_api::{Change, Kind as K, PushResult, Record};
+use burnout_core::{
+    sync::{SyncState, acknowledge, apply, changes},
+    *,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+fn food(id: &str) -> FoodEntry {
+    FoodEntry {
+        id: id.into(),
+        day: "1970-01-01".into(),
+        tz_offset_min: 0,
+        at_ms: 100,
+        name: "Tea".into(),
+        detail: String::new(),
+        nutrition: Nutrition::default(),
+        source: FoodSource::Manual,
+        edited: false,
+        items: vec![],
+    }
+}
+
+fn empty() -> AppState {
+    AppState {
+        exercises: Vec::new(),
+        animations: Vec::new(),
+        ..Default::default()
+    }
+}
+
+fn sample() -> AppState {
+    let mut s = empty();
+    let library = AppState::default();
+    let mut e = library.exercise("squat").unwrap().clone();
+    e.id = "exercise".into();
+    e.custom = true;
+    let mut a = library.animations[0].clone();
+    a.id = "motion".into();
+    a.starter = false;
+    e.animation_id = Some(a.id.clone());
+    s.animations.push(a);
+    s.add_exercise(e).unwrap();
+    s.start("workout".into(), 10, 0).unwrap();
+    s.select("exercise").unwrap();
+    for (id, time) in [("a", 11), ("b", 12), ("c", 13)] {
+        s.log(id.into(), 1, 0, time).unwrap();
+    }
+    s.finish(50);
+    s.add_food(food("food")).unwrap();
+    s
+}
+
+fn wire(s: &AppState) -> Vec<Change> {
+    changes(s, &SyncState::default())
+}
+fn records(s: &AppState, start: i64) -> Vec<Record> {
+    wire(s)
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| Record {
+            rev: start + i as i64,
+            kind: c.kind,
+            id: c.id,
+            deleted: false,
+            data: c.data,
+        })
+        .collect()
+}
+fn record(s: &AppState, kind: K, rev: i64) -> Record {
+    let mut selected = records(s, 1).into_iter().find(|r| r.kind == kind).unwrap();
+    selected.rev = rev;
+    selected
+}
+fn synced(s: &AppState) -> SyncState {
+    let mut meta = SyncState {
+        user_id: "user".into(),
+        ..Default::default()
+    };
+    let snapshot = apply(s, &mut meta, records(s, 1)).unwrap();
+    assert_eq!(wire(&snapshot), wire(s));
+    assert!(changes(&snapshot, &meta).is_empty());
+    meta
+}
+
+#[test]
+fn first_sign_in_union_defaults_and_local_only_fields() {
+    let mut local = AppState::default();
+    local.settings.onboarded = true;
+    local.settings.health_enabled = true;
+    local.settings.auto_update = false;
+    local.add_food(food("device")).unwrap();
+    let mut account = AppState::default();
+    account.settings.theme = Theme::Dark;
+    account.exercises[0].rest_secs = Some(30);
+    account.add_food(food("cloud")).unwrap();
+    let mut meta = SyncState::default();
+    let page = records(&account, 1);
+    let next = apply(&local, &mut meta, page.clone()).unwrap();
+    assert_eq!(next.settings.theme, Theme::Dark);
+    assert!(next.settings.onboarded && next.settings.health_enabled && !next.settings.auto_update);
+    assert_eq!(
+        next.exercise(&account.exercises[0].id).unwrap().rest_secs,
+        Some(30)
+    );
+    assert_eq!(next.foods.len(), 2);
+    let pending = changes(&next, &meta);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, "device");
+    assert_eq!(pending[0].base_rev, 0);
+    let stored = meta.clone();
+    assert_eq!(json!(apply(&next, &mut meta, page).unwrap()), json!(next));
+    assert_eq!(stored, meta);
+    let mut local_only = next.clone();
+    local_only.settings.onboarded = false;
+    local_only.settings.auto_update = true;
+    local_only.settings.health_enabled = false;
+    assert_eq!(changes(&local_only, &meta), pending);
+}
+
+fn edit(s: &mut AppState, n: u32) {
+    s.settings.default_rest_secs = n;
+    s.animations[0].name = format!("Animation {n}");
+    s.exercises[0].name = format!("Exercise {n}");
+    s.workouts[0].note = format!("Workout {n}");
+    s.edit_set("a", n, 1000).unwrap();
+    s.foods[0].name = format!("Meal {n}");
+}
+
+#[test]
+fn both_directions_for_all_five_kinds_and_replay_after_interrupted_save() {
+    let original = sample();
+    let base = synced(&original);
+    for (a, b) in [(5, 8), (8, 5)] {
+        let mut local = original.clone();
+        let mut remote = original.clone();
+        edit(&mut local, a);
+        edit(&mut remote, b);
+        let mut meta = base.clone();
+        let page = records(&remote, 100);
+        let merged = apply(&local, &mut meta, page.clone()).unwrap();
+        assert_eq!(wire(&merged), wire(&local));
+        let pending = changes(&merged, &meta);
+        assert_eq!(pending.len(), 5);
+        for c in pending {
+            assert_eq!(
+                c.base_rev,
+                page.iter().find(|r| r.kind == c.kind).unwrap().rev
+            );
+        }
+        // A crash saved the new data but left the old cursor and hashes.
+        let mut previous = base.clone();
+        let replay = apply(&merged, &mut previous, page.clone()).unwrap();
+        assert_eq!(json!(replay), json!(merged));
+        assert_eq!(previous, meta);
+        let mut clean = base.clone();
+        let pulled = apply(&original, &mut clean, page.clone()).unwrap();
+        assert_eq!(wire(&pulled), wire(&remote));
+        assert!(changes(&pulled, &clean).is_empty());
+        let mut interrupted = base.clone();
+        let replay = apply(&pulled, &mut interrupted, page).unwrap();
+        assert_eq!(wire(&replay), wire(&remote));
+        assert_eq!(interrupted, clean);
+    }
+}
+
+#[test]
+fn workout_three_way_merge_combines_changes_and_deletions_per_set() {
+    let original = sample();
+    let base = synced(&original);
+    let mut left = original.clone();
+    let mut right = original.clone();
+    left.edit_set("a", 10, 1).unwrap();
+    left.edit_set("b", 20, 1).unwrap();
+    left.delete_set("c").unwrap();
+    right.edit_set("a", 11, 1).unwrap();
+    right.delete_set("b").unwrap();
+    right.edit_set("c", 30, 1).unwrap();
+    for (s, id) in [(&mut left, "left"), (&mut right, "right")] {
+        s.workouts[0].sets.push(SetEntry {
+            id: id.into(),
+            exercise_id: "exercise".into(),
+            reps: 1,
+            weight_g: 0,
+            at_ms: 30,
+        });
+    }
+    for (ours, theirs, reps) in [(&left, &right, 10), (&right, &left, 11)] {
+        let mut meta = base.clone();
+        let page = vec![record(theirs, K::Workout, 100)];
+        let merged = apply(ours, &mut meta, page.clone()).unwrap();
+        let sets = &merged.workouts[0].sets;
+        assert_eq!(
+            sets.iter().map(|s| (&*s.id, s.reps)).collect::<Vec<_>>(),
+            [("a", reps), ("b", 20), ("c", 30), ("left", 1), ("right", 1)]
+        );
+        assert_eq!(changes(&merged, &meta).len(), 1);
+        assert_eq!(
+            json!(apply(&merged, &mut base.clone(), page).unwrap()),
+            json!(merged)
+        );
+    }
+    let mut left = original.clone();
+    let mut right = original.clone();
+    left.delete_set("a").unwrap();
+    right.delete_set("b").unwrap();
+    let next = apply(
+        &left,
+        &mut base.clone(),
+        vec![record(&right, K::Workout, 200)],
+    )
+    .unwrap();
+    assert_eq!(next.workouts[0].sets.len(), 1);
+    assert_eq!(next.workouts[0].sets[0].id, "c");
+}
+
+#[test]
+fn edit_beats_delete_in_either_direction_and_clean_deletions_remain_deleted() {
+    let s = sample();
+    let base = synced(&s);
+    let mut edited = s.clone();
+    edit(&mut edited, 55);
+    let tombstones: Vec<_> = records(&s, 100)
+        .into_iter()
+        .filter(|r| r.kind != K::Settings)
+        .map(|mut r| {
+            r.data = None;
+            r.deleted = true;
+            r
+        })
+        .collect();
+    let mut meta = base.clone();
+    let kept = apply(&edited, &mut meta, tombstones.clone()).unwrap();
+    assert_eq!(wire(&kept), wire(&edited));
+    assert_eq!(
+        changes(&kept, &meta)
+            .iter()
+            .filter(|c| c.base_rev >= 100 && c.data.is_some())
+            .count(),
+        4
+    );
+    let mut meta = base.clone();
+    let removed = apply(&s, &mut meta, tombstones.clone()).unwrap();
+    assert_eq!(wire(&removed), wire(&empty()));
+    assert!(changes(&removed, &meta).is_empty());
+    let mut old = base.clone();
+    let replay = apply(&removed, &mut old, tombstones).unwrap();
+    assert!(changes(&replay, &old).is_empty());
+    let mut meta = base;
+    assert_eq!(
+        changes(&empty(), &meta)
+            .iter()
+            .filter(|c| c.data.is_none())
+            .count(),
+        4
+    );
+    let restored = apply(&empty(), &mut meta, records(&edited, 200)).unwrap();
+    assert_eq!(wire(&restored), wire(&edited));
+    assert!(changes(&restored, &meta).is_empty());
+}
+
+#[test]
+fn references_resolve_across_pages_and_survive_parent_tombstones() {
+    let s = sample();
+    let mut meta = SyncState::default();
+    let w = record(&s, K::Workout, 1);
+    let e = record(&s, K::Exercise, 3);
+    let a = record(&s, K::Animation, 5);
+    let partial = apply(&empty(), &mut meta, vec![w.clone(), record(&s, K::Food, 2)]).unwrap();
+    assert_eq!(partial.foods.len(), 1);
+    assert!(partial.workouts.is_empty());
+    assert!(
+        changes(&partial, &meta)
+            .iter()
+            .all(|c| c.kind == K::Settings)
+    );
+    let partial = apply(&partial, &mut meta, vec![e.clone()]).unwrap();
+    assert!(partial.exercises.is_empty());
+    assert_eq!(meta.cursor, e.rev);
+    let mut meta: SyncState = serde_json::from_value(json!(meta)).unwrap();
+    let next = apply(&partial, &mut meta, vec![a.clone()]).unwrap();
+    assert_eq!(wire(&s), wire(&next));
+    let mut meta = synced(&next);
+    let deletes = [a, e]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut r)| {
+            r.data = None;
+            r.deleted = true;
+            r.rev = 100 + i as i64;
+            r
+        })
+        .collect();
+    let retained = apply(&next, &mut meta, deletes).unwrap();
+    assert_eq!(wire(&retained), wire(&s));
+    let pending = changes(&retained, &meta);
+    assert_eq!(pending.len(), 2);
+    assert!(
+        pending
+            .iter()
+            .all(|c| c.data.is_some() && c.base_rev >= 100)
+    );
+    assert_eq!(meta.cursor, 101);
+    let stale = apply(&retained, &mut meta, vec![w]).unwrap();
+    assert_eq!(wire(&stale), wire(&retained));
+    assert_eq!(meta.cursor, 101);
+}
+
+#[test]
+fn acknowledgement_uses_the_sent_snapshot_and_only_accepts_successes() {
+    let mut s = sample();
+    let mut meta = SyncState::default();
+    let mut results = Vec::new();
+    for r in records(&s, 10) {
+        results.push(match r.kind {
+            K::Food => PushResult::Rejected {
+                kind: r.kind,
+                id: r.id,
+                reason: "Too large.".into(),
+            },
+            K::Exercise => PushResult::Conflict { record: r },
+            _ => PushResult::Ok {
+                kind: r.kind,
+                id: r.id,
+                rev: r.rev,
+            },
+        });
+    }
+    let snapshot = s.clone();
+    s.settings.theme = Theme::Dark;
+    acknowledge(&mut meta, &snapshot, results);
+    assert_eq!(meta.cursor, 0);
+    let pending = changes(&s, &meta);
+    assert_eq!(pending.len(), 3);
+    assert!(
+        pending
+            .iter()
+            .any(|c| c.kind == K::Settings && c.base_rev > 0)
+    );
+    assert!(pending.iter().any(|c| c.kind == K::Food && c.base_rev == 0));
+    assert!(
+        pending
+            .iter()
+            .any(|c| c.kind == K::Exercise && c.base_rev == 0)
+    );
+    let mut meta = synced(&s);
+    s.delete_food("food");
+    acknowledge(
+        &mut meta,
+        &s,
+        vec![PushResult::Ok {
+            kind: K::Food,
+            id: "food".into(),
+            rev: 77,
+        }],
+    );
+    assert!(changes(&s, &meta).is_empty());
+    s.add_food(food("food")).unwrap();
+    assert_eq!(changes(&s, &meta)[0].base_rev, 77);
+}
+
+#[test]
+fn unfinished_workouts_are_local_and_invalid_pages_are_atomic() {
+    let mut s = sample();
+    let mut meta = synced(&s);
+    s.start("active".into(), 500, 0).unwrap();
+    s.select("exercise").unwrap();
+    s.log("active-set".into(), 3, 0, 501).unwrap();
+    assert!(changes(&s, &meta).is_empty());
+    let active = json!(s.active.as_ref().unwrap().workout);
+    assert!(validate_record(K::Workout, "active", &active).is_err());
+    let mut invalid = record(&s, K::Workout, 30);
+    invalid.data.as_mut().unwrap()["sets"][0]["reps"] = json!(0);
+    let before = meta.clone();
+    assert!(apply(&s, &mut meta, vec![record(&s, K::Food, 20), invalid]).is_err());
+    assert_eq!(before, meta);
+    s.finish(502);
+    assert_eq!(changes(&s, &meta).len(), 1);
+}
+
+#[test]
+fn record_validation_normalises_and_hashes_are_stable() {
+    let s = sample();
+    for c in wire(&s) {
+        let value = c.data.unwrap();
+        let mut extra = value.clone();
+        extra["future"] = json!(true);
+        if c.kind == K::Settings {
+            for key in ["health_enabled", "auto_update", "onboarded"] {
+                assert!(value.get(key).is_none());
+                extra[key] = json!(true);
+            }
+        }
+        assert_eq!(validate_record(c.kind, &c.id, &extra).unwrap(), value);
+        assert!(validate_record(c.kind, "wrong", &value).is_err());
+        assert!(validate_record(c.kind, &c.id, &Value::Null).is_err());
+    }
+    let meta = synced(&s);
+    let bytes = serde_json::to_vec(&s).unwrap();
+    let round_trip: AppState = serde_json::from_slice(&bytes).unwrap();
+    assert!(changes(&round_trip, &meta).is_empty());
+    assert!(meta.known.values().all(|k| k.hash.len() == 64));
+}
+
+#[derive(Default)]
+struct Cloud {
+    revision: i64,
+    data: BTreeMap<(K, String), Record>,
+}
+
+impl Cloud {
+    fn push(&mut self, c: Change) -> PushResult {
+        let Change {
+            kind,
+            id,
+            base_rev,
+            data,
+        } = c;
+        let key = (kind, id.clone());
+        if let Some(previous) = self.data.get(&key) {
+            if previous.data == data {
+                return PushResult::Ok {
+                    kind,
+                    id,
+                    rev: previous.rev,
+                };
+            }
+            if previous.rev != base_rev {
+                return PushResult::Conflict {
+                    record: previous.clone(),
+                };
+            }
+        }
+        self.revision += 1;
+        let rev = self.revision;
+        self.data.insert(
+            key,
+            Record {
+                kind,
+                id: id.clone(),
+                rev,
+                deleted: data.is_none(),
+                data,
+            },
+        );
+        PushResult::Ok { kind, id, rev }
+    }
+
+    fn sync(&mut self, device: &mut (AppState, SyncState), page_size: usize) {
+        let (state, meta) = device;
+        let mut page: Vec<_> = self
+            .data
+            .values()
+            .filter(|r| r.rev > meta.cursor)
+            .cloned()
+            .collect();
+        page.sort_by_key(|r| r.rev);
+        for chunk in page.chunks(page_size) {
+            *state = apply(state, meta, chunk.to_vec()).unwrap();
+        }
+        let result = changes(state, meta)
+            .into_iter()
+            .map(|c| self.push(c))
+            .collect();
+        acknowledge(meta, state, result);
+    }
+}
+
+#[test]
+fn two_devices_converge_under_interleaved_edits_and_different_page_sizes() {
+    for seed in 0..16_u32 {
+        let mut cloud = Cloud::default();
+        let mut phones = [
+            (sample(), SyncState::default()),
+            (empty(), SyncState::default()),
+        ];
+        for device in &mut phones {
+            cloud.sync(device, 1);
+        }
+        let mut x = seed;
+        for i in 0..40 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let index = (x >> 31) as usize;
+            let state = &mut phones[index].0;
+            let id = format!("f{}", x % 7);
+            match (x >> 8) % 6 {
+                0 => {
+                    state.delete_food(&id);
+                }
+                1 => state.settings.default_rest_secs = 1 + x % 3600,
+                2 => state
+                    .edit_set(if x % 2 == 0 { "a" } else { "b" }, i + 1, 0)
+                    .unwrap(),
+                3 => state.exercises[0].name = format!("Name {x}"),
+                4 => state.animations[0].name = format!("Move {x}"),
+                _ => {
+                    let mut f = food(&id);
+                    f.nutrition.kcal = i;
+                    if state.edit_food(f.clone()).is_err() {
+                        state.add_food(f).unwrap();
+                    }
+                }
+            }
+            if i % 4 == 0 {
+                cloud.sync(&mut phones[index], 1 + (x as usize) % 4);
+            }
+        }
+        for _ in 0..3 {
+            for phone in &mut phones {
+                cloud.sync(phone, 1 + seed as usize % 5);
+            }
+        }
+        assert_eq!(wire(&phones[0].0), wire(&phones[1].0), "seed {seed}");
+        for (state, meta) in phones {
+            assert!(changes(&state, &meta).is_empty());
+            assert!(meta.known.values().all(|k| k.pending.is_none()));
+            state.validate().unwrap();
+        }
+    }
+}

@@ -49,7 +49,7 @@ fn invalid_files_never_change_local_state() {
     let before = backup(&s);
     for bad in [
         before.replace("\"reps\":10", "\"reps\":11"),
-        before.replace("\"version\":1", "\"version\":2"),
+        before.replace("\"version\":2", "\"version\":3"),
         before.replace("\"reps\":10", "\"reps\":NaN"),
         mutate(|v| v["schema_version"] = json!(3)),
         mutate(|v| v["active"] = json!({})),
