@@ -1,0 +1,7 @@
+# `trunk serve` with the local service from compose.yaml on port 8080.
+# Same origin for page and API, as in production, so the session cookie works.
+[serve]
+port = 8090
+
+[[proxy]]
+backend = "http://127.0.0.1:8080/v1/"

@@ -2,30 +2,58 @@
 
 Effective December 29, 2026
 
-Burnout is a workout log. You can use it without an account and without granting access to health data. We do not run ads, track you across apps, use analytics or sell your information.
+- **Operator** — [OWNER: legal name of the operator]
+- **Privacy and deletion requests** — [OWNER: monitored contact email]
+- **Account service and database location** — [OWNER: hosting region]
 
-## Your log
+Burnout helps you record workouts and food. You can use both diaries without an account. We have no ads or analytics. We do not sell your information or track you across apps.
 
-Burnout saves your exercises, sets, workout dates and times, notes, preferences, movement animations and unfinished workout on your device. Local recovery copies help restore a previous save or undo an import. Burnout has no server that stores or syncs your log. The browser preview stores its own copy in the browser.
+## Without an account
 
-Widgets use a small on-device summary of your workout days and streak. A widget or rest notification may be visible to people who can see your screen. You can remove widgets or change notification and Lock Screen settings on your device. Rest reminders are scheduled locally.
+Your log, notes, moves, figures, settings and unfinished workout stay on your device. Burnout keeps local recovery copies. The browser version uses its own storage. Rest reminders run locally. Widgets use a small summary of workout days and your streak. Anyone who can see your screen may see a reminder or widget.
+
+The app contacts the account service only when you choose to sign in or create an account. The browser version checks for an existing session when it opens. These requests send no diary content. Network services receive your IP address when you connect.
+
+Some editions can check for signed interface updates. The update host receives the requested file path and network information such as your IP address. Requests contain no log, health readings or account ID. Under **You → Updates and about**, you can switch off **Update screens automatically** where available.
+
+## If you create an account or sign in
+
+We use your email and password to authenticate you. We store your email, account ID, creation date, a salted password hash and session records. We keep hashes of session tokens and password reset codes. The app keeps your sign-in token in protected device storage. The browser uses a secure session cookie. Sessions expire after 30 days of inactivity or 180 days in total, whichever comes first.
+
+Where password reset is available, our mail provider receives the email address and reset message to deliver a code. The code expires after 15 minutes.
+
+Signing in starts sync. This can include entries you made before signing in. The service stores finished workouts, sets, notes, food entries, nutrient values, custom moves, figures and shared settings such as goals. It keeps record IDs and revisions so changes can reach your other devices. An unfinished workout stays on the device. The service uses encrypted connections. Its database contains readable records.
+
+## Meal estimates
+
+Manual entry works without sending anything to an AI provider. If you have access, Burnout asks for your permission before the first estimate. You can withdraw it under **You**. When you ask for an estimate, Burnout sends your meal text, extra details, language and any photo you select to our service. A follow-up answer can resend the meal and photo. The app re-encodes the photo before upload. Our service creates a fresh JPEG without the original file metadata. Words and faces visible in a picture can still identify you.
+
+We send those inputs to **OpenRouter and the AI model provider it routes the request to** to estimate nutrients or ask for clarification. We request zero-retention routing and disallow data collection for training. We send no account identifier, email field, saved history or readings from your health app to the model services. Keep identifying details out of the text and picture. Processing may take place outside our hosting region.
+
+Our service keeps no photo or separate copy of the estimate request text. A successful estimate automatically adds a diary entry. Its name and details can include words you typed, your answers and the model’s assumptions. That entry syncs like a manual entry. You can edit or delete it. The photo is never part of the diary.
+
+We store your access to estimates and count successful requests, including clarification questions, to enforce a daily limit. The service keeps a random request ID and day for each use. Routine cleanup removes usage records older than the previous UTC day.
 
 ## Apple Health and Health Connect
 
-If you enable the health feature and allow access, Burnout reads heart rate, resting heart rate, active calories and workout sessions to show readings for the time you trained. It uses these readings only on your device while displaying your workout. Burnout never stores, exports, sends or sells readings from Apple Health or Health Connect. It never writes to either service.
+With your permission, Burnout reads heart rate, resting heart rate, active calories and workout sessions to show alongside a workout. These readings never leave your device through Burnout. We never save, sync or export them, send them for estimates or write to either health service. This is separate from the workout and food information you enter yourself.
 
-You can turn the feature off in Burnout or revoke access in Apple Health or Health Connect. Missing readings do not prevent you from logging sets. Changes in Burnout do not delete records in those services.
+You can switch this feature off in Burnout or revoke access in Apple Health or Health Connect. Deleting a Burnout account does not affect the original health records.
 
-## Files you choose
+## Service logs and security
 
-Export creates a readable JSON file of your finished workouts, exercises, animations and settings. Anyone with a copy can read it. A temporary copy may be used to open the system share sheet. You decide where the file goes. The app or storage provider you choose handles the copy under its own privacy policy. Import reads the file you select and lets you review it before changing your log.
+The account service logs a random request ID, the type of request, response status and elapsed time to troubleshoot failures. The logs contain no request or response content, email addresses, passwords, photos or diary entries. To limit abuse, the service keeps temporary counters keyed by hashes of values such as an IP address, email or account ID. IP counters expire independently of account deletion.
 
-## Network requests
+## Export, sign out and delete
 
-Some editions can check for signed interface updates when you open Burnout or request a check in Settings. You can turn automatic checks off in Settings where this option is available. The update service receives the network information needed to deliver the files, including your IP address and the requested file path. These requests contain no workout log, health readings, account ID or advertising ID. App stores and operating systems handle their own downloads, backups and diagnostics under your device settings and their privacy policies.
+- **Export a copy.** Finish any active workout. If you use sync, open **You**, tap your email and choose **Sync now**. Then choose **You → Export and import → Export**. The readable JSON file contains the log on this device, moves, figures and settings. Anyone with the file can read it. You choose the destination. Its provider handles that copy. Import reads only the file you choose.
+- **Remove the local account copy.** Go to **You → your email → Sign out**. Check that sync finished first. Signing out clears the local log and can discard unsent changes. Your account remains on the service.
+- **Revoke every session.** Choose **You → your email → Sign out on all devices** while online. This ends access to the service across devices. It leaves local copies in place, including on this phone.
+- **Delete your account.** While signed in and online, choose **You → your email → Delete account**. Enter your password and tap **Delete my account**. This permanently removes the account and associated records from the live service and clears the log and recovery copies on this device. If you cannot access the app, contact us at the address above. Never send us a password or reset code.
+- **Clear other copies.** To remove a guest log or data on another device, clear app data or delete the app and its data. Offloading on iOS can leave files behind. Clear site data in a browser. Remove exported files and device backups separately. We cannot remotely erase these copies.
 
-## Retention, deletion and contact
+We keep synced records until you remove them or delete the account. After a synced deletion we keep a marker with the record ID and revision so other devices can apply the deletion. It has no diary content and goes away with the account. Earlier database backups may contain deleted records for up to **[OWNER: maximum database backup retention period]**. We reapply deletions before restoring a backup to service.
 
-Your saved log stays on your device until you change it or remove the app’s data. If you have turned on your phone’s own backup (iCloud Backup, or Google backup with encryption), the system includes your log in it so that a new phone can restore it. We have no access to that backup. Health readings are never saved, so they are never in it. To remove the log and local recovery copies, delete the app and its data, or clear site data for the browser preview. Offloading an iPhone app can leave its data behind. Delete any exports and backups separately from the places where you saved them. We cannot recover your local log remotely.
+Your operating system may include your log in its own backup or device transfer. Your device settings and backup provider control those copies. They can outlast a deletion from Burnout.
 
-For privacy questions, use the developer contact on Burnout’s Google Play listing or the App Support link on its App Store page. Please leave workout and health details out of your message. We will post any changes to this policy here with a new effective date.
+For questions or requests about your information, contact the operator above. We will publish changes here with a new effective date.

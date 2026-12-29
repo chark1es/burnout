@@ -65,7 +65,7 @@ impl App {
                     String::new()
                 })
             }
-            if kind == Check::Manual && self.route() == Route::Settings {
+            if kind == Check::Manual && self.route() == Route::About {
                 match result {
                     Ok(message) => self.success(message),
                     Err(message) => self.error(message),

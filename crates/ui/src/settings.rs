@@ -1,21 +1,6 @@
 use super::*;
 
-fn toggle(
-    app: App,
-    label: &'static str,
-    read: fn(&Settings) -> bool,
-    write: fn(&mut Settings, bool),
-) -> impl IntoView {
-    let enabled = move || app.state.with(|s| read(&s.settings));
-    view! {
-     <button class="row" role="switch" aria-checked=move||enabled().to_string()
-      on:click=move |_|app.preferences(|s|write(s,!read(s)))>
-      {label}<b class="switch-state">{move||if enabled(){"On"}else{"Off"}}</b>
-     </button>
-    }
-}
-#[component]
-pub(super) fn SettingsScreen(app: App) -> impl IntoView {
+fn stepper(app: App) -> impl IntoView {
     let adjust = move |by: i32| {
         app.preferences(|s| {
             s.default_rest_secs = s
@@ -24,96 +9,157 @@ pub(super) fn SettingsScreen(app: App) -> impl IntoView {
                 .clamp(15, MAX_REST)
         })
     };
-    let adjust_week = move |v| app.preferences(|s| s.week_start = v);
-    // Paint the common controls immediately. Insert the rest as one section
-    // once all local queries finish, so an existing row never shifts under a tap.
-    let restore = RwSignal::new(None);
-    let health = RwSignal::new(None);
-    spawn_local(async move {
-        let available = call("load_restore_point", json!({}))
-            .await
-            .map(|value| value.is_string());
-        restore.try_set(Some(available));
-    });
-    spawn_local(async move {
-        let access = health_access(false).await;
-        health.try_set(Some(access));
-    });
     view! {
-    <Header app title="Settings"/>
-    <h1>"Settings"</h1>
-    <h2>"Weight unit"</h2><Units app/>
-    <h2 class="rule">"Rest timer"</h2>
-    <p class="small">"This is the starting time for each exercise. Change it during a workout to remember a different time for that exercise."</p>
-    <div class="rest"><span>"Default"</span>
-    <button aria-label="Subtract 15 seconds" on:click=move |_|adjust(-15)>"−15"</button>
-    <strong>{move||app.state.with(|s|duration(s.settings.default_rest_secs))}</strong>
-    <button aria-label="Add 15 seconds" on:click=move |_|adjust(15)>"+15"</button></div>
-    {toggle(app,"Timer sound",|s|s.sound,|s,v|s.sound=v)}
-    {toggle(app,"Haptic feedback",|s|s.haptics,|s,v|s.haptics=v)}
-    <h2 class="rule">"Calendar"</h2>
-    <today::RestDays app/>
-    <h3>"Start the week on"</h3>
-    <div class="choices">{[WeekStart::Monday,WeekStart::Sunday].map(|v|view!{
-    <button aria-pressed=move||app.state.with(|s|(s.settings.week_start==v).to_string()) on:click=move |_|adjust_week(v)>{if v==WeekStart::Monday{"Monday"}else{"Sunday"}}</button>
-    })}</div>
-    {move||match (health.get(),restore.get(),app.info.get()){
-        (Some(access),Some(restore),info) if !info.is_null()=>
-            view!{<SettingsDetails app access restore info/>}.into_any(),
-        _=>view!{<p role="status">"Loading settings…"</p>}.into_any()
-    }}
+        <div class="rest">
+            <span>"Rest between sets "<b class="tnum">{move || app.state.with(|s| duration(s.settings.default_rest_secs))}</b></span>
+            <button aria-label="Subtract 15 seconds" on:click=move |_| adjust(-15)>"−15"</button>
+            <button aria-label="Add 15 seconds" on:click=move |_| adjust(15)>"+15"</button>
+        </div>
     }
 }
 
 #[component]
-fn SettingsDetails(
-    app: App,
-    access: Result<String, String>,
-    restore: Result<bool, String>,
-    info: Value,
-) -> impl IntoView {
-    let active = app.state.with_untracked(|s| s.active.is_some());
-    // Snapshot previous results; a new check reports through Notices without
-    // adding a variable-height paragraph in the middle of an open screen.
-    let previous = app.update.get_untracked();
-    let checking = move || app.checking.get() == Some(Check::Manual);
-    let service = match info["platform"].as_str() {
-        Some("ios") => "Apple Health",
-        Some("android") => "Health Connect",
-        _ => "Health",
+pub(super) fn You(app: App) -> impl IntoView {
+    let head = move || {
+        app.session.with(|s| match s {
+            Session::SignedIn(me) => Some((me.user.email.clone(), true)),
+            Session::Offline => Some(("Signed in".into(), true)),
+            Session::Guest => Some((String::new(), false)),
+            _ => None,
+        })
+    };
+    let kcal = move || {
+        app.state
+            .with(|s| s.settings.kcal_target)
+            .map_or_else(|| "None".into(), |t| format!("{} kcal", thousands(t)))
     };
     view! {
-    <Health app access service/>
-    <h2 class="rule">"Your data"</h2>
-    <p class="small">"Back up your workouts, settings, exercises and animations. Keep the file private. Anyone with it can read your data."</p>
-    {active.then(||view!{<p>"Finish your workout before importing or exporting."</p>})}
-    <button class="row action" disabled=active on:click=move |_|share(app)>"Export backup"<Arrow/></button>
-    <button class="row action" disabled=active on:click=move |_|pick(app)>"Import backup"<Arrow/></button>
-    {match restore {
-        Ok(true)=>view!{<button class="row action" disabled=active on:click=move |_|app.push(Route::Restore)>"Restore before import"<Arrow/></button>}.into_any(),
-        Ok(false)=>().into_any(),
-        Err(message)=>view!{<p role="alert">{message}</p>}.into_any()
-    }}
-    <h2 class="rule">"Updates"</h2>
-    {match info["ota_configured"].as_bool(){
-      Some(true)=>view!{
-        {toggle(app,"Check automatically",|s|s.auto_update,|s,v|s.auto_update=v)}
-        <button class="row action" disabled=checking aria-busy=move||checking().to_string()
-            on:click=move |_|app.start_updates(Check::Manual)>
-            "Check for updates"<Arrow/>
-        </button>
-        {(!previous.is_empty()).then(||view!{<p>{previous}</p>})}
-      }.into_any(),
-      Some(false)=>view!{<p>"In-app updates aren’t enabled on this build."</p>}.into_any(),
-      None=>view!{<p>{backend::user_message("app_info")}</p>}.into_any()
-    }}
-    <p class="small">"Screen and content updates can arrive in the app. Changes to health access, widgets or native features need an app store update."</p>
-    <h2 class="rule">"About & privacy"</h2>
-    <p>"Burnout saves workouts on this device. No account, ads or tracking. Health readings stay out of your workout file and backups."</p>
-    <p class="small">{format!("Burnout {} · Interface {}",info["app_version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")),info["ui_version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")))}</p>
-    <details><summary>"Font licences"</summary><pre>{include_str!("../fonts/anybody-OFL.txt")}</pre><pre>{include_str!("../fonts/instrument-sans-OFL.txt")}</pre></details>
+        <h1 class="title">"You"</h1>
+        {move || head().map(|(name, inside)| if inside {
+            view! { <div class="rows"><button class="row" on:click=move |_| app.push(Route::Account)>
+                <span>{name}<small role="status">{move || app.sync.status.with(account::sync_text)}</small></span>{icon("next")}</button></div> }.into_any()
+        } else {
+            view! { <div class="pair">
+                    <button class="btn" on:click=move |_| app.push(Route::SignIn { create: true })>"Create account"</button>
+                    <button class="btn soft" on:click=move |_| app.push(Route::SignIn { create: false })>"Sign in"</button></div>
+                <p class="quiet" style="margin-top:8px">"Keeps your data safe and the same on every device."</p> }.into_any()
+        })}
+        <h2 class="label">"Training"</h2>
+        <div class="rows">
+            <div class="row"><span>"Weights in"</span>{account::units(app)}</div>
+            <div class="row">{stepper(app)}</div>
+            {link_row(app, "Rest days in a streak", move || app.state.with(|s| s.settings.streak_rest_days), Route::Streak)}
+            {switch(app, "Sound when rest ends", |s| s.sound, |s, v| s.sound = v)}
+            {switch(app, "Vibration", |s| s.haptics, |s, v| s.haptics = v)}
+            <div class="row"><span>"Week starts"</span>{segments("Week starts", vec![(WeekStart::Monday, "Mon".into()), (WeekStart::Sunday, "Sun".into())],
+                move || app.state.with(|s| s.settings.week_start), move |d| app.preferences(|s| s.week_start = d))}</div>
+        </div>
+        <h2 class="label">"Food"</h2>
+        <div class="rows"><button class="row" on:click=move |_| app.push(Route::Targets(app.date.get_untracked()))>
+            <span>"Daily targets"</span><span class="end">{kcal}</span>{icon("next")}</button>
+            {move || app.session.with(Session::may_estimate).then(|| switch(app, "Send meals to AI for estimates", |s| s.estimate_consent, |s, v| s.estimate_consent = v))}</div>
+        <h2 class="label">"App"</h2>
+        <div class="rows" style="margin-bottom:20px">
+            <div class="row"><span>"Theme"</span>{segments("Theme", vec![(Theme::System, "Auto".into()), (Theme::Light, "Light".into()), (Theme::Dark, "Dark".into())],
+                move || app.state.with(|s| s.settings.theme), move |t| app.preferences(|s| s.theme = t))}</div>
+            {link_row(app, "Health data", "", Route::Health)}
+            {link_row(app, "Export and import", "", Route::Data)}
+            {link_row(app, "Updates and about", "", Route::About)}
+        </div>
     }
 }
+
+#[component]
+pub(super) fn Data(app: App) -> impl IntoView {
+    let active = move || app.state.with(|s| s.active.is_some());
+    let restore = RwSignal::new(false);
+    spawn_local(async move {
+        if let Ok(v) = call("load_restore_point", json!({})).await {
+            restore.try_set(v.is_string());
+        }
+    });
+    view! {
+        <Screen app title="Export and import">
+            <p style="margin-top:12px">"One file with your workouts, food diary, settings, moves and figures. Anyone who has it can read it, so keep it private."</p>
+            {move || active().then(|| view! { <p class="quiet" style="margin-top:12px">"Finish your workout first."</p> })}
+            <div class="rows" style="margin-top:20px">
+                <button class="row" disabled=active on:click=move |_| share(app)><span>"Export"</span>{icon("next")}</button>
+                <button class="row" disabled=active on:click=move |_| pick(app)><span>"Import a file"</span>{icon("next")}</button>
+                <Show when=move || restore.get()>
+                    <button class="row" disabled=active on:click=move |_| app.push(Route::Restore)><span>"Undo the last import"</span>{icon("next")}</button>
+                </Show>
+            </div>
+        </Screen>
+    }
+}
+
+/// The published policy, word for word, so the app and the website agree.
+#[component]
+pub(super) fn Privacy(app: App) -> impl IntoView {
+    let blocks = policy(include_str!("../../../docs/PRIVACY.md"));
+    view! {
+        <Screen app title="Privacy policy">
+            <div class="prose">{blocks.into_iter().map(|(kind, text)| match kind {
+                Block::Heading => view! { <h2>{text}</h2> }.into_any(),
+                Block::Item => view! { <p class="item">{text}</p> }.into_any(),
+                Block::Text => view! { <p>{text}</p> }.into_any(),
+            }).collect_view()}</div>
+        </Screen>
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Block {
+    Heading,
+    Item,
+    Text,
+}
+/// The few Markdown forms the policy uses. The title is the screen's title.
+fn policy(source: &str) -> Vec<(Block, String)> {
+    source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("# "))
+        .map(|line| {
+            let (kind, text) = if let Some(text) = line.strip_prefix("## ") {
+                (Block::Heading, text)
+            } else if let Some(text) = line.strip_prefix("- ") {
+                (Block::Item, text)
+            } else {
+                (Block::Text, line)
+            };
+            (kind, text.replace("**", ""))
+        })
+        .collect()
+}
+
+#[component]
+pub(super) fn About(app: App) -> impl IntoView {
+    let info = move || app.info.get();
+    let checking = move || app.checking.get() == Some(Check::Manual);
+    let previous = app.update.get_untracked();
+    view! {
+            <Screen app title="Updates and about">
+                <div class="rows" style="margin-top:12px">
+                    {move || (info()["ota_configured"] == true).then(|| view! {
+                        {switch(app, "Update screens automatically", |s| s.auto_update, |s, v| s.auto_update = v)}
+                        <button class="row" disabled=checking aria-busy=move || checking().to_string() on:click=move |_| app.start_updates(Check::Manual)>
+                            <span>"Check for updates"</span></button>
+                    })}
+                    <div class="row"><span>"Version"</span><span class="end tnum">{move || format!("Burnout {} · Interface {}",
+                        info()["app_version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")), info()["ui_version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")))}</span></div>
+                </div>
+                {(!previous.is_empty()).then(|| view! { <p style="margin-top:14px">{previous}</p> })}
+                <div class="group"><h2>"Privacy"</h2>
+                <p>"Without an account, your data stays on this phone. With one, workouts, meals, moves and settings are also stored on the Burnout service. Health readings never leave the phone. No ads, no tracking."</p>
+                <div class="rows" style="margin-top:12px">{link_row(app, "Privacy policy", "", Route::Privacy)}</div>
+            </div>
+            <details style="margin-top:20px"><summary>"Licences"</summary>
+                    <pre>{include_str!("../fonts/host-grotesk-OFL.txt")}</pre>
+    </details>
+            </Screen>
+        }
+}
+
 async fn health_access(request: bool) -> Result<String, String> {
     let command = if request {
         "health_request"
@@ -133,8 +179,17 @@ async fn health_access(request: bool) -> Result<String, String> {
 }
 
 #[component]
-fn Health(app: App, access: Result<String, String>, service: &'static str) -> impl IntoView {
-    let status = RwSignal::new(access.unwrap_or_else(|_| "error".into()));
+pub(super) fn HealthScreen(app: App) -> impl IntoView {
+    let service = move || match app
+        .info
+        .with(|i| i["platform"].as_str().map(str::to_owned))
+        .as_deref()
+    {
+        Some("ios") => "Apple Health",
+        Some("android") => "Health Connect",
+        _ => "Health data",
+    };
+    let status = RwSignal::new(String::new());
     let check = move |request: bool| {
         spawn_local(async move {
             match health_access(request).await {
@@ -145,11 +200,17 @@ fn Health(app: App, access: Result<String, String>, service: &'static str) -> im
                     }
                     status.try_set(value);
                 }
-                Err(message) => app.error(message),
+                Err(message) => {
+                    if status.with_untracked(String::is_empty) {
+                        status.try_set("error".into());
+                    }
+                    app.error(message)
+                }
             }
         })
     };
-    let settings = move |_| {
+    check(false);
+    let manage = move |_| {
         spawn_local(async move {
             if let Err(message) = plugin("health_open_settings", json!({})).await {
                 app.error(message)
@@ -157,33 +218,34 @@ fn Health(app: App, access: Result<String, String>, service: &'static str) -> im
         })
     };
     view! {
-    <h2 class="rule">{service}</h2>
-    <p>"See heart rate, resting heart rate, active calories and workout time alongside your sets. Burnout only reads these numbers to show them in day details. It never saves them or writes to your health app."</p>
-    <p class="small">"Sharing is optional. You can log every workout without it."</p>
-    <p role="status">{move||match status.get().as_str(){
-     "error"=>backend::user_message("plugin:burnout|health_status"),
-     "not_asked"=>"You haven’t been asked for access yet.",
-     "asked"=>"Access requested. Apple Health keeps your choices private. Only shared readings will appear.",
-     "granted"=>"Your device allows access.",
-     "partial"=>"Only some readings are available. You choose which to share.",
-     "denied"=>"Access is off. You can allow it in your device settings.",
-     "needs_install"=>"Install or update Health Connect to see your readings.",
-     _=>"Health readings aren’t available on this device."
-    }}</p>
-    {move||{
-     let value=status.get();
-     let on=app.state.with(|s|s.settings.health_enabled);
-     let allowed=matches!(value.as_str(),"asked"|"granted"|"partial");
-     let request=value=="not_asked";
-     let manage=allowed||matches!(value.as_str(),"denied"|"needs_install");
-     view!{
-      {request.then(||view!{<button class="row action" on:click=move |_|check(true)>"Choose what to share"<Arrow/></button>})}
-      {allowed.then(||toggle(app,"Show health readings",|s|s.health_enabled,|s,v|s.health_enabled=v))}
-      {(on&&allowed).then(||view!{<p class="small">"Tap a workout day to see available readings."</p>})}
-      {manage.then(||view!{<button class="row action" on:click=settings>{if value=="needs_install"{"Get Health Connect"}else{"Manage access"}}<Arrow/></button>})}
-      {(manage||value=="error").then(||view!{<button class="action" on:click=move |_|check(false)>"Refresh access"</button>})}
-     }
-    }}
+        <Screen app>
+            <h1 style="margin-top:6px">{service}</h1>
+            <p style="margin-top:12px">"See your heart rate, active calories and workout time next to your sets. Burnout only reads these numbers to show them on a workout day. It never stores or sends them, and never writes to your health app."</p>
+            <p class="quiet" role="status" style="margin:16px 0">{move || match status.get().as_str() {
+                "" => "Checking…",
+                "error" => backend::user_message("plugin:burnout|health_status"),
+                "not_asked" => "Optional. Everything else works without it.",
+                "asked" => "You’ve been asked. Apple Health keeps your choice private, so only shared readings show up.",
+                "granted" => "Connected.",
+                "partial" => "Connected, with only some readings shared.",
+                "denied" => "Access is off. You can turn it on in your phone’s settings.",
+                "needs_install" => "Install or update Health Connect to see readings.",
+                _ => "This device has no health data to read.",
+            }}</p>
+            {move || {
+                let value = status.get();
+                let allowed = matches!(value.as_str(), "asked" | "granted" | "partial");
+                view! {
+                    {(value == "not_asked").then(|| view! { <button class="btn" on:click=move |_| check(true)>"Choose what to share"</button> })}
+                    <div class="rows">
+                        {allowed.then(|| switch(app, "Show on workout days", |s| s.health_enabled, |s, v| s.health_enabled = v))}
+                        {(allowed || matches!(value.as_str(), "denied" | "needs_install")).then(|| view! {
+                            <button class="row" on:click=manage><span>{if value == "needs_install" { "Get Health Connect" } else { "Manage access" }}</span>{icon("next")}</button>
+                            <button class="row" on:click=move |_| check(false)><span>"Check again"</span></button> })}
+                    </div>
+                }
+            }}
+        </Screen>
     }
 }
 fn share(app: App) {
@@ -300,20 +362,42 @@ pub(super) fn ImportScreen(app: App) -> impl IntoView {
             Err(e) => import_error(app, &e),
         }
     };
-    let p = app.preview.read_untracked();
-    let p = p.as_ref().unwrap();
+    let (exported, version, counts) = app.preview.with_untracked(|p| {
+        let p = p.as_ref().unwrap();
+        (
+            local_day(p.exported_at_ms, offset())
+                .map(|d| short_day(&d))
+                .unwrap_or_default(),
+            p.app_version.clone(),
+            [
+                ("Workouts", p.workouts),
+                ("Sets", p.sets),
+                ("Foods", p.foods),
+                ("Moves", p.exercises),
+                ("Figures", p.animations),
+            ],
+        )
+    });
     view! {
-    <Header app title="Import"/>
-    <h1>"Check your backup"</h1>
-    <p>{format!("Burnout {} · {}",p.app_version,local_day(p.exported_at_ms,offset()).unwrap_or_default())}</p>
-    {[("Workouts",p.workouts),("Sets",p.sets),("Exercises",p.exercises),("Animations",p.animations)].map(|(label,n)|view!{<div class="row">{label}<strong>{n}</strong></div>})}
-    <h2>"Merge"</h2><p>"Add missing entries. Keep your settings and your copy of any entry that already exists."</p>
-    <button class="slab" on:click=move |_|apply(ImportMode::Merge)>"Merge backup"<Arrow/></button>
-    <h2>"Replace"</h2><p>"Use only the data and settings in this backup. You can restore your previous data from Settings."</p>
-    {move||if replace.get(){view!{
-    <button class="slab danger" on:click=move |_|apply(ImportMode::Replace)>"Confirm replacement"</button>
-    <button on:click=move |_|replace.set(false)>"Cancel"</button>
-    }.into_any()}else{view!{<button class="row danger" on:click=move |_|replace.set(true)>"Replace all data"<Arrow/></button>}.into_any()}}
+        <Screen app title="Import">
+            <h1 style="margin-top:6px">"What’s in this file"</h1>
+            <p class="quiet" style="margin-top:8px">{format!("Exported {exported} from Burnout {version}")}</p>
+            <div class="rows" style="margin-top:18px">
+                {counts.map(|(label, n)| view! {
+                    <div class="row"><span>{label}</span><b class="tnum">{n}</b></div> })}
+            </div>
+            <div class="stack" style="margin-top:26px">
+                <button class="btn" on:click=move |_| apply(ImportMode::Merge)>"Add to what’s here"</button>
+                <p class="quiet">"Keeps your settings and your version of anything that’s in both."</p>
+                {move || if replace.get() {
+                    view! { <p style="margin-top:14px">"This replaces everything on this phone. You can undo it under Export and import."</p>
+                        <button class="btn soft" on:click=move |_| apply(ImportMode::Replace)>"Yes, replace everything"</button>
+                        <button class="quiet-btn" on:click=move |_| replace.set(false)>"Cancel"</button> }.into_any()
+                } else {
+                    view! { <button class="quiet-btn" on:click=move |_| replace.set(true)>"Replace everything instead"</button> }.into_any()
+                }}
+            </div>
+        </Screen>
     }
 }
 #[component]
@@ -323,9 +407,7 @@ pub(super) fn Restore(app: App) -> impl IntoView {
             let result = call("load_restore_point", json!({})).await.and_then(|v| {
                 backend::decode(
                     "load_restore_point",
-                    v.as_str().ok_or(
-                        "No previous workouts are available. Choose a backup to import instead.",
-                    )?,
+                    v.as_str().ok_or("There’s no earlier copy on this phone.")?,
                 )
             });
             match result {
@@ -334,15 +416,38 @@ pub(super) fn Restore(app: App) -> impl IntoView {
             }
         })
     };
-    view! {<Header app title="Restore"/><h1>"Undo import?"</h1>
-    <p>"Go back to the workouts and settings saved just before your last import. This also removes any changes you made since then."</p>
-    <button class="slab danger" on:click=restore>"Restore previous data"</button>
-    <button on:click=move |_|app.back()>"Cancel"</button>}
+    view! {
+        <Screen app title="Undo import">
+            <h1 style="margin-top:6px">"Undo the last import?"</h1>
+            <p style="margin-top:12px">"This brings back everything as it was just before the import. Anything you logged since then is removed."</p>
+            <div class="stack" style="margin-top:24px">
+                <button class="btn" on:click=restore>"Undo import"</button>
+                <button class="btn soft" on:click=move |_| app.back()>"Keep things as they are"</button>
+            </div>
+        </Screen>
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_whole_policy_is_readable_in_the_app() {
+        let source = include_str!("../../../docs/PRIVACY.md");
+        let blocks = policy(source);
+        assert_eq!(
+            blocks.iter().filter(|b| b.0 == Block::Heading).count(),
+            source.matches("\n## ").count()
+        );
+        // Anything this small reader cannot show would leave its marks behind.
+        for (_, text) in &blocks {
+            assert!(
+                !text.contains("**") && !text.contains("](") && !text.starts_with(['#', '|', '>']),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn invalid_backup_fields_are_not_echoed() {

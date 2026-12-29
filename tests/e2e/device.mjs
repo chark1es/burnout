@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { ui } from './selectors.mjs';
 
 export const pkg = 'dev.spwnd.burnout';
 export const out = 'artifacts/android';
@@ -85,6 +86,7 @@ export function nativeNodes() {
     if (r > l && b > t) {
       nodes.push({
         package: attr('package'), text: attr('text'), description: attr('content-desc'), id: attr('resource-id'),
+        clickable: attr('clickable') === 'true' && attr('enabled') === 'true',
         x: Math.round((l + r) / 2), y: Math.round((t + b) / 2),
       });
     }
@@ -93,7 +95,10 @@ export function nativeNodes() {
 }
 
 export function nativeFind(pattern) {
-  return nativeNodes().find(n => pattern.test(n.text) || pattern.test(n.description) || pattern.test(n.id));
+  // WebView also exposes a full-screen, non-clickable node whose text
+  // concatenates its descendants. Its centre can be far from the control.
+  return nativeNodes().find(n => n.clickable &&
+    (pattern.test(n.text) || pattern.test(n.description) || pattern.test(n.id)));
 }
 
 export async function nativeTap(pattern) {
@@ -103,9 +108,11 @@ export async function nativeTap(pattern) {
 
 // Runs in the WebView. Observe delivery before Leptos handles the event and
 // potentially removes the button or opens a native activity.
-async function prepareTap(source) {
+async function prepareTap({ source, selector, layer }) {
   const match = new RegExp(source, 'i');
-  const button = [...document.querySelectorAll('button')].find(b =>
+  const top = document.querySelector(layer);
+  if (!top) return;
+  const button = [...top.querySelectorAll(selector)].find(b =>
     !b.disabled && b.getClientRects().length &&
     match.test(b.getAttribute('aria-label') || b.innerText.trim()));
   if (!button) return;
@@ -174,12 +181,13 @@ export async function attach() {
     }
   }
 
-  const text = () => evaluate(() => document.body?.innerText.replace(/\s+/g, ' ') || '');
+  const text = () => evaluate(layer =>
+    (document.querySelector(layer) || document.body)?.innerText.replace(/\s+/g, ' ') || '', ui.layer);
   const see = pattern => until(String(pattern), async () => pattern.test(await text()));
-  async function tap(pattern) {
+  async function tap(pattern, selector = 'button') {
     for (let attempt = 1; attempt <= 3; attempt++) {
       await until('WebView input focus', inApp);
-      const [x, y] = await until(`stable ${pattern}`, () => evaluate(prepareTap, pattern.source));
+      const [x, y] = await until(`stable ${pattern}`, () => evaluate(prepareTap, { source: pattern.source, selector, layer: ui.layer }));
       input('tap', x, y);
       // Give a dropped tap time to reach the WebView. Once a gesture starts,
       // require an explicit result. Never replay on a CDP or app timeout.

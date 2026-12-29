@@ -8,9 +8,20 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+// A broadcast can arrive before SharedPreferences has finished loading from disk.
+internal fun BroadcastReceiver.receiveOnIO(work: () -> Unit) {
+    val pending = goAsync()
+    CoroutineScope(Dispatchers.IO).launch {
+        try { work() } finally { pending.finish() }
+    }
+}
 
 internal fun openBurnout(context: Context): PendingIntent = PendingIntent.getActivity(
     context, 0, context.packageManager.getLaunchIntentForPackage(context.packageName),
@@ -19,19 +30,20 @@ internal fun openBurnout(context: Context): PendingIntent = PendingIntent.getAct
 
 class RestReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        deliver(context, intent)
+        receiveOnIO { deliver(context, intent) }
     }
 
     companion object {
         private const val channel = "rest"
         private const val id = 11
-        private val handler = Handler(Looper.getMainLooper())
+        private var delivery: Job? = null
         private fun prefs(context: Context) = context.getSharedPreferences("burnout_rest", 0)
         private fun alarms(context: Context) = context.getSystemService(AlarmManager::class.java)!!
         private fun notices(context: Context) = context.getSystemService(NotificationManager::class.java)!!
 
         private fun clear(context: Context) {
-            handler.removeCallbacksAndMessages(null)
+            delivery?.cancel()
+            delivery = null
             val old = PendingIntent.getBroadcast(context, id, Intent(context, RestReceiver::class.java),
                 PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
             if (old != null) {
@@ -50,8 +62,8 @@ class RestReceiver : BroadcastReceiver() {
         @Synchronized
         fun schedule(context: Context, at: Long, title: String, body: String): Boolean {
             cancel(context)
-            val delay = at - System.currentTimeMillis()
-            if (delay !in 1L..3_600_000L) return false
+            val delayMs = at - System.currentTimeMillis()
+            if (delayMs !in 1L..3_600_000L) return false
             notices(context).createNotificationChannel(NotificationChannel(channel, "Rest timer", NotificationManager.IMPORTANCE_HIGH))
             if (!notices(context).areNotificationsEnabled() ||
                 notices(context).getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
@@ -61,10 +73,13 @@ class RestReceiver : BroadcastReceiver() {
                 .putExtra("title", title.take(100)).putExtra("body", body.take(240))
             val pending = PendingIntent.getBroadcast(context, id, intent, PendingIntent.FLAG_IMMUTABLE)
             prefs(context).edit().putString("token", token).apply()
-            // Android may batch idle alarms. The handler covers the awake process
+            // Android may batch idle alarms. The coroutine covers the awake process
             // without holding a wake lock or requesting exact alarm access.
             alarms(context).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
-            handler.postDelayed({ deliver(context, intent) }, delay)
+            delivery = CoroutineScope(Dispatchers.IO).launch {
+                delay(delayMs)
+                deliver(context, intent)
+            }
             return true
         }
 

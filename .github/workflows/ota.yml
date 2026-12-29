@@ -14,12 +14,12 @@ on:
         required: true
         type: string
         description: Minimum host API
-        default: "1"
+        default: "2"
       schema_version:
         required: true
         type: string
-        description: Exact workout data schema
-        default: "1"
+        description: Exact app data schema
+        default: "2"
 
 permissions:
   contents: read

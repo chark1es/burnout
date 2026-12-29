@@ -6,11 +6,37 @@ private struct Snapshot: Decodable {
     struct Streak: Decodable {
         let n: Int
         let done: Bool
+        let due: Bool?
+
+        var status: String {
+            if n <= 0 { return "Tap to log a set" }
+            if done { return "Done today" }
+            return (due ?? true) ? "Log a set today" : "Resting is fine"
+        }
     }
     let v: Int
     let days: [String: Int]
     let streak_by_day: [String: Streak]
     let week_start: String
+
+    static func preview(at date: Date) -> Snapshot {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        var days: [String: Int] = [:]
+        for age in 0..<84 where age < 7 || (age > 8 && age * 5 % 13 < 6) {
+            if let day = calendar.date(byAdding: .day, value: -age, to: date) {
+                days[formatter.string(from: day)] = age % 4 + 1
+            }
+        }
+        return Snapshot(v: 1, days: days,
+                        streak_by_day: [formatter.string(from: date): Streak(n: 7, done: true, due: false)],
+                        week_start: "monday")
+    }
 
     static func load() -> Snapshot? {
         guard let raw = UserDefaults(suiteName: "group.dev.spwnd.burnout")?
@@ -27,10 +53,13 @@ private struct Entry: TimelineEntry {
 }
 
 private struct StreakProvider: TimelineProvider {
-    func placeholder(in context: Context) -> Entry { Entry(date: Date(), snapshot: nil) }
+    func placeholder(in context: Context) -> Entry {
+        let now = Date()
+        return Entry(date: now, snapshot: Snapshot.preview(at: now))
+    }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(Entry(date: Date(), snapshot: context.isPreview ? nil : Snapshot.load()))
+        completion(context.isPreview ? placeholder(in: context) : Entry(date: Date(), snapshot: Snapshot.load()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
@@ -49,20 +78,47 @@ private struct StreakProvider: TimelineProvider {
     }
 }
 
-private enum Ink {
-    static let chalk = Color(red: 236/255, green: 238/255, blue: 232/255)
-    static let iron = Color(red: 26/255, green: 28/255, blue: 34/255)
-    static let levels = [
-        Color(red: 223/255, green: 226/255, blue: 218/255),
-        Color(red: 230/255, green: 199/255, blue: 103/255),
-        Color(red: 212/255, green: 135/255, blue: 58/255),
-        Color(red: 162/255, green: 59/255, blue: 99/255),
-        Color(red: 52/255, green: 53/255, blue: 138/255)
-    ]
+private struct Palette {
+    let dark: Bool
+    private func color(_ light: Int, _ night: Int) -> Color {
+        let rgb = dark ? night : light
+        return Color(red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255,
+                     blue: Double(rgb & 255) / 255)
+    }
+    var panel: Color { color(0xD43E08, 0xC23A08) }
+    var glow: Color { color(0xFFC46B, 0xF2A04A) }
+    var glow2: Color { color(0xF98237, 0xE0641F) }
+    func cell(_ level: Int) -> Color {
+        Color.white.opacity([0.15, 0.36, 0.58, 0.80, 1.0][min(4, max(0, level))])
+    }
+}
+
+private struct EmberPanel: View {
+    let palette: Palette
+
+    var body: some View {
+        GeometryReader { frame in
+            // Match the web panel's elliptical radial gradient at any widget size.
+            let radius = max(1, frame.size.height * 0.55)
+            let gradient = Gradient(stops: [
+                .init(color: palette.glow, location: 0),
+                .init(color: palette.glow2, location: 0.42),
+                .init(color: palette.panel, location: 0.82),
+                .init(color: palette.panel, location: 1)
+            ])
+            RadialGradient(gradient: gradient, center: UnitPoint(x: 0.5, y: 1.18),
+                           startRadius: 0, endRadius: radius)
+                .scaleEffect(x: frame.size.width * 0.85 / radius, y: 1)
+                .background(palette.panel)
+                .clipped()
+        }
+    }
 }
 
 private struct StreakView: View {
     @Environment(\.widgetFamily) var family
+    @Environment(\.colorScheme) var scheme
+    private var palette: Palette { Palette(dark: scheme == .dark) }
     let entry: Entry
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -76,10 +132,8 @@ private struct StreakView: View {
     }
 
     private var streak: Snapshot.Streak {
-        entry.snapshot?.streak_by_day[key(entry.date)] ?? Snapshot.Streak(n: 0, done: false)
+        entry.snapshot?.streak_by_day[key(entry.date)] ?? Snapshot.Streak(n: 0, done: false, due: false)
     }
-
-    private var empty: Bool { entry.snapshot?.days.isEmpty ?? true }
 
     private var graph: some View {
         let first = entry.snapshot?.week_start == "sunday" ? 1 : 2
@@ -91,10 +145,10 @@ private struct StreakView: View {
                         let offset = 7 * (column - 11) + index - row
                         let date = calendar.date(byAdding: .day, value: offset, to: entry.date) ?? entry.date
                         let level = entry.snapshot?.days[key(date)] ?? 0
-                        Rectangle()
-                            .fill(offset > 0 ? Color.clear : Ink.levels[min(4, max(0, level))])
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(offset > 0 ? Color.clear : palette.cell(level))
                             .aspectRatio(1, contentMode: .fit)
-                            .overlay(Rectangle().stroke(Ink.iron, lineWidth: offset == 0 ? 1 : 0))
+                            .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous).stroke(offset == 0 ? Color.white : Color.clear, lineWidth: 1.5))
                     }
                 }
             }
@@ -105,22 +159,24 @@ private struct StreakView: View {
 
     private var home: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Burnout").font(.caption.bold())
-                Spacer(minLength: 2)
+            VStack(alignment: .leading, spacing: 3) {
                 Text(String(streak.n))
-                    .font(.system(size: 48, weight: .black)).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.45)
-                Text("day streak")
-                    .font(.subheadline.bold())
-                Spacer(minLength: 2)
-                Text(empty ? "Tap to log your first set" : (streak.done ? "Done today" : "Log a set"))
-                    .font(.caption).lineLimit(2).minimumScaleFactor(0.75)
+                    .font(.custom("HostGrotesk-SemiBold", fixedSize: 64))
+                    .tracking(-3)
+                    .lineLimit(1).minimumScaleFactor(0.35)
+                Text("Day streak")
+                    .font(.custom("HostGrotesk-SemiBold", fixedSize: 17))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                Text(streak.status)
+                    .font(.custom("HostGrotesk-Text", fixedSize: 13))
+                    .opacity(0.9).lineLimit(1).minimumScaleFactor(0.75)
             }
             .frame(maxWidth: family == .systemMedium ? 105 : .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(streak.n) day streak. \(streak.status).")
             if family == .systemMedium { graph }
         }
-        .foregroundColor(Ink.iron)
+        .foregroundColor(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
@@ -128,21 +184,25 @@ private struct StreakView: View {
         if family == .systemSmall || family == .systemMedium {
             home
         } else {
-            VStack(alignment: .leading) {
-                Text("Burnout").font(.caption.bold())
-                Text(empty ? "Log your first set" : "\(streak.n)-day streak")
-                    .font(.headline).lineLimit(1).minimumScaleFactor(0.6)
+            let title = streak.n > 0 ? "\(streak.n)-day streak" : "Burnout"
+            let message = streak.n > 0 ? streak.status : "Log your first set"
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.custom("HostGrotesk-SemiBold", size: 17, relativeTo: .headline))
+                Text(message).font(.custom("HostGrotesk-Text", size: 13, relativeTo: .caption))
             }
+            .lineLimit(1).minimumScaleFactor(0.6)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title). \(message).")
         }
     }
 
     @ViewBuilder var body: some View {
         if #available(iOS 17, *) {
             content.containerBackground(for: .widget) {
-                if family == .systemSmall || family == .systemMedium { Ink.chalk }
+                if family == .systemSmall || family == .systemMedium { EmberPanel(palette: palette) }
             }
         } else if family == .systemSmall || family == .systemMedium {
-            content.padding(14).background(Ink.chalk)
+            content.padding(14).background(EmberPanel(palette: palette))
         } else {
             content
         }

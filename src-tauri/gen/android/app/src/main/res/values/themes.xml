@@ -1,9 +1,13 @@
 <resources>
-    <style name="Theme.burnout_app" parent="Theme.Material3.Light.NoActionBar">
-        <item name="android:windowBackground">#ECEEE8</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
-        <item name="colorPrimary">#34358A</item>
-        <item name="colorSecondary">#A23B63</item>
+    <color name="ground">#FFFFFF</color>
+    <color name="action">#D43E08</color>
+    <bool name="light_bars">true</bool>
+    <style name="Theme.burnout_app" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/ground</item>
+        <item name="android:windowSplashScreenBackground">@color/ground</item>
+        <item name="android:windowLightStatusBar">@bool/light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/light_bars</item>
+        <item name="colorPrimary">@color/action</item>
+        <item name="colorSecondary">@color/action</item>
     </style>
 </resources>

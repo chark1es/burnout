@@ -1,217 +1,373 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { readFile } from 'node:fs/promises';
+import { backup, legacy, migrated } from './legacy.mjs';
+import { addFood, button, checkKeyboard, compose, field, food, guest, layout, see, start, state, suite, tap, top, visible } from './web.mjs';
+import { day, meal, send, streak, theme, ui } from './selectors.mjs';
+import { gestures, editor } from './touch.mjs';
+import { checkGraph, contrast, logLayout } from './layout.mjs';
 
-const out = 'artifacts/browser';
-const dist = new URL('../../crates/ui/dist/', import.meta.url);
-const button = (page, name) => page.getByRole('button', { name, exact: true });
-const tap = (page, name) => button(page, name).click();
-const visible = locator => locator.waitFor({ state: 'visible' });
-const state = page => page.evaluate(() => JSON.parse(localStorage.getItem('burnout')));
-
-async function screen(page, name, marker) {
-  await visible(marker);
-  await page.evaluate(() => document.fonts.ready);
-  const { width } = page.viewportSize();
-  console.log(width, name);
-  const contentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
-  assert.equal(contentWidth, width, `${name} at ${width}px is ${contentWidth}px wide`);
-  if (width === 390 && name.endsWith('.png')) {
-    await page.screenshot({
-      path: `${out}/${name}`, animations: 'disabled', fullPage: name === '12-settings.png',
-    });
-  }
+async function shortcuts(page, colorScheme) {
+  await visible(theme(page, colorScheme));
+  await contrast(page, 'Welcome');
+  await guest(page);
+  await contrast(page, 'Train');
+  await tap(page, /^Log Squat,/);
+  await see(page, 'Rest after each set');
+  await contrast(page, 'Workout');
+  await tap(page, 'More, Reps');
+  await tap(page, /^Log set\s*11 reps$/);
+  await visible(button(page, 'Skip'));
+  await contrast(page, 'Rest');
+  await tap(page, 'Skip');
+  await see(page, 'Ready for the next set');
+  await tap(page, 'Back');
+  await visible(button(page, 'Continue workout'));
+  await tap(page, 'Log Squat, Last: 11 reps');
+  await tap(page, /^Log set 2\s*11 reps$/);
+  await tap(page, 'Undo');
+  await visible(button(page, /^Log set 2\s*11 reps$/));
+  await tap(page, 'Finish');
+  await see(page, 'Workout done.');
+  await contrast(page, 'Finish');
+  await tap(page, 'Done');
+  await visible(day(page, 1));
+  await tap(page, 'Log Squat, Last: 11 reps');
+  await visible(button(page, /^Log set\s*11 reps$/));
+  await tap(page, 'Back');
+  await tap(page, 'Food');
+  await visible(button(page, 'Set a target'));
+  await contrast(page, 'Food');
 }
 
 async function workout(page) {
-  await tap(page, 'Kilograms · kg');
-  await screen(page, '01-first-launch.png', button(page, 'Start my first workout'));
-  await tap(page, 'Start my first workout');
-  await visible(page.getByText('Pick an exercise'));
-  await tap(page, 'Back');
-  await screen(page, '02-today-empty.png', page.locator('.hero-number').filter({ hasText: /^0$/ }));
-  await tap(page, 'Start workout');
-  await page.getByRole('searchbox').fill('squat');
-  await screen(page, '03-pick-exercise.png', button(page, /^Squat\b/));
-  await tap(page, /^Squat\b/);
-  await tap(page, 'Decrease Reps');
-  await tap(page, 'Decrease Reps');
-  await screen(page, '04-log.png', button(page, /^Log set\s*8 reps$/));
-  await tap(page, /^Log set/);
-  const timer = page.getByRole('timer');
-  await visible(timer.filter({ hasText: '1:30' }));
+  // Include the space taken by the status bar and home indicator in the
+  // available height. Headless Chromium reports zero for all safe-area insets.
+  const compact = page.viewportSize().height === 568;
+  await page.addStyleTag({ content: `:root {
+    --safe-top: ${compact ? 20 : 47}px;
+    --safe-bottom: ${compact ? 0 : 34}px;
+  }` });
+  await visible(button(page, 'Get started'));
+  await layout(page, 'welcome');
+  await tap(page, 'Get started');
+  await visible(button(page, 'Pick another move'));
+  await layout(page, 'empty Train');
+  await tap(page, 'You');
+  await tap(page, 'kg');
+  await tap(page, 'Train');
+  await start(page);
+  const timer = text => visible(top(page).getByRole('timer').filter({ hasText: text }));
+  await see(page, 'Rest after each set');
+  await timer('1:30');
+  await layout(page, 'workout');
+  await logLayout(page);
+  await button(page, 'More, Weight in kg').click();
+  await visible(button(page, /^Log set\s*0\.5 kg × 10$/));
+  await button(page, 'Less, Weight in kg').click();
+  await button(page, 'Less, Reps').click();
+  await button(page, 'Less, Reps').click();
+  await button(page, /^Log set\s*8 reps$/).click();
+  await see(page, 'Rest');
+  await timer('1:30');
+  await logLayout(page);
   await tap(page, 'Add 15 seconds');
-  await screen(page, '05-rest-timer.png', timer.filter({ hasText: '1:45' }));
-
-  // Advance wall time only. Real intervals and animation frames still have to run.
-  const start = await page.evaluate(() => Date.now());
-  await page.clock.setFixedTime(start + 5000);
-  await visible(timer.filter({ hasText: '1:40' }));
-  await page.clock.setFixedTime(start + 105000);
-  await screen(page, 'Rest complete', page.getByText('Ready for your next set?'));
-  await tap(page, /^Log set/);
-  await visible(timer.filter({ hasText: '1:45' }));
-  await visible(page.getByText('2 sets so far'));
+  await timer('1:45');
+  await layout(page, 'rest');
+  // Advance wall time only. Real intervals have to drive the countdown.
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(now + 5000);
+  await timer('1:40');
+  await page.clock.setFixedTime(now + 105000);
+  await see(page, 'Ready for the next set');
+  await tap(page, /^Log set 2\s*8 reps$/);
+  await timer('1:45');
+  const rows = top(page).getByRole('list', { name: 'Sets so far' }).getByRole('listitem');
+  assert.equal(await rows.count(), 2);
+  await visible(rows.first().getByRole('button', { name: 'Undo' }));
+  assert.equal(await rows.last().getByRole('button').count(), 0);
   await tap(page, 'Finish');
-  await screen(page, '06-finish.png', page.getByText('Workout complete.'));
-  assert.equal(await page.locator('.totals strong').first().innerText(), '2');
-  await tap(page, 'Back to Today');
-  await screen(page, '07-today-streak.png', page.locator('.hero-number').filter({ hasText: /^1$/ }));
-  await page.locator('.streak').click();
-  await screen(page, 'Streak rule', page.getByRole('heading', { name: 'Your streak', exact: true }));
-  await tap(page, '1');
-  await visible(page.getByText('You can skip one day between workouts.'));
+  await see(page, 'Workout done.');
+  await see(page, '1:45');
+  await layout(page, 'finish');
+  assert.equal((await state(page)).workouts[0].sets.length, 2);
   await tap(page, 'Done');
-  await page.locator('.week button.today[aria-label$=", 2 sets"] i.t1').click();
-  await screen(page, '08-day-detail.png', button(page, /^Set 2\s*8 reps\s*Edit$/));
-  await tap(page, /^Set 2/);
-  await screen(page, 'Edit set', button(page, 'Save changes'));
-  await tap(page, 'Decrease Reps');
-  await tap(page, 'Save changes');
-  await visible(button(page, /^Set 2\s*7 reps\s*Edit$/));
+  await see(page, 'Done today');
+  await visible(button(page, '1 day streak'));
+  await streak(page).click();
+  const options = top(page).getByRole('group', { name: 'Rest days between workouts' });
+  await visible(options);
+  assert.deepEqual(await options.getByRole('button').allTextContents(), ['0', '1', '2']);
+  assert.equal(await button(page, '2').getAttribute('aria-pressed'), 'true');
+  await tap(page, '1');
+  await see(page, 'You can rest one day between workouts.');
   await tap(page, 'Close');
-}
-
-async function editor(page) {
-  await tap(page, 'Exercises');
-  await page.getByRole('searchbox').fill('squat');
-  await screen(page, '09-exercises.png', button(page, /^Squat\b/));
-  await tap(page, /^Squat\b/);
-  await screen(page, '10-exercise-detail.png', page.locator('.big').filter({ hasText: '8 reps' }));
-  await tap(page, 'Edit animation');
-  await tap(page, 'Pose 2');
-  await tap(page, '+ Add pose');
-  await visible(page.getByText('Pose 3 of 3'));
-
-  // DOTS in anim-ui's stage lists the near hand fifth. Use its rendered center.
-  const hand = page.locator('.anim-canvas .anim-dot').nth(4);
-  await page.locator('.anim-canvas').scrollIntoViewIfNeeded();
-  const box = await hand.boundingBox();
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
-  const before = await hand.getAttribute('cy');
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x - 15, y - 60, { steps: 8 });
-  await page.mouse.up();
-  assert.notEqual(await hand.getAttribute('cy'), before, 'hand did not move');
-  await screen(page, '11-animation-editor.png', button(page, 'Play'));
-  await tap(page, 'Play');
-  const preview = page.locator('.anim-stage .anim-player svg');
-  await screen(page, 'Playing preview', preview);
-  // Sample the actual drawn limbs, excluding toolbar and selection changes.
-  const frames = [];
-  for (let i = 0; i < 3; i++) {
-    const frame = await page.waitForFunction(seen => {
-      const paths = document.querySelectorAll('.anim-stage .anim-player svg path');
-      const drawing = [...paths].map(path => path.getAttribute('d')).join(' ');
-      return drawing.trim() && !seen.includes(drawing) && drawing;
-    }, frames, { timeout: 5000 });
-    frames.push(await frame.jsonValue());
-  }
-  await page.goBack();
-  await screen(page, 'Discard guard', button(page, 'Keep editing'));
-  await page.goBack();
-  await button(page, 'Keep editing').waitFor({ state: 'hidden' });
-  await visible(page.getByText('Pose 3 of 3'));
+  await day(page, 2).click();
+  await tap(page, 'Edit set 2, 8 reps');
+  await tap(page, 'Less, Reps');
   await tap(page, 'Save');
-  await visible(button(page, 'Edit animation'));
-  const saved = (await state(page)).animations.find(a => !a.starter);
-  assert.equal(saved.keyframes.length, 3);
-  assert.notDeepEqual(saved.keyframes[1].pose, saved.keyframes[2].pose);
-  await page.reload();
-  await tap(page, 'Exercises');
-  await tap(page, /^Squat\b/);
-  await tap(page, 'Edit animation');
-  await visible(page.getByText('Pose 1 of 3'));
-  await tap(page, 'Cancel');
-  await tap(page, 'Back');
-  await tap(page, 'Settings');
-  await screen(page, '12-settings.png', button(page, 'Export backup'));
-  return saved;
+  await tap(page, 'Edit set 2, 7 reps');
+  await tap(page, 'Delete set');
+  await tap(page, 'Yes, delete it');
+  await visible(button(page, 'Edit set 1, 8 reps'));
+  assert.equal(await button(page, /^Edit set/).count(), 1);
+  await tap(page, 'Close');
+  await visible(day(page, 1));
+  const saved = await state(page);
+  assert.deepEqual(saved.workouts[0].sets.map(s => s.reps), [8]);
+  assert.equal(saved.exercises.find(x => x.id === 'squat').rest_secs, 105);
 }
 
-async function backup(page) {
-  const [download] = await Promise.all([page.waitForEvent('download'), tap(page, 'Export backup')]);
+async function restDays(page) {
+  await tap(page, 'Get started');
+  await see(page, 'Start today');
+  assert.equal((await state(page)).settings.streak_rest_days, 2);
+  const today = await page.evaluate(() => Date.now());
+  async function advance(days, message) {
+    await page.clock.setFixedTime(today + days * 86400000);
+    await see(page, message);
+  }
+  async function train() {
+    await tap(page, /^Log Squat,/);
+    await tap(page, /^Log set/);
+    await tap(page, 'Finish');
+    await tap(page, 'Done');
+    await see(page, 'Done today');
+  }
+  await train();
+  await advance(1, 'Resting is fine');
+  await advance(3, 'Log a set today');
+  await visible(button(page, '1 day streak'));
+  await train();
+  await visible(button(page, '2 day streak'));
+  await advance(5, 'Resting is fine');
+  await advance(6, 'Log a set today');
+  await advance(7, 'Start today');
+  await visible(button(page, '0 day streak'));
+}
+
+async function diary(page) {
+  await visible(button(page, 'Create account'));
+  await visible(top(page).getByLabel('Email'));
+  await visible(top(page).locator(ui.password));
+  await layout(page, 'account welcome');
+  await tap(page, 'I already have an account');
+  await visible(button(page, 'Sign in'));
+  await layout(page, 'welcome sign in');
+  await tap(page, 'Create an account instead');
+  await visible(button(page, 'Create account'));
+  await guest(page);
+  await tap(page, 'Food');
+  await visible(button(page, 'Estimate for me'));
+  await visible(button(page, 'Next'));
+  await layout(page, 'empty diary');
+  const composer = meal(page);
+  await composer.fill('Porridge');
+  await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '265px'));
+  await visible(page.locator(ui.keyboard));
+  await layout(page, 'diary with keyboard');
+  await checkKeyboard(page);
+  assert.ok(await composer.evaluate(el => el === document.activeElement));
+  await tap(page, 'Next');
+  await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '0px'));
+  await see(page, 'Add food');
+  await layout(page, 'manual entry');
+  await field(page, 'Protein').fill('8');
+  await field(page, 'Carbs').fill('30');
+  await field(page, /^Fat/).fill('4');
+  await tap(page, 'Add to diary');
+  const totals = async (kcal, grams) => {
+    await visible(top(page).locator(ui.calories).filter({ hasText: new RegExp('^' + kcal + '$') }));
+    assert.deepEqual(await top(page).locator(ui.macros).allTextContents(), grams.map(n => n + ' g'));
+  };
+  await totals(188, [8, 30, 4]);
+  await addFood(page, 'Apple', 80);
+  await totals(268, [8, 30, 4]);
+  await food(page, 'Apple').click();
+  await field(page, 'Calories').fill('90');
+  await tap(page, 'Save');
+  await totals(278, [8, 30, 4]);
+  await food(page, 'Apple').click();
+  await tap(page, 'Delete');
+  await totals(188, [8, 30, 4]);
+  await page.getByRole('status').getByRole('button', { name: 'Undo' }).click();
+  await totals(278, [8, 30, 4]);
+  await tap(page, 'Day before');
+  await see(page, 'Yesterday');
+  await totals(0, [0, 0, 0]);
+  await addFood(page, 'Dinner', 600);
+  await totals(600, [0, 0, 0]);
+  await tap(page, 'Day after');
+  await totals(278, [8, 30, 4]);
+  await tap(page, 'Set a target');
+  await see(page, 'Your day');
+  await field(page, 'Calories').fill('2100');
+  await field(page, 'Protein').fill('110');
+  await tap(page, 'Save');
+  await visible(button(page, '1,822 left'));
+  assert.match(await button(page, '278 kilocalories. Daily total and targets').innerText(), /of 2,100 kcal/);
+  assert.match(await top(page).innerText(), /of 110 protein/);
+  await layout(page, 'diary with targets');
+  await tap(page, '1,822 left');
+  assert.equal(await field(page, 'Protein').inputValue(), '110');
+  await field(page, 'Calories').fill('300');
+  await tap(page, 'Save');
+  await visible(button(page, '22 left'));
+  await tap(page, 'Add Apple again, 90 kilocalories');
+  await totals(368, [8, 30, 4]);
+  await tap(page, '68 over');
+  await see(page, 'Your day');
+}
+
+async function estimates(page) {
+  await tap(page, 'Food');
+  await visible(button(page, 'Enter myself'));
+  await tap(page, /^\d+ kilocalories\. Daily total and targets$/);
+  await see(page, 'Your day');
+  for (const nutrient of ['Fibre', 'Sugar', 'Saturated fat', 'Sodium']) await see(page, nutrient);
+  await tap(page, 'Close');
+  await tap(page, 'Add a photo');
+  await visible(top(page).getByLabel('Take photo'));
+  await visible(top(page).getByLabel('Choose photo'));
+  await tap(page, 'Add a photo');
+  const working = () => see(page, 'Working it out…');
+  await meal(page).fill('Grilled wrap');
+  await tap(page, 'Add more detail');
+  await field(page, 'More detail').fill('Fresh tortilla');
+  await send(page).click();
+  await working();
+  const wrap = food(page, 'Grilled wrap');
+  await visible(wrap);
+  assert.match(await wrap.innerText(), /≈\s*471/);
+  await wrap.click();
+  await see(page, 'What the estimate counted');
+  await see(page, /Fresh tortilla/);
+  await field(page, 'Calories').fill('490');
+  await tap(page, 'Save');
+  await visible(wrap);
+  assert.doesNotMatch(await wrap.innerText(), /≈/);
+  await visible(button(page, /^Grilled wrap, 490 kilocalories/));
+  await compose(page, 'stuff');
+  await see(page, 'What was in it, and roughly how much?');
+  await top(page).getByPlaceholder('Your answer').fill('One large chicken wrap');
+  await tap(page, 'Send');
+  await working();
+  // Updating an optional nutrient must also refresh the row and its edit form.
+  await tap(page, /^stuff, about 471/);
+  await tap(page, 'Fibre, sugar, salt…');
+  await field(page, 'Sodium').fill('900');
+  await tap(page, 'Save');
+  await tap(page, /^stuff, 471 kilocalories/);
+  await tap(page, 'Fibre, sugar, salt…');
+  assert.equal(await field(page, 'Sodium').inputValue(), '900');
+  await tap(page, 'Close');
+  await compose(page, 'fail');
+  await see(page, 'Estimates aren’t available right now.');
+  await tap(page, 'Try again');
+  await working();
+  await tap(page, 'Enter it myself');
+  await field(page, 'Calories').fill('620');
+  await tap(page, 'Add to diary');
+  await visible(button(page, /^fail, 620 kilocalories/));
+}
+
+async function data(page) {
+  await tap(page, 'You');
+  await tap(page, 'Export and import');
+  await visible(button(page, 'Export'));
+}
+
+async function backups(page) {
+  await tap(page, 'Get started');
+  await tap(page, 'Food');
+  await addFood(page, 'Oats', 250);
+  await data(page);
+  const [download] = await Promise.all([page.waitForEvent('download'), tap(page, 'Export')]);
   const bytes = await readFile(await download.path());
-  const { format, version, data } = JSON.parse(bytes);
-  assert.equal(format, 'burnout-export');
-  assert.equal(version, 1);
-  return { bytes, data };
-}
-
-async function merge(page, local, incoming) {
+  const file = JSON.parse(bytes);
+  assert.equal(file.format, 'burnout-export');
+  assert.equal(file.version, 2);
+  const before = await state(page);
+  for (const key of ['workouts', 'settings', 'foods', 'exercises']) assert.deepEqual(file.data[key], before[key]);
+  assert.deepEqual(file.data.animations.map(a => a.id), before.animations.map(a => a.id));
   const upload = async buffer => {
-    const [picker] = await Promise.all([page.waitForEvent('filechooser'), tap(page, 'Import backup')]);
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'), tap(page, 'Import a file')]);
     await picker.setFiles({ name: 'burnout.json', mimeType: 'application/json', buffer });
   };
-  const before = await state(page);
-  // Change one rep count without re-serializing floats or updating the checksum.
-  const damaged = incoming.bytes.toString().replace('"reps":8', '"reps":9');
-  assert.notEqual(damaged, incoming.bytes.toString());
+  const damaged = bytes.toString().replace('Oats', 'Nuts');
+  assert.notEqual(damaged, bytes.toString());
   await upload(Buffer.from(damaged));
-  await screen(page, 'Rejected backup', page.getByRole('alert').filter({ hasText: /checksum does not match/ }));
+  await visible(page.getByRole('alert').filter({ hasText: 'checksum does not match' }));
   assert.deepEqual(await state(page), before);
-  assert.deepEqual((await backup(page)).data, local.data);
-  await upload(incoming.bytes);
-  await screen(page, 'Import preview', button(page, 'Merge backup'));
-  await tap(page, 'Merge backup');
+  await upload(backup);
+  await tap(page, 'Replace everything instead');
+  await tap(page, 'Yes, replace everything');
   await visible(page.getByText('Backup imported.'));
+  migrated(await state(page));
   await page.reload();
-  await visible(page.locator('.week button.today[aria-label$=", 4 sets"]'));
-  const result = await state(page);
-  assert.deepEqual(result.workouts, [...local.data.workouts, ...incoming.data.workouts]
-    .sort((a, b) => a.started_at_ms - b.started_at_ms));
-  assert.deepEqual(result.settings, before.settings);
-  assert.deepEqual(result.exercises, before.exercises);
-  const imported = incoming.saved;
-  assert.deepEqual(result.animations.find(a => a.id === imported.id), imported);
+  await see(page, 'Legacy curl');
+  await data(page);
+  await upload(bytes);
+  await tap(page, 'Add to what’s here');
+  await visible(page.getByText('Backup imported.'));
+  const merged = await state(page);
+  assert.deepEqual(merged.foods, before.foods);
+  assert.deepEqual(merged.workouts, legacy.workouts);
+  assert.deepEqual(merged.exercises, [...legacy.exercises, ...before.exercises]);
+  assert.deepEqual(merged.animations.filter(a => !a.starter), legacy.animations);
+  assert.deepEqual(merged.animations.map(a => a.id), [...legacy.animations, ...before.animations].map(a => a.id));
+  assert.equal(merged.settings.unit, legacy.settings.unit);
 }
 
-async function story(browser, width, height, incoming) {
-  const page = await browser.newPage({
-    viewport: { width, height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true,
-    locale: 'en-GB', timezoneId: 'UTC',
-  });
-  page.setDefaultTimeout(10000);
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.stack || error.message));
-  try {
-    // Isolated contexts and real storage across reloads. Serve only the Trunk artifact.
-    await page.route('http://localhost/**', route => {
-      const path = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-      if (path === 'favicon.ico') return route.fulfill({ status: 204 });
-      return route.fulfill({ path: new URL(path, dist).pathname });
-    });
-    await page.clock.setFixedTime(new Date('2026-05-06T12:00:00Z'));
-    await page.goto('http://localhost/');
-    await workout(page);
-    const saved = await editor(page);
-    const exported = await backup(page);
-    const squat = exported.data.exercises.find(e => e.id === 'squat');
-    assert.equal(squat.rest_secs, 105);
-    assert.equal(squat.animation_id, saved.id);
-    assert.deepEqual((await state(page)).animations.find(a => a.id === saved.id), saved);
-    assert.equal(exported.data.animations.find(a => a.id === saved.id).keyframes.length, 3);
-    assert.equal(exported.data.workouts.length, 1);
-    assert.deepEqual(exported.data.workouts[0].sets.map(s => s.reps), [8, 7]);
-    if (incoming) await merge(page, exported, incoming);
-    assert.deepEqual(errors, [], 'Uncaught browser errors');
-    return { ...exported, saved };
-  } catch (error) {
-    await writeFile(`${out}/failure.txt`, [error.stack, ...errors].join('\n'));
-    await page.screenshot({ path: `${out}/failure-${width}.png` }).catch(console.error);
-    throw error;
-  } finally {
-    await page.close();
-  }
+async function upgrade(page) {
+  await page.evaluate(saved => localStorage.setItem('burnout', JSON.stringify(saved)), legacy);
+  await page.reload();
+  await see(page, 'Legacy curl');
+  await tap(page, 'You');
+  assert.equal(await button(page, 'lb').getAttribute('aria-pressed'), 'true');
+  assert.equal(await button(page, 'Sun').getAttribute('aria-pressed'), 'true');
+  // Browser loads migrate in memory. An ordinary change writes v2 to disk.
+  await tap(page, 'Dark');
+  await visible(theme(page, 'dark'));
+  migrated(await state(page));
+  await page.reload();
+  await visible(theme(page, 'dark'));
+  await see(page, 'Legacy curl');
+  await tap(page, 'You');
+  await tap(page, 'Light');
+  await visible(theme(page, 'light'));
 }
 
-await mkdir(out, { recursive: true });
-const browser = await chromium.launch();
-try {
-  const first = await story(browser, 390, 844);
-  await story(browser, 320, 568, first);
-} finally {
-  await browser.close();
+const cases = {
+  'rest-days': async open => restDays(await open()),
+  backups: async open => backups(await open()),
+  upgrade: async open => upgrade(await open()),
+  estimates: async open => estimates(await open('?demo=1')),
+  gestures: async open => gestures(await open('?demo=1', { motion: true })),
+  editor: async open => editor(await open('', { motion: true })),
+};
+for (const [width, height] of [[390, 844], [320, 568]]) {
+  const size = { width, height };
+  const colorScheme = width === 390 ? 'light' : 'dark';
+  cases['shortcuts-' + colorScheme] = async open => shortcuts(await open('?demo=empty', { ...size, colorScheme }), colorScheme);
+  cases['workout-' + width] = async open => workout(await open('', size));
+  cases['diary-' + width] = async open => diary(await open('?demo=empty', size));
+  cases['moves-' + width] = async open => {
+    const page = await open('?demo=1', size);
+    await checkGraph(page);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await visible(theme(page, 'dark'));
+    await checkGraph(page);
+    await tap(page, 'You');
+    await layout(page, 'You');
+    await tap(page, 'Moves');
+    await layout(page, 'Moves');
+    await visible(button(page, /^Leg extension\b/).locator(ui.tileIcon));
+    await tap(page, /^Squat\b/);
+    await see(page, 'Adjust the figure');
+    await layout(page, 'move detail');
+    await tap(page, 'Adjust the figure');
+    await visible(button(page, 'Save'));
+    await layout(page, 'figure editor');
+  };
 }
+await suite(cases);

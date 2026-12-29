@@ -1,0 +1,7 @@
+<resources>
+    <color name="page_ground">#141210</color>
+    <color name="page_ink">#F7F3EE</color>
+    <color name="widget_panel">#C23A08</color>
+    <color name="widget_glow">#F2A04A</color>
+    <color name="widget_glow_2">#E0641F</color>
+</resources>

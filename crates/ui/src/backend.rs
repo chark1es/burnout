@@ -18,6 +18,21 @@ extern "C" {
     pub fn ready();
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=focusScreen)]
     pub fn focus_screen();
+    #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=newestWeek)]
+    pub fn newest_week();
+    #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=scrollTop)]
+    pub fn scroll_top();
+    #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=showLatest)]
+    pub fn show_latest();
+    /// True once after a finger already moved the screen away.
+    #[wasm_bindgen(js_namespace=BurnoutPlatform)]
+    pub fn swiped() -> bool;
+    #[wasm_bindgen(js_namespace=BurnoutPlatform)]
+    pub fn calm() -> bool;
+    #[wasm_bindgen(js_namespace=BurnoutPlatform)]
+    pub fn theme(name: &str, bars: &str);
+    #[wasm_bindgen(catch,js_namespace=BurnoutPlatform)]
+    pub async fn photo(file: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_namespace=BurnoutPlatform)]
     async fn invoke(command: &str, args: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_namespace=BurnoutPlatform)]
@@ -44,6 +59,27 @@ pub fn guessed_unit() -> Unit {
         Unit::Kg
     }
 }
+pub fn locale() -> String {
+    web_sys::window()
+        .and_then(|w| w.navigator().language())
+        .unwrap_or_else(|| "en".into())
+}
+/// Shown in the list of sessions, so people recognise their own phone.
+pub fn device() -> String {
+    let agent = web_sys::window()
+        .and_then(|w| w.navigator().user_agent().ok())
+        .unwrap_or_default();
+    ["iPhone", "iPad", "Android", "Mac", "Windows", "Linux"]
+        .into_iter()
+        .find(|name| agent.contains(name))
+        .unwrap_or("Browser")
+        .into()
+}
+pub fn phone_dark() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
+        .is_some_and(|q| q.matches())
+}
 trait Backend {
     async fn run(&self, command: &str, args: &str) -> Result<JsValue, JsValue>;
 }
@@ -65,6 +101,13 @@ pub(super) fn user_message(command: &str) -> &'static str {
     match command {
         "load_state" => "Make sure your device is unlocked and try opening Burnout again.",
         "save_state" => "Check that your device has free space and try again.",
+        "account_request" | "account_info" => {
+            "Couldn’t reach Burnout. Check your connection and try again."
+        }
+        "load_sync" | "save_sync" | "clear_sync" => {
+            "Couldn’t update sync details on this device. Check free space and try again."
+        }
+        "wipe_account_data" => "Couldn’t remove your data from this device. Try again.",
         "load_restore_point" => {
             "Couldn’t read your previous workouts. Reopen Settings and try again."
         }
@@ -113,6 +156,41 @@ pub async fn call(command: &str, args: Value) -> Result<Value, String> {
     serde_json::from_str(&value.as_string().unwrap_or_default())
         .map_err(|error| failure(command, error))
 }
+/// Talk to the Burnout service. The host attaches the session.
+pub async fn request<T: serde::de::DeserializeOwned>(
+    method: &str,
+    path: &str,
+    body: &impl serde::Serialize,
+) -> Result<T, burnout_api::ApiError> {
+    use burnout_api::{ApiError, ErrorCode, ErrorResponse};
+    let lost = |message: &str| ApiError {
+        code: ErrorCode::Unknown,
+        message: message.into(),
+        retry_after_s: None,
+    };
+    let offline = "Couldn’t reach Burnout. Check your connection and try again.";
+    let body = serde_json::to_value(body).unwrap_or_default();
+    let mut args = json!({"method":method,"path":path});
+    if !body.is_null() {
+        args["body"] = body
+    }
+    let reply = call("account_request", args)
+        .await
+        .map_err(|_| lost(offline))?;
+    let content = reply["body"].clone();
+    if reply["status"]
+        .as_u64()
+        .is_some_and(|s| (200..300).contains(&s))
+    {
+        return serde_json::from_value(content).map_err(|e| {
+            leptos::logging::warn!("Unexpected reply to {path}: {e}");
+            lost("Burnout sent something this version can’t read. Try updating the app.")
+        });
+    }
+    Err(serde_json::from_value::<ErrorResponse>(content)
+        .map(|e| e.error)
+        .unwrap_or_else(|_| lost(offline)))
+}
 pub async fn plugin(name: &str, args: Value) -> Result<Value, String> {
     call(&format!("plugin:burnout|{name}"), args).await
 }
@@ -144,7 +222,7 @@ pub async fn load() -> Result<AppState, String> {
 fn preview_data() -> AppState {
     let mut s = AppState::default();
     s.settings.onboarded = true;
-    s.settings.streak_rest_days = 1;
+    s.settings.streak_rest_days = 2;
     let day = today().parse::<NaiveDate>().unwrap();
     let offset = offset();
     for d in (1..176).rev() {
@@ -189,6 +267,114 @@ fn preview_data() -> AppState {
             .unwrap();
         }
         s.finish(ms + 120000 * (n as i64 + 1));
+    }
+    s.settings.food_mode = FoodMode::Estimate;
+    s.settings.estimate_consent = true;
+    s.settings.kcal_target = Some(2200);
+    s.settings.protein_target_mg = Some(110_000);
+    let meals = [
+        (
+            0,
+            8,
+            "Porridge with banana",
+            342,
+            11,
+            62,
+            6,
+            FoodSource::Estimate,
+        ),
+        (0, 11, "Flat white", 120, 6, 10, 6, FoodSource::Manual),
+        (
+            0,
+            13,
+            "Chicken wrap and a side salad",
+            512,
+            41,
+            44,
+            17,
+            FoodSource::Estimate,
+        ),
+        (
+            0,
+            16,
+            "Greek yoghurt, honey",
+            218,
+            17,
+            24,
+            5,
+            FoodSource::Manual,
+        ),
+        (
+            1,
+            8,
+            "Two eggs on toast",
+            336,
+            19,
+            28,
+            16,
+            FoodSource::Estimate,
+        ),
+        (
+            1,
+            13,
+            "Lentil soup, bread",
+            465,
+            22,
+            74,
+            8,
+            FoodSource::Estimate,
+        ),
+        (
+            1,
+            19,
+            "Salmon, rice, broccoli",
+            640,
+            42,
+            61,
+            23,
+            FoodSource::Estimate,
+        ),
+        (
+            2,
+            12,
+            "Leftover chilli",
+            540,
+            34,
+            52,
+            20,
+            FoodSource::Manual,
+        ),
+    ];
+    for (i, (back, hour, name, kcal, p, c, f, source)) in meals.into_iter().enumerate() {
+        let date = day - Days::new(back);
+        let at_ms = date
+            .and_hms_opt(hour, 20, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+            - offset as i64 * 60_000;
+        s.add_food(FoodEntry {
+            id: format!("food-{i}"),
+            day: date.to_string(),
+            tz_offset_min: offset,
+            at_ms,
+            name: name.into(),
+            detail: String::new(),
+            nutrition: Nutrition {
+                kcal,
+                protein_mg: p * 1000,
+                carbs_mg: c * 1000,
+                fat_mg: f * 1000,
+                fiber_mg: Some(4000),
+                sugar_mg: Some(6000),
+                sat_fat_mg: Some(2000),
+                sodium_mg: Some(310),
+            },
+            source,
+            edited: false,
+            items: vec![],
+        })
+        .unwrap();
     }
     s
 }

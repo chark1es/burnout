@@ -1,0 +1,32 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../../base, postgres.yaml, fake.yaml]
+configMapGenerator:
+  - name: burnout-config
+    behavior: merge
+    literals:
+      - TRUSTED_PROXIES=0
+      - OPENROUTER_BASE_URL=http://fake:8080/ok
+  - name: postgres-bootstrap
+    files: [init.sql]
+secretGenerator:
+  - name: burnout-runtime
+    literals:
+      - DATABASE_URL=postgres://burnout_app:local-app@postgres/burnout
+      - OPENROUTER_API_KEY=fake
+  - name: burnout-migrator
+    literals:
+      - DATABASE_URL=postgres://postgres:local-owner@postgres/burnout
+  - name: postgres-local
+    literals:
+      - POSTGRES_PASSWORD=local-owner
+patches:
+  - target: {kind: NetworkPolicy, name: burnout}
+    patch: |-
+      - op: add
+        path: /spec/egress/-
+        value:
+          to:
+            - podSelector:
+                matchLabels: {app: fake}
+          ports: [{port: 8080}]

@@ -67,19 +67,40 @@ fn inspect(path: &Path) -> Result<Copy> {
     let Ok(json) = String::from_utf8(bytes) else {
         return Ok(Copy::Corrupt);
     };
-    if let Ok(state) = decode(&json) {
-        return Ok(Copy::Good(Box::new(Saved { json, state })));
-    }
+
     #[derive(serde::Deserialize)]
     struct Header {
         schema_version: u32,
     }
-    if let Ok(header) = serde_json::from_str::<Header>(&json)
-        && header.schema_version > burnout_core::SCHEMA_VERSION
-    {
-        return Err(
-            "These workouts require a newer version of Burnout. Please update the app.".into(),
-        );
+    if let Ok(header) = serde_json::from_str::<Header>(&json) {
+        if header.schema_version > burnout_core::SCHEMA_VERSION {
+            return Err(
+                "These workouts require a newer version of Burnout. Please update the app.".into(),
+            );
+        }
+        if header.schema_version == 1 {
+            // Migration errors must propagate even if a previous copy exists.
+            // Do not quarantine, replace or fall back from an unreadable v1.
+            let state = burnout_core::load_state(&json)?;
+            let upgraded = serde_json::to_string(&state).map_err(|e| e.to_string())?;
+            let original = path.with_extension("v1.json");
+            match read(&original, MAX_FILE_BYTES) {
+                Ok(bytes) if bytes == json.as_bytes() => (),
+                Ok(_) => return Err("A different original backup already exists.".into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    atomic(&original, json.as_bytes()).map_err(|e| e.to_string())?;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+            atomic(path, upgraded.as_bytes()).map_err(|e| e.to_string())?;
+            return Ok(Copy::Good(Box::new(Saved {
+                json: upgraded,
+                state,
+            })));
+        }
+    }
+    if let Ok(state) = decode(&json) {
+        return Ok(Copy::Good(Box::new(Saved { json, state })));
     }
     Ok(Copy::Corrupt)
 }
@@ -129,6 +150,17 @@ pub fn load(dir: &Path, name: &str) -> Result<Option<Box<Saved>>> {
 }
 
 pub fn save(dir: &Path, name: &str, json: &str) -> Result<AppState> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        schema_version: u32,
+    }
+    if serde_json::from_str::<Version>(json)
+        .map_err(|_| "Invalid state.")?
+        .schema_version
+        != burnout_core::SCHEMA_VERSION
+    {
+        return Err("Only current-format state can be saved.".into());
+    }
     let state = decode(json)?;
     let main = dir.join(format!("{name}.json"));
     let backup = dir.join(format!("{name}.previous.json"));
@@ -147,9 +179,185 @@ pub fn save(dir: &Path, name: &str, json: &str) -> Result<AppState> {
     Ok(state)
 }
 
+// A full set's baseline can require more bytes than its workout representation.
+const MAX_SYNC_BYTES: usize = MAX_FILE_BYTES * 3;
+
+fn check_sync(json: &str) -> Result<String> {
+    if json.len() > MAX_SYNC_BYTES {
+        return Err("Sync metadata is too large.".into());
+    }
+    let metadata: burnout_core::sync::SyncState =
+        serde_json::from_str(json).map_err(|_| "Could not read sync metadata.")?;
+    if metadata.user_id.trim().is_empty() || metadata.cursor < 0 {
+        return Err("Invalid sync metadata.".into());
+    }
+    Ok(metadata.user_id)
+}
+
+pub fn load_sync(dir: &Path) -> Result<Option<String>> {
+    let data = match read(&dir.join("sync.json"), MAX_SYNC_BYTES) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let json = String::from_utf8(data).map_err(|_| "Could not read sync metadata.")?;
+    check_sync(&json)?;
+    Ok(Some(json))
+}
+
+/// Persist the owner before the first state page can be installed. An existing
+/// owner stays in place for the UI's account mismatch and wipe flow.
+pub fn initialize_sync(dir: &Path, user_id: String) -> Result<()> {
+    if !dir
+        .join("sync.json")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        let metadata = burnout_core::sync::SyncState {
+            user_id,
+            ..Default::default()
+        };
+        save_sync(
+            dir,
+            &serde_json::to_string(&metadata).map_err(|_| "Invalid sync metadata.")?,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn save_sync(dir: &Path, json: &str) -> Result<()> {
+    let owner = check_sync(json)?;
+    #[derive(serde::Deserialize)]
+    struct Owner {
+        user_id: String,
+    }
+    match read(&dir.join("sync.json"), MAX_SYNC_BYTES) {
+        Ok(previous) => {
+            let previous: Owner = serde_json::from_slice(&previous)
+                .map_err(|_| "Could not read the account owner.")?;
+            if previous.user_id != owner {
+                return Err("This device holds another account's data.".into());
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.to_string()),
+    }
+    atomic(&dir.join("sync.json"), json.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn absent_ok(result: io::Result<()>) -> Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn clear_sync(dir: &Path) -> Result<()> {
+    absent_ok(fs::remove_file(dir.join("sync.json.tmp")))?;
+    absent_ok(fs::remove_file(dir.join("sync.json")))
+}
+
+pub fn wipe(dir: &Path) -> Result<()> {
+    // Entire dedicated directory, including interrupted writes, quarantines,
+    // original migrations, restore points, previous versions and sync.
+    absent_ok(fs::remove_dir_all(dir))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn legacy() -> serde_json::Value {
+        let mut state = AppState::default();
+        state.animations.clear();
+        for e in &mut state.exercises {
+            e.animation_id = None;
+        }
+        state.start("old".into(), 100, 60).unwrap();
+        state.select("squat").unwrap();
+        state.log("first".into(), 4, 1000, 200).unwrap();
+        let mut data = serde_json::json!(state);
+        data["schema_version"] = 1.into();
+        data.as_object_mut().unwrap().remove("foods");
+        for key in ["kcal_target", "protein_target_mg", "food_mode", "theme"] {
+            data["settings"].as_object_mut().unwrap().remove(key);
+        }
+        data
+    }
+
+    #[test]
+    fn upgrade_preserves_the_exact_original_and_active_workout() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let old = serde_json::to_string_pretty(&legacy()).unwrap();
+        fs::write(dir.join("state.json"), &old).unwrap();
+        let saved = load(dir, STATE).unwrap().unwrap();
+        assert_eq!(saved.state.schema_version, 2);
+        assert_eq!(saved.state.active.as_ref().unwrap().workout.sets.len(), 1);
+        assert_eq!(
+            fs::read_to_string(dir.join("state.json")).unwrap(),
+            saved.json
+        );
+        assert!(save(dir, STATE, &old).is_err());
+        save(dir, STATE, &format!("{} ", saved.json)).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("state.v1.json")).unwrap(), old);
+        fs::write(dir.join("pre-import.json"), &old).unwrap();
+        assert_eq!(load(dir, RESTORE).unwrap().unwrap().state.schema_version, 2);
+        assert_eq!(
+            fs::read_to_string(dir.join("pre-import.v1.json")).unwrap(),
+            old
+        );
+    }
+
+    #[test]
+    fn broken_legacy_data_is_never_overwritten_even_with_a_usable_previous_copy() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let mut damaged = legacy();
+        damaged["animations"] = serde_json::json!([{}]);
+        let old = damaged.to_string();
+        let replacement = serde_json::to_string(&AppState::default()).unwrap();
+        fs::write(dir.join("state.json"), &old).unwrap();
+        fs::write(dir.join("state.previous.json"), &replacement).unwrap();
+        assert!(load(dir, STATE).is_err());
+        assert!(save(dir, STATE, &replacement).is_err());
+        assert_eq!(fs::read_to_string(dir.join("state.json")).unwrap(), old);
+        assert_eq!(
+            fs::read_to_string(dir.join("state.previous.json")).unwrap(),
+            replacement
+        );
+    }
+
+    #[test]
+    fn wipe_includes_restore_points_metadata_staging_and_quarantines() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("workouts");
+        let metadata = r#"{"user_id":"me","cursor":0,"known":{}}"#;
+        save_sync(&dir, metadata).unwrap();
+        assert!(save_sync(&dir, "{}").is_err());
+        initialize_sync(&dir, "someone-else".into()).unwrap();
+        assert!(save_sync(&dir, &metadata.replace("me", "someone-else")).is_err());
+        assert_eq!(load_sync(&dir).unwrap().as_deref(), Some(metadata));
+        clear_sync(&dir).unwrap();
+        assert!(load_sync(&dir).unwrap().is_none());
+        save_sync(&dir, metadata).unwrap();
+        for name in [
+            "state.json",
+            "state.v1.json",
+            "state.previous.json",
+            "state.json.corrupt-123",
+            "pre-import.json",
+            "pre-import.previous.json",
+            "sync.json.tmp",
+        ] {
+            fs::write(dir.join(name), b"private").unwrap();
+        }
+        wipe(&dir).unwrap();
+        wipe(&dir).unwrap();
+        assert!(!dir.exists());
+        assert!(folder.path().is_dir());
+    }
 
     #[test]
     fn invalid_save_keeps_good_data_and_corruption_is_recoverable() {

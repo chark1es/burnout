@@ -1,3 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect width="128" height="128" fill="#1A1C22"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <defs>
+    <radialGradient id="ember" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(54 102.96) scale(61.2 39.6)">
+      <stop stop-color="#FFC46B"/>
+      <stop offset="0.42" stop-color="#F98237"/>
+      <stop offset="0.82" stop-color="#D43E08"/>
+    </radialGradient>
+  </defs>
+  <rect width="108" height="108" fill="url(#ember)"/>
 </svg>

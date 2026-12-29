@@ -1,3 +1,4 @@
+mod account;
 mod ota;
 mod storage;
 
@@ -89,6 +90,30 @@ async fn save_state(app: AppHandle, json: String) -> Result<()> {
 }
 
 #[tauri::command]
+async fn load_sync(app: AppHandle) -> Result<Option<String>> {
+    let saves = app.state::<Saves>();
+    let _guard = saves.0.lock().await;
+    let dir = directory(&app)?;
+    blocking(move || storage::load_sync(&dir)).await
+}
+
+#[tauri::command]
+async fn save_sync(app: AppHandle, json: String) -> Result<()> {
+    let saves = app.state::<Saves>();
+    let _guard = saves.0.lock().await;
+    let dir = directory(&app)?;
+    blocking(move || storage::save_sync(&dir, &json)).await
+}
+
+#[tauri::command]
+async fn clear_sync(app: AppHandle) -> Result<()> {
+    let saves = app.state::<Saves>();
+    let _guard = saves.0.lock().await;
+    let dir = directory(&app)?;
+    blocking(move || storage::clear_sync(&dir)).await
+}
+
+#[tauri::command]
 fn app_info(updates: tauri::State<'_, ota::Updates>) -> Value {
     let platform = if cfg!(target_os = "android") {
         "android"
@@ -97,7 +122,14 @@ fn app_info(updates: tauri::State<'_, ota::Updates>) -> Value {
     } else {
         "desktop"
     };
-    json!({"platform":platform, "app_version":env!("CARGO_PKG_VERSION"), "ui_version":updates.version(), "ota_configured":ota::configured()})
+    json!({
+        "platform":platform,
+        "app_version":env!("CARGO_PKG_VERSION"),
+        "host_api":ota::HOST_API,
+        "schema_version":burnout_core::SCHEMA_VERSION,
+        "ui_version":updates.version(),
+        "ota_configured":ota::configured()
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -108,8 +140,16 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_burnout::init())
         .manage(Saves(Mutex::new(())))
+        .manage(account::Account::default())
         .manage(updates.clone())
         .invoke_handler(tauri::generate_handler![
+            account::account_info,
+            account::account_request,
+            account::account_forget,
+            load_sync,
+            save_sync,
+            clear_sync,
+            account::wipe_account_data,
             load_state,
             save_state,
             load_restore_point,

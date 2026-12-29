@@ -2,6 +2,25 @@
 
 The Android package and Apple app ID are `dev.spwnd.burnout`. The iOS extension is `dev.spwnd.burnout.widget`. Both Apple targets share `group.dev.spwnd.burnout`. The app supports Android 8 (API 26) and iOS 15. The Lock Screen widget requires iOS 16.
 
+## Deploy the account service first
+
+Skip deployment for an edition without accounts. For a connected build, keep the API compatible with already installed clients. The [backend guide](BACKEND.md) has the deployment commands and recovery procedure. The local Compose stack has public credentials and a fake model.
+
+1. Choose the hosting region and backup lifetime. Provision a dedicated PostgreSQL 17 database with encrypted storage and backups. Use verified TLS (`sslmode=verify-full`). Create an owner for migrations and an unprivileged `burnout_app` login for the service. Rehearse a restore that invalidates sessions and reapplies deletions.
+2. Build [the server image](../server/Dockerfile). Pin an immutable version in the [production overlay](../deploy/overlays/production). Configure the ingress hostname, TLS certificate (`burnout-tls`), private network rules and exact `TRUSTED_PROXIES` count. Expose the API over HTTPS only. Keep metrics private. Disable logging of bodies, headers, query strings and SQL parameters at every layer.
+3. Provision [the two Secrets](../deploy/overlays/production/secrets.example.yaml) from a secret manager. Put the owner’s `DATABASE_URL` in `burnout-migrator` and the runtime login’s `DATABASE_URL` in `burnout-runtime`. Keep all provider credentials on the server. The app needs only the public origin.
+4. For estimates, create a funded OpenRouter account and a limited key. Set **ZDR only** for both model groups, exclude Safety Retention and disable prompt and response logging, training and data sharing. [OpenRouter’s per-request flag follows the account settings](https://openrouter.ai/docs/guides/features/zdr). Set `OPENROUTER_API_KEY` in the runtime Secret. Check `OPENROUTER_MODEL` supports images and strict structured output on an eligible route. Set a budget and `ESTIMATES_DAILY_LIMIT`. Leave the key unset to disable inference. Keep the privacy restrictions if no route is available.
+5. For resets, verify a sender with the mail provider. Add `SMTP_FROM` and an implicit TLS `SMTP_URL` such as `smtps://user:password@mail.example.org:465` to the runtime Secret. Omit both to disable resets. Check delivery and code expiry with a disposable account.
+6. Review the rendered overlay and apply it as described in [Production](BACKEND.md#production). The init container runs migrations before serving. Check `/readyz` and `/v1/config`, then sign in, sync two devices and delete a disposable account. Check a real estimate with synthetic input and confirm the provider settings and log contents.
+
+## Choose the service for both store builds
+
+Set the repository Actions **variable** `BURNOUT_API_URL` before tagging. Use a canonical lowercase HTTPS origin such as `https://api.example.org`. An optional nondefault port is allowed. Omit credentials, paths (including `/v1`), query strings and fragments. A trailing slash is removed. A missing or invalid value stops the workflow before packaging.
+
+Set it to exactly `none` to deliberately ship without accounts, sync or estimates. The workflow then passes an empty origin. Signed UI updates have separate configuration. Leave the two OTA variables unset for a completely offline edition.
+
+The Rust host embeds the origin during Android packaging and during the iOS static library build. Changing the repository variable does not redirect installed clients. A new origin needs a store build. Pull requests have no dependency on this variable. The Android debug job uses the emulator’s test server.
+
 ## Build and distribution model
 
 [CI](../.github/workflows/ci.yml) runs on pull requests and pushes to main except documentation-only changes. Formatting and linting, domain tests and the Wasm build run in parallel. Android and iOS download the same Trunk output. The ordinary build uses Cargo’s `ci` profile for the UI, tests and simulator library. One Android debug build produces separate arm64 and x86_64 APKs. Fresh emulator runners use the x86_64 debug and R8 release APKs. You can rerun those checks for two days before the APKs and signed test bundles expire. iOS builds one unsigned arm64 simulator app and checks that the extension was embedded. Forks need no signing credentials.
@@ -52,7 +71,7 @@ Leave repository variables `BURNOUT_OTA_URL` and `BURNOUT_OTA_PUBKEY` unset to d
    ```
 
 3. Populate the four Android secrets. The workflow signs after Gradle finishes, then verifies both artifacts. The separately signed APK uses the upload key. If Google signs the Play install with a different key, these installs cannot update each other directly. Back up a log before changing installations.
-4. Under **App content**, complete app access (no login), ads (none), age rating, target audience, privacy policy and [Health apps declaration](https://support.google.com/googleplay/android-developer/answer/14738291). Select **Activity and Fitness**. Describe the exercise log and voluntary Health Connect comparison. Complete the Health Connect permissions declaration with the merged release manifest, public policy and requested demonstration. Show how users opt in, see readings in day detail and revoke access. Do not request write, background or extended-history access.
+4. Under **App content**, complete app access (provide the review login for restricted features), ads (none), age rating, target audience, privacy policy and [Health apps declaration](https://support.google.com/googleplay/android-developer/answer/14738291). Select **Activity and Fitness** and **Nutrition and Weight Management**. Describe workouts, the food diary, optional estimates and the Health Connect comparison. Complete the Health Connect permissions declaration with the merged release manifest, public policy and requested demonstration. Show how users opt in, see readings in day detail and revoke access. Do not request write, background or extended-history access.
 5. Use an internal testing track, add testers and manually upload the first AAB to finish setup. For later automation, enable the Google Play Android Developer API in a Google Cloud project. Create a service account, invite its email under Play Console **Users and permissions**, grant only the app access needed to view it and release to testing tracks, then create a JSON key and set the optional secret. Check any account-specific closed testing and production access requirements in Play Console.
 6. Check the release on a physical device, including the Health Connect rationale, partial permissions, local timer with the app backgrounded, file import and both widgets. Review the pre-launch report and Play-generated APKs before rollout.
 
@@ -81,22 +100,51 @@ The app uses SHA-256 for integrity and Ed25519 to verify signatures. Neither enc
 
 Inspect Xcode’s privacy report for the actual archive and SDKs. Both manifests declare App Group preferences. The app also declares local preferences, app-container and picker file metadata and elapsed-time measurement. Reconcile [required reasons](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons) with each release.
 
-## Store privacy answers
+## Privacy, deletion and review access
 
-Publish [the privacy policy](PRIVACY.md) as public, stable HTML under the listing developer’s control. Provide working privacy contacts in both stores, and make the same policy available from the app. Review the installed binary, merged SDKs and actual update hosting before submitting these answers.
+Publish [the privacy policy](PRIVACY.md) as public HTML without a login. Fill in the operator, contact, hosting region and maximum backup lifetime. Link it from both store listings and the app. Confirm that the in-app explanation covers sync of saved meal text. A successful estimate adds a diary entry automatically.
 
-| Form | Baseline with OTA disabled, no analytics and no other data collection |
-| --- | --- |
-| [Apple App Privacy](https://developer.apple.com/app-store/app-privacy-details/) | Data Not Collected. No tracking. The workout log and HealthKit readings stay on-device. Explain optional read access in App Review notes. |
-| [Play Data safety](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en) | No developer collection or sharing of user data. Local Health Connect processing stays on-device. A file goes to the user-selected destination only after an explicit export. No account creation. |
-| Permissions and disclosures | Explain the four optional health reads and local notifications. Health declarations remain necessary even with no collection. Explain how to delete local data and exported files. |
+**Before enabling estimates**, show what will go to OpenRouter and its model provider. Get explicit permission before sending text or images. Include the text-only route and restored preferences. Allow refusal and manual entry. Camera permission alone cannot cover third-party AI processing. See [Apple guidelines 5.1.1 and 5.1.2](https://developer.apple.com/app-store/review/guidelines/#privacy) and [Google Play User Data](https://support.google.com/googleplay/android-developer/answer/10144311?hl=en).
 
-If OTA is enabled, inspect IP addresses, server and CDN logs, request metadata, retention and provider use. Apple’s collection definition turns on access beyond servicing a real-time request. Play may require declaring even ephemeral processing. Update the forms, policy and manifests for actual handling before distributing. Do the same for support forms, crash reporting or new SDKs.
+### Store forms for the connected edition
+
+Use [Apple’s App Privacy definitions](https://developer.apple.com/app-store/app-privacy-details/) and [Google’s Data safety definitions](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en). Include optional accounts even though guest mode works. Reconcile all live versions, processors, logs and SDKs with these answers.
+
+| Data and purpose | App Store Connect | Play Console |
+| --- | --- | --- |
+| Email, account ID, login and recovery | Email Address and User ID | Personal info → Email address and User IDs. Account management and security. Select email/username and password for account creation. |
+| Workouts, food diary, nutrients and goals | Fitness and Health | Health and fitness → Fitness info and Health info. App functionality. |
+| Notes, custom moves, figures, saved meal descriptions and preferences | Other User Content | App activity → Other user-generated content. App functionality. |
+| Account-linked daily estimate use to enforce limits | Product Interaction | App activity → App interactions. App functionality and abuse prevention. |
+| Optional photo sent for an estimate | Omit Photos or Videos only if every processor uses it solely to answer the live request and retains no copy | Declare Photos under Photos and videos. Mark ephemeral only if every hop processes in memory for this request alone. App functionality. |
+
+- **Apple** — Mark retained account data linked to the user for App Functionality. No tracking. The app [privacy manifest](../src-tauri/gen/apple/burnout-app_iOS/PrivacyInfo.xcprivacy) reflects those categories. The widget declares no collection. The offline store job removes the account categories. Verify Xcode’s report against the final configuration.
+- **Google** — Declare collection, optional when the user can stay a guest, and encryption in transit after verifying every endpoint. Include ephemeral transmissions. Saved food text and results persist through sync. Treat transfers to hosting, mail, OpenRouter and model providers as exempt from sharing only where contracts and practice meet the service provider definition or another stated exception. Otherwise disclose sharing. Never assume that zero retention establishes this exemption.
+- **Both** — HealthKit and Health Connect readings are processed locally. The health and fitness declarations above cover user-entered and synced data. Audit infrastructure logs, IP-derived abuse counters, support channels, API diagnostics and any OTA host separately. Update the answers and manifests for any further retained data or independent processor use.
+
+### Camera, photos and health
+
+On iOS, verify the [camera and HealthKit prompts](../src-tauri/gen/apple/burnout-app_iOS/Info.plist). The camera is for a meal estimate. The file chooser grants the selected image. No full library or write access is needed. On Android the [manifest](../src-tauri/gen/android/app/src/main/AndroidManifest.xml) queries the system camera intent. Check the merged manifest has no direct camera, broad media or storage permission. The [Health Connect rationale](../crates/plugin/android/src/main/java/dev/spwnd/burnout/plugin/Health.kt) explains four optional reads. Check capture, selection, cancellation and refusal on both platforms. Verify manual entry works after refusal.
+
+Review the iOS backup policy against [Apple guideline 5.1.3(ii)](https://developer.apple.com/app-store/review/guidelines/#health-and-health-research). Apple restricts storing personal health information in iCloud. The app saves no HealthKit readings. Its user-entered diaries are eligible for system backup. Check whether those files need exclusion before submission.
+
+### Account deletion
+
+Keep **You → your email → Delete account → Delete my account** available in the app. Verify password confirmation and removal from the live service and this device. Explain how to export first. Revoking sessions leaves local copies on other devices. See [Apple’s account deletion guidance](https://developer.apple.com/support/offering-account-deletion-in-your-app/).
+
+The owner must also host a **public deletion page** and put its URL in Play Console’s Data safety form. Name Burnout and its developer. Provide a working request form or monitored email link that works without reinstalling the app. Explain identity verification, what is deleted, timing, backup retention and any exceptions. Never ask for a password by email. Assign an operator to verify requests, complete erasure and confirm the result. The service’s authenticated `DELETE /v1/me` endpoint alone does not provide this page. See [Google’s account deletion requirements](https://support.google.com/googleplay/android-developer/answer/13327111?hl=en).
+
+### Review accounts and future payments
+
+Register dedicated accounts with synthetic data for each store. Grant estimates from a protected operator shell with the owner database credential. For example, run `burnout-server grant reviewer@example.org estimates --days 30`. Keep access and quota available throughout review. Supply credentials privately in App Review notes and Play Console **App access**. Describe guest mode, the estimate and permission flows, deletion, and the absence of a purchase flow. Provide a separate disposable login for deletion. Revoke the grants and rotate credentials after review.
+
+Estimates are gated by a server grant. There is no checkout. For a future digital sale, plan a store release with [Apple In-App Purchase](https://developer.apple.com/app-store/review/guidelines/#in-app-purchase) and [Google Play Billing](https://support.google.com/googleplay/android-developer/answer/9858738?hl=en). Review any applicable regional exceptions before relying on one. Implement purchase verification and restoration. Verify [App Store Server Notifications](https://developer.apple.com/documentation/appstoreservernotifications) and [Play real-time developer notifications](https://developer.android.com/google/play/billing/rtdn-reference). Fetch authoritative purchase status, map it to the account and reconcile renewals, expiry, refunds and revocation. Apply idempotent grants, extensions and revocations per source through [entitlements](../server/src/entitlements.rs). Update the forms and policy for purchase data.
 
 ## First release checklist
 
-- [ ] Match the workspace package version, Tauri version, Xcode marketing version and `vX.Y.Z` tag. The release workflow uses its run number for both Android versionCode and Apple build number. Ensure it exceeds prior uploads. Use a fresh dispatch for a new number.
-- [ ] Verify app names, icon, localization, store screenshots, accessibility, contacts, privacy links and signing identity ownership. Check each store’s current SDK and account requirements.
-- [ ] Confirm all three CI checks and both unsigned/debug packages, then exercise signed artifacts on devices. Include first launch offline, import recovery, widget empty state, health disabled, midnight and background rest.
-- [ ] Record the OTA decision, protect environments, keep credentials out of artifacts and confirm compliance declarations. Leave optional upload secrets unset for an artifacts-only first run.
-- [ ] Review internal builds, release notes and installation over a previous version. Submit through each console, stage rollout and retain a known-good source revision and signing backups.
+- [ ] Confirm the deployed API, TLS, reset delivery, provider privacy settings, quota, retention and restore procedure. Set `BURNOUT_API_URL` or explicitly choose `none`. Check the installed builds use the intended service.
+- [ ] Match the workspace, Tauri and Xcode marketing versions with the `vX.Y.Z` tag. Ensure the workflow run number exceeds both prior store build numbers. Use a fresh dispatch for a new number.
+- [ ] Confirm CI and server checks. Exercise signed builds on devices. Cover offline launch, v1 migration, two-device edits, manual food, estimates, permissions, sign-out, deletion and export. Include widgets at midnight, background rest and Android 16 KB delivery.
+- [ ] Verify public privacy and deletion links, in-app disclosures, explicit AI consent, store forms, health declarations, review accounts and current SDK requirements. Check icons, screenshots, accessibility and support contacts.
+- [ ] Protect environments, confirm encryption classification, record the OTA decision and back up signing material. Omit optional upload secrets for an artifacts-only run.
+- [ ] Check upgrades in TestFlight and Play internal testing. Submit through each console. Stage rollout and retain a known-good revision compatible with the deployed database.

@@ -1,6 +1,9 @@
 name: iOS static library
 description: Build Rust and the Swift plugin for one Apple platform, then generate both Xcode targets
 inputs:
+  api_url:
+    description: Validated account service origin for store builds
+    default: ""
   profile:
     description: Use ci for the simulator and release for devices
     default: release
@@ -18,6 +21,7 @@ runs:
         save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
     - shell: bash
       env:
+        BURNOUT_API_URL: ${{ inputs.api_url }}
         PROFILE: ${{ inputs.profile }}
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -27,6 +31,10 @@ runs:
         target=aarch64-apple-ios
         if [[ "$PROFILE" == ci ]]; then target+=-sim; fi
         rustup target add "$target"
+        # The checked-in collection entries all describe the account service.
+        if [[ "$PROFILE" == release && -z "$BURNOUT_API_URL" ]]; then
+          plutil -replace NSPrivacyCollectedDataTypes -json '[]' src-tauri/gen/apple/burnout-app_iOS/PrivacyInfo.xcprivacy
+        fi
         (cd src-tauri/gen/apple && xcodegen generate)
         cargo rustc --locked -p burnout-app --lib --crate-type staticlib --target-dir target --target "$target" \
           --features custom-protocol --profile "$PROFILE"

@@ -1,0 +1,142 @@
+# Burnout 2: redesign, accounts, food, 3D figure
+
+This is the contract for the second version. It extends [ARCHITECTURE.md](ARCHITECTURE.md); where they differ, this file wins.
+Existing behaviour stays: workouts, streak rules, timer, health, widgets, import/export, OTA, offline use.
+
+## Stages
+
+1. Contract and design tokens (this file)
+2. In parallel: backend; core data model + sync + native host; UI shell and screens
+3. Integration: sync, food estimates, sign-in
+4. CI: server tests, image build, Kubernetes smoke test, browser and device flows
+
+## Decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Accounts | Optional. "Continue without an account" keeps today's offline app. | Nobody loses access to an app that works offline. AI estimates need an account. |
+| Backend | Rust, axum, sqlx, PostgreSQL 17 | Shares the domain types and validation with the app. |
+| Sessions | Opaque random 256-bit tokens, stored hashed, revocable, 30-day sliding expiry. Native: Bearer, kept in Keychain / Keystore by the host, never visible to the WebView. Browser: HttpOnly, Secure, SameSite=Strict cookie plus a required custom header. | Revocation and "sign out everywhere" without JWT pitfalls. |
+| Sync | Record level, local first, revision based | Local edits are instant and work offline; two devices do not overwrite each other. |
+| Nutrition | OpenRouter, server only, strict JSON schema, totals computed by the server | Key never reaches the client; no trust in model arithmetic. |
+| Paid access | `entitlements` table checked on the server; grants come from a source (`admin` now, a payment provider later) | A provider can be added as one more source without touching the feature. |
+
+## Design system: "Sunrise, compact" in Ember
+
+Chosen by the owner on 29 December 2026. Inspired by Cloudflare's current look: white space, near-black medium-weight type, thin hairlines, pill buttons, one vivid orange.
+
+An ember panel at the top of a screen carries the one number that matters there (streak, calories, rest time). Everything below is quiet and compact. Primary buttons are ink, not orange, so the panel stays the only large colour. No second hue, card grids, emoji or decorative icons.
+
+| Token | Light | Dark | Use |
+|---|---|---|---|
+| `--ground` | #FFFFFF | #141210 | page |
+| `--well` | #F6F4F1 | #221F1C | inputs, thumbnails, empty cell |
+| `--line` | #ECE9E5 | #312C28 | hairlines |
+| `--ink` | #262320 | #F7F3EE | text, primary button |
+| `--ink-2` | #6E6760 | #A9A199 | secondary text |
+| `--accent` | #D43E08 | #FF7A45 | links, selection, focus |
+| `--on-accent` | #FFFFFF | #1F0B02 | text on accent |
+| `--panel` | #D43E08 | #C23A08 | top panel, status bar strip |
+| `--glow`, `--glow-2` | #FFC46B, #F98237 | #F2A04A, #E0641F | light at the panel's foot |
+| `--on-panel` | #FFFFFF | #FFFFFF | text on the panel |
+| `--a1..--a4` | #FBD5C3 #F39A6F #D43E08 #7E2303 | #44200F #8A3611 #DB5A26 #FFB491 | graph intensity on the page and in widgets |
+
+On the panel the graph is white at 15, 36, 58, 80 and 100 % opacity: still one colour, more or less of it.
+
+Type: **Host Grotesk** (OFL, self-hosted), 450 for text, 550-600 for emphasis and numerals, tight tracking on large sizes, tabular figures in columns.
+Scale: 13 / 15 / 17 / 20 / 30 / 50 / 76. Space: 4 px grid, 18 px gutter. Radius: pills for buttons, 18 px fields, 14 px thumbnails, 30 px panel foot and sheets, 5 px graph cells.
+Motion: 320 ms `cubic-bezier(.32,.72,0,1)` for screens and sheets, 160 ms for controls; transform and opacity only; reduced motion respected.
+Theme follows the phone, with an override under You.
+
+**Streak**: up to two rest days between workouts by default (owner's decision); under You people can choose 0, 1 or 2. Train says "Log a set today" only on the last day before the streak would end.
+
+## Ownership
+
+| Area | Paths |
+|---|---|
+| Backend | `crates/api`, `server/`, `deploy/`, `compose.yaml`, `docs/BACKEND.md`, server jobs in CI |
+| Core + native | `crates/core`, `src-tauri`, `crates/plugin`, `docs/DATA_FORMAT.md`, native parts of CI |
+| Figure | `crates/anim`, `crates/anim-ui` |
+| UI | `crates/ui` |
+
+## Core model v2 (`crates/core`)
+
+`SCHEMA_VERSION = 2`. Loading or importing version 1 migrates without loss. The host keeps the untouched v1 file as `state.v1.json`. All numbers are integers.
+
+```rust
+AppState { .., foods: Vec<FoodEntry> }
+Settings { .., theme: Theme /*System|Light|Dark*/, food_mode: FoodMode /*Estimate|Manual*/, kcal_target: Option<u32>, protein_target_mg: Option<u32> }
+pub struct Nutrition { kcal: u32, protein_mg: u32, carbs_mg: u32, fat_mg: u32, fiber_mg: Option<u32>, sugar_mg: Option<u32>, sat_fat_mg: Option<u32>, sodium_mg: Option<u32> }
+pub struct FoodItem { name: String, amount: String, nutrition: Nutrition }
+pub struct FoodEntry { id, day: String /*frozen local day*/, tz_offset_min: i32, at_ms: i64, name: String, detail: String, nutrition: Nutrition, source: FoodSource /*Manual|Estimate*/, edited: bool, items: Vec<FoodItem> }
+impl AppState {
+  fn add_food(&mut self, FoodEntry) -> Result<(), String>;
+  fn edit_food(&mut self, FoodEntry) -> Result<(), String>;      // same id
+  fn delete_food(&mut self, id: &str) -> Option<FoodEntry>;       // returned for Undo
+  fn foods_on<'a>(&'a self, day: &'a str) -> impl Iterator<Item = &'a FoodEntry>; // by at_ms
+  fn food_totals(&self, day: &str) -> Nutrition;                  // optional fields: sum of known values, None if none known
+  fn recent_foods(&self, limit: usize) -> Vec<&FoodEntry>;        // unique by name, newest first
+}
+```
+
+### Sync (`core::sync`, pure)
+
+Record kinds: `settings` (id `settings`; excludes health_enabled, auto_update, onboarded), `exercise`, `workout` (finished only), `animation`, `food`.
+
+```rust
+pub struct SyncState { user_id: String, cursor: i64, known: BTreeMap<String /*"kind/id"*/, Known { rev: i64, hash: String }> }
+pub fn changes(&AppState, &SyncState) -> Vec<api::Change>;                    // upserts and deletions, found by comparing hashes, so no mutation needs to remember to mark anything
+pub fn apply(&AppState, &mut SyncState, pulled: Vec<api::Record>) -> Result<AppState, String>; // on a copy, fully validated
+pub fn acknowledge(&mut SyncState, &AppState, Vec<api::PushResult>) ;
+```
+Conflict rule (both sides changed since the last sync): workouts merge set by set, local wins per set; an edit beats a deletion; otherwise the device in use wins. The merged record is pushed again. Seed exercises and animations that are identical never conflict.
+First sign-in uploads what is on the phone and merges what is in the account. Nothing is deleted. If the phone holds another account's data the client refuses to mix them.
+Signing out syncs first, then removes that account's data from the device; unsynced changes require an explicit confirmation.
+
+## HTTP API (`crates/api` holds the serde types used by server and app)
+
+Base `/v1`. JSON. Errors: `{ "error": { "code", "message", "retry_after_s"? } }`; `code` is a stable enum, `message` is plain language.
+
+| Method and path | Body -> result |
+|---|---|
+| `GET /config` | `{ min_client, password_reset: bool, estimates: bool }` |
+| `POST /auth/register` | `{ email, password, device }` -> `{ user, token? }` (`token` only for Bearer clients: header `X-Burnout-Client: app`) |
+| `POST /auth/login` | same shape |
+| `POST /auth/logout`, `POST /auth/logout-all` | |
+| `POST /auth/password` | `{ current, new }`, revokes the other sessions |
+| `POST /auth/reset/request`, `POST /auth/reset/confirm` | email code; only if SMTP is configured |
+| `GET /me` | `{ user: { id, email, created_at }, entitlements: [{ feature, expires_at? }], estimates: { used, limit, resets_at } }` |
+| `DELETE /me` | `{ password }`; deletes everything (both app stores require this) |
+| `GET /sync?since=<cursor>&limit=` | `{ records: [Record], cursor, more }` |
+| `POST /sync` | `{ changes: [Change] }` (max 500) -> `{ results: [PushResult], cursor }` |
+| `POST /nutrition/estimate` | `{ text, detail?, image? (data URL, max 2 MB, jpeg/png/webp), locale }` -> see below |
+
+`Record { kind, id, rev, deleted, data }`, `Change { kind, id, base_rev, data | null }`, `PushResult = ok { rev } | conflict { record } | rejected { reason }`.
+
+Estimate result: `{ "status": "ok", "estimate": { name, items: [FoodItem], total: Nutrition, confidence: "low"|"medium"|"high", assumptions: [string] } }` or `{ "status": "unclear", "question": string }`.
+Error codes include `entitlement_required` (402), `quota_reached` (429), `rate_limited` (429), `estimate_unavailable` (503), `estimate_timeout` (504), `invalid_image` (422), `email_taken` (409), `bad_credentials` (401), `signed_out` (401), `client_outdated` (426).
+
+## Host commands added (`HOST_API = 2`)
+
+| Command | Behaviour |
+|---|---|
+| `account_info` | `{ configured: bool, signed_in: bool }`; base URL from build-time `BURNOUT_API_URL` |
+| `account_request { method, path, body? }` | `{ status, body }`. The host adds the token. It stores the `token` of a register/login response in secure storage and removes it before replying. 401 `signed_out` clears it. Only paths under `/v1` on the configured origin. |
+| `account_forget` | removes the token |
+| `load_sync`, `save_sync { json }`, `clear_sync` | sync metadata next to the state file |
+| `wipe_account_data` | removes state, restore points, sync metadata and the widget snapshot |
+
+The browser build uses `fetch` on the same origin with the cookie.
+
+## Navigation and touch
+
+A layered stack: every screen stays mounted under the one above it, so going back restores scroll and state, and a swipe can reveal it.
+- iOS and browser: a 22 px strip at the left edge starts an interactive back swipe when the stack is deeper than one. It never starts elsewhere, so graph scrolling and figure rotation are unaffected.
+- Android: the system back gesture goes through the existing bridge.
+- Back closes, in order: keyboard, menu or dialog, sheet, screen. Unsaved edits ask first.
+- Sheets drag down to close from their handle or when scrolled to the top.
+- `--safe-top`, `--safe-bottom`, `--safe-left`, `--safe-right` and `--keyboard` (px) are set by the host on Android and derived from `env()` and `visualViewport` elsewhere.
+
+## Figure
+
+The 3D figure is on the [backlog](BACKLOG.md). The animated 2D figure and its editor stay, with their version 1 data format.

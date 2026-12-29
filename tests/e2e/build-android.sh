@@ -9,18 +9,19 @@ dist="$RUNNER_TEMP/device"
 mkdir "$dist"
 case "$1" in
   debug)
+    export BURNOUT_API_URL=http://10.0.2.2:8082
     cargo build --locked -p burnout-ota-tool --bin burnout-ota-tool
     tool=target/debug/burnout-ota-tool
     key="$RUNNER_TEMP/ota.key"
     public=$("$tool" keygen "$key")
     export BURNOUT_OTA_PUBKEY="${public#BURNOUT_OTA_PUBKEY=}"
     export BURNOUT_OTA_URL=https://updates.invalid/manifest.json
-    "$tool" pack "$key" crates/ui/dist "$dist/1.0.1" 1.0.1 1 1 \
+    "$tool" pack "$key" crates/ui/dist "$dist/1.0.1" 1.0.1 2 2 \
       https://updates.invalid/1.0.1.zip "Working interface"
     # A valid, renderable bundle that never calls ota_ready.
     mkdir "$RUNNER_TEMP/unconfirmed"
     echo '<!doctype html><title>Pending</title><h1>Unconfirmed 1.0.2</h1>' > "$RUNNER_TEMP/unconfirmed/index.html"
-    "$tool" pack "$key" "$RUNNER_TEMP/unconfirmed" "$dist/1.0.2" 1.0.2 1 1 \
+    "$tool" pack "$key" "$RUNNER_TEMP/unconfirmed" "$dist/1.0.2" 1.0.2 2 2 \
       https://updates.invalid/1.0.2.zip "Unconfirmed interface"
     rm "$key"
     # Tauri initializes the plugins once. Gradle packages separate APKs

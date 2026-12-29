@@ -21,23 +21,27 @@ import java.time.ZoneId
 import org.json.JSONObject
 
 open class StreakWidget : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = Widgets.refresh(context)
-    override fun onDisabled(context: Context) = Widgets.refresh(context)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
+        receiveOnIO { Widgets.refresh(context) }
+    override fun onDisabled(context: Context) = receiveOnIO { Widgets.refresh(context) }
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
-        Widgets.refresh(context)
+        receiveOnIO { Widgets.refresh(context) }
 }
 
 class HistoryWidget : StreakWidget()
 
 class DayChanged : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) = Widgets.refresh(context)
+    override fun onReceive(context: Context, intent: Intent) = receiveOnIO { Widgets.refresh(context) }
 }
 
 internal object Widgets {
-    private val iron = Color.rgb(26, 28, 34)
-    private val secondary = Color.rgb(90, 94, 102)
-    private val levels = intArrayOf(0xDFE2DA, 0xE6C767, 0xD4873A, 0xA23B63, 0x34358A)
     private fun store(context: Context) = context.getSharedPreferences("burnout_widget", 0)
+
+    @Synchronized
+    fun clear(context: Context) {
+        check(store(context).edit().clear().commit())
+        refresh(context)
+    }
 
     @Synchronized
     fun save(context: Context, snapshot: String) {
@@ -85,21 +89,26 @@ internal object Widgets {
                 views.setImageViewResource(R.id.content, 0)
                 return views
             }
-            val done = streak?.optBoolean("done") == true
+            val message = when {
+                count <= 0 -> context.getString(R.string.widget_empty)
+                streak?.optBoolean("done") == true -> "Done today"
+                streak?.optBoolean("due", true) == false -> "Resting is fine"
+                else -> "Log a set today"
+            }
             val wide = provider == HistoryWidget::class.java
-            val bitmap = draw(context, options, wide, count, done, today, days, data.optString("week_start") == "sunday")
+            val bitmap = draw(context, options, wide, count, message, today, days, data.optString("week_start") == "sunday")
             views.setViewVisibility(R.id.empty, View.GONE)
             views.setViewVisibility(R.id.content, View.VISIBLE)
             views.setImageViewBitmap(R.id.content, bitmap)
-            views.setContentDescription(R.id.content, "$count day streak. ${status(done)}.")
+            views.setContentDescription(R.id.content, "$count day streak. $message.")
             return views
         }
     }
 
-    private fun status(done: Boolean) = if (done) "Done today" else "Log a set today"
-
-    private fun draw(context: Context, options: Bundle, wide: Boolean, count: Int, done: Boolean,
+    private fun draw(context: Context, options: Bundle, wide: Boolean, count: Int, message: String,
                      today: LocalDate, days: JSONObject, sunday: Boolean): Bitmap {
+        // Transparent white cells composite over the panel, including its glow.
+        val levels = intArrayOf(38, 92, 148, 204, 255) // 15%, 36%, 58%, 80%, 100%
         val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val w = if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH
         val h = if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT
@@ -112,41 +121,38 @@ internal object Widgets {
         val textWidth = if (wide) minOf(116f, width * .38f) else width
         // Static subsets of the UI fonts. Only the bitmap crosses into the launcher,
         // so RemoteViews never needs to load a custom font from another package.
-        fun textPaint(font: Int, color: Int, text: String, maxSize: Float) =
+        fun textPaint(font: Int, text: String, maxSize: Float, tracking: Float = 0f) =
             Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                this.color = color
+                color = Color.WHITE
+                letterSpacing = tracking
                 typeface = context.resources.getFont(font)
                 textSize = maxSize
-                textSize *= minOf(1f, textWidth / measureText(text))
+                textSize *= minOf(1f, (textWidth - 2f) / measureText(text))
             }
         val label = "Day streak"
-        val message = status(done)
-        val caption = textPaint(R.font.streak_label, iron, label, minOf(17f, height * .24f))
-        val detail = textPaint(R.font.streak_status, secondary, message, 13f)
-        val showStatus = height >= 86f && detail.textSize >= 11f
-        val gap = minOf(8f, height * .08f)
-        val lines = gap + caption.textSize * 1.04f + if (showStatus) 4f + detail.textSize else 0f
+        val caption = textPaint(R.font.host_semibold, label, minOf(17f, height * .23f))
+        val detail = textPaint(R.font.host_text, message, minOf(13f, height * .22f)).apply { alpha = 230 }
+        val gap = minOf(8f, height * .07f)
+        val lines = gap + caption.textSize * 1.1f + gap / 2 + detail.textSize
         val numeral = count.toString()
-        val digits = textPaint(R.font.streak_digits, iron, numeral, minOf(104f, (height - lines) / .70f))
-        // Anybody's numerals occupy 0.68 em. Center the visible stack without
-        // allocating extra space for the font's unused ascenders and descenders.
-        val top = (height - lines - digits.textSize * .70f) / 2
-        canvas.drawText(numeral, 0f, top + digits.textSize * .69f, digits)
-        val labelTop = top + digits.textSize * .70f + gap
+        val digits = textPaint(R.font.host_semibold, numeral, minOf(76f, (height - lines) / .72f), -.05f)
+        // Centre the visible stack using Host Grotesk's 0.7 em cap height.
+        val top = (height - lines - digits.textSize * .72f) / 2
+        canvas.drawText(numeral, 0f, top + digits.textSize * .70f, digits)
+        val labelTop = top + digits.textSize * .72f + gap
         canvas.drawText(label, 0f, labelTop + caption.textSize * .80f, caption)
-        if (showStatus) {
-            val statusTop = labelTop + caption.textSize * 1.04f + 4f
-            canvas.drawText(message, 0f, statusTop + detail.textSize * .75f, detail)
-        }
+        val statusTop = labelTop + caption.textSize * 1.1f + gap / 2
+        canvas.drawText(message, 0f, statusTop + detail.textSize * .75f, detail)
         if (wide) {
             val ink = Paint(Paint.ANTI_ALIAS_FLAG)
             val space = width - textWidth - 8f
             val pitch = minOf(height / 7f, space / 8f).coerceAtLeast(3f)
             val weeks = (space / pitch).toInt().coerceIn(1, 26)
             val side = pitch * .82f
+            val radius = minOf(5f, side * .22f)
             val inset = (pitch - side) / 2
             val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = iron
+                color = Color.WHITE
                 style = Paint.Style.STROKE
                 strokeWidth = minOf(2f, pitch * .16f)
             }
@@ -157,10 +163,10 @@ internal object Widgets {
                 if (date > today) continue
                 val x = width - (weeks - col) * pitch + inset
                 val y = (height - pitch * 7) / 2 + row * pitch + inset
-                ink.color = levels[days.optInt(date.toString()).coerceIn(0, 4)] or Color.BLACK
-                canvas.drawRoundRect(x, y, x + side, y + side, 1f, 1f, ink)
+                ink.color = Color.argb(levels[days.optInt(date.toString()).coerceIn(0, 4)], 255, 255, 255)
+                canvas.drawRoundRect(x, y, x + side, y + side, radius, radius, ink)
                 if (date == today) {
-                    canvas.drawRoundRect(x, y, x + side, y + side, 1f, 1f, outline)
+                    canvas.drawRoundRect(x, y, x + side, y + side, radius, radius, outline)
                 }
             }
         }

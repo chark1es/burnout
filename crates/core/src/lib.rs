@@ -11,28 +11,38 @@ macro_rules! choices {
  }
 }
 mod backup;
+mod food;
+pub use food::*;
 mod library;
 mod stats;
+pub mod sync;
 pub use backup::*;
 pub use stats::*;
-pub const SCHEMA_VERSION: u32 = 1;
+pub use sync::validate_record;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const MAX_WEIGHT_G: u32 = 2_000_000;
 pub const MAX_REPS: u32 = 86_400;
 pub const MAX_REST: u32 = 3600;
 pub const STALE_MS: i64 = 6 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "backup::SavedState")]
 pub struct AppState {
     pub schema_version: u32,
     pub settings: Settings,
     pub exercises: Vec<Exercise>,
     pub workouts: Vec<Workout>,
+    pub foods: Vec<FoodEntry>,
     pub animations: Vec<anim::Animation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<ActiveWorkout>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
+    pub theme: Theme,
+    pub food_mode: FoodMode,
+    pub kcal_target: Option<u32>,
+    pub protein_target_mg: Option<u32>,
     pub unit: Unit,
     pub streak_rest_days: u8,
     pub default_rest_secs: u32,
@@ -41,23 +51,35 @@ pub struct Settings {
     pub week_start: WeekStart,
     pub onboarded: bool,
     pub health_enabled: bool,
+    /// Permission to send meals to an AI service. Asked on each device.
+    #[serde(default)]
+    pub estimate_consent: bool,
     pub auto_update: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: Theme::System,
+            food_mode: FoodMode::Manual,
+            kcal_target: None,
+            protein_target_mg: None,
             unit: Unit::Kg,
-            streak_rest_days: 0,
+            // Muscles need recovery. Two days off never cost a beginner the streak.
+            streak_rest_days: 2,
             default_rest_secs: 90,
             haptics: true,
             sound: true,
             week_start: WeekStart::Monday,
             onboarded: false,
             health_enabled: false,
+            estimate_consent: false,
             auto_update: true,
         }
     }
 }
+choices!(Theme, System, Light, Dark);
+choices!(FoodMode, Estimate, Manual);
+choices!(FoodSource, Manual, Estimate);
 choices!(Unit, Kg, Lb);
 choices!(WeekStart, Monday, Sunday);
 choices!(Kind, Machine, FreeWeight, Bodyweight, Cardio);
@@ -172,6 +194,7 @@ impl Default for AppState {
             settings: Settings::default(),
             exercises: library::seed(&animations),
             workouts: vec![],
+            foods: vec![],
             animations,
             active: None,
         }

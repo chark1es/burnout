@@ -14,9 +14,10 @@ config="$ANDROID_AVD_HOME/burnout.avd/config.ini"
 sed -i '/^disk\.dataPartition\.size[[:space:]]*=/d' "$config"
 echo 'disk.dataPartition.size=3072M' >> "$config"
 
-df -h "$ANDROID_AVD_HOME"
+# Check again after installing the system image, before creating userdata.
+bash tests/e2e/device-space.sh --check-only
 "$ANDROID_HOME/emulator/emulator" -avd burnout -port 5554 -cores 2 -accel on \
-  -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot > "$log" 2>&1 &
+  -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics > "$log" 2>&1 &
 emulator=$!
 
 finish() {
@@ -26,7 +27,7 @@ finish() {
   if [[ "$booted" == true ]]; then
     timeout 15 adb exec-out screencap -p > "$out/final.png" &
     local screen=$!
-    timeout 15 adb logcat -b all -d > "$out/logcat.txt" &
+    timeout 15 adb logcat -b all -d | sed -E 's/[a-zA-Z0-9_-]{43}/[redacted]/g' > "$out/logcat.txt" &
     local logs=$!
     timeout 10 adb logcat -b crash -d > "$out/crash.txt" &
     local crash=$!
@@ -84,6 +85,21 @@ wait_for_shell '' input keyevent HOME
 for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
   wait_for_shell '' settings put global "$setting" 0
 done
+
+# Avoid store updates, account sync and indexing on this disposable AVD.
+# Keep Play services, launcher, WebView, IME, permissions and health intact.
+timeout -k 2 15 adb shell '
+  pm list packages -e --user 0 | while read -r entry; do
+    name=${entry#package:}
+    case "$name" in
+      com.android.vending|com.google.android.syncadapters.contacts|com.google.android.syncadapters.calendar|\
+      com.google.android.googlequicksearchbox|com.google.android.apps.photos|com.google.android.gm|\
+      com.google.android.apps.maps|com.google.android.apps.wellbeing)
+        pm disable-user --user 0 "$name" </dev/null || echo "Could not disable $name"
+        ;;
+    esac
+  done
+' || echo "::warning::Could not finish disabling optional Google apps"
 
 bash tests/e2e/run-android.sh "$1" &
 checks=$!

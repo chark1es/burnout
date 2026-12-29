@@ -9,7 +9,7 @@ pub const MAX_EXERCISES: usize = 5000;
 pub const MAX_ANIMATIONS: usize = 2000;
 pub const MAX_SETS: usize = 1000;
 
-fn require(ok: bool, why: &str) -> Result<(), String> {
+pub(crate) fn require(ok: bool, why: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(why.into()) }
 }
 pub(crate) fn check_id(s: &str) -> Result<(), String> {
@@ -50,10 +50,65 @@ pub(crate) fn check_exercise(x: &Exercise, motions: &HashSet<&str>) -> Result<()
         check_rest(s)?
     }
     if let Some(id) = &x.animation_id {
+        check_id(id)?;
         require(
             motions.contains(id.as_str()),
             "An exercise refers to a missing movement.",
         )?
+    }
+    Ok(())
+}
+pub(crate) fn check_settings(settings: &Settings) -> Result<(), String> {
+    require(
+        settings.streak_rest_days <= 3,
+        "Rest days must be between 0 and 3.",
+    )?;
+    check_rest(settings.default_rest_secs)?;
+    require(
+        settings
+            .kcal_target
+            .is_none_or(|n| (1..=MAX_KCAL).contains(&n))
+            && settings
+                .protein_target_mg
+                .is_none_or(|n| (1..=MAX_NUTRIENT_MG).contains(&n)),
+        "Check your daily targets.",
+    )
+}
+
+pub(crate) fn check_workout<'a>(
+    w: &'a Workout,
+    active: bool,
+    exercises: Option<&HashSet<&str>>,
+    sets: &mut HashSet<&'a str>,
+) -> Result<(), String> {
+    require(
+        active == w.ended_at_ms.is_none() && (active || !w.sets.is_empty()),
+        "Invalid workout status.",
+    )?;
+    require(
+        w.sets.len() <= MAX_SETS && w.note.chars().count() <= 4000,
+        "Workout is too large.",
+    )?;
+    require(
+        w.day == local_day(w.started_at_ms, w.tz_offset_min)?,
+        "Workout date does not match its start time.",
+    )?;
+    let mut last = w.started_at_ms;
+    for s in &w.sets {
+        unique(sets, &s.id)?;
+        check_id(&s.exercise_id)?;
+        require(
+            exercises.is_none_or(|ids| ids.contains(s.exercise_id.as_str())),
+            "A set refers to a missing exercise.",
+        )?;
+        check_set(s.reps, s.weight_g)?;
+        local_day(s.at_ms, 0)?;
+        require(s.at_ms >= last, "Sets must be in time order.")?;
+        last = s.at_ms;
+    }
+    if let Some(end) = w.ended_at_ms {
+        local_day(end, 0)?;
+        require(end >= last, "A workout ends before its last set.")?
     }
     Ok(())
 }
@@ -62,11 +117,13 @@ pub fn validate(state: &AppState) -> Result<(), String> {
         state.schema_version == SCHEMA_VERSION,
         "Unsupported data version.",
     )?;
-    require(
-        state.settings.streak_rest_days <= 3,
-        "Rest days must be between 0 and 3.",
-    )?;
-    check_rest(state.settings.default_rest_secs)?;
+    check_settings(&state.settings)?;
+    require(state.foods.len() <= MAX_FOODS, "Too many foods.")?;
+    let mut foods = HashSet::new();
+    for food in &state.foods {
+        unique(&mut foods, &food.id)?;
+        food.validate()?;
+    }
     require(
         state.exercises.len() <= MAX_EXERCISES
             && state.animations.len() <= MAX_ANIMATIONS
@@ -91,34 +148,7 @@ pub fn validate(state: &AppState) -> Result<(), String> {
             .active
             .as_ref()
             .is_some_and(|a| std::ptr::eq(w, &a.workout));
-        require(
-            active == w.ended_at_ms.is_none() && (active || !w.sets.is_empty()),
-            "Invalid workout status.",
-        )?;
-        require(
-            w.sets.len() <= MAX_SETS && w.note.chars().count() <= 4000,
-            "Workout is too large.",
-        )?;
-        require(
-            w.day == local_day(w.started_at_ms, w.tz_offset_min)?,
-            "Workout date does not match its start time.",
-        )?;
-        let mut last = w.started_at_ms;
-        for s in &w.sets {
-            unique(&mut sets, &s.id)?;
-            require(
-                exercises.contains(s.exercise_id.as_str()),
-                "A set refers to a missing exercise.",
-            )?;
-            check_set(s.reps, s.weight_g)?;
-            local_day(s.at_ms, 0)?;
-            require(s.at_ms >= last, "Sets must be in time order.")?;
-            last = s.at_ms;
-        }
-        if let Some(end) = w.ended_at_ms {
-            local_day(end, 0)?;
-            require(end >= last, "A workout ends before its last set.")?
-        }
+        check_workout(w, active, Some(&exercises), &mut sets)?;
     }
     if let Some(a) = &state.active {
         if let Some(id) = &a.current_exercise_id {
@@ -144,7 +174,7 @@ pub fn validate(state: &AppState) -> Result<(), String> {
     )
 }
 
-fn checksum(data: &mut Value) -> Result<String, String> {
+pub(crate) fn checksum(data: &mut Value) -> Result<String, String> {
     data.sort_all_objects();
     Ok(format!(
         "{:x}",
@@ -161,7 +191,7 @@ pub fn export(state: &AppState, now: i64, app_version: &str) -> Result<String, S
     let mut data = serde_json::to_value(state).map_err(|e| e.to_string())?;
     data.as_object_mut().unwrap().remove("active");
     let digest = checksum(&mut data)?;
-    let file=json!({"format":"burnout-export","version":1,"exported_at_ms":now,"app_version":app_version,"checksum":digest,"data":data}).to_string();
+    let file=json!({"format":"burnout-export","version":SCHEMA_VERSION,"exported_at_ms":now,"app_version":app_version,"checksum":digest,"data":data}).to_string();
     require(file.len() <= MAX_FILE_BYTES, "Backup exceeds 20 MB.")?;
     Ok(file)
 }
@@ -174,11 +204,56 @@ struct Envelope {
     checksum: String,
     data: Value,
 }
-fn migrate(version: u32, data: Value) -> Result<AppState, String> {
-    match version {
-        1 => serde_json::from_value(data).map_err(|e| format!("Invalid workout data: {e}")),
-        _ => Err("This backup needs a different version of Burnout.".into()),
+// Keep ordinary serde loads (including the browser's local storage) on the
+// same migration path as native state, restore points and validated exports.
+#[derive(Deserialize)]
+pub(crate) struct SavedState {
+    schema_version: u32,
+    settings: Value,
+    exercises: Vec<Exercise>,
+    workouts: Vec<Workout>,
+    animations: Vec<anim::Animation>,
+    foods: Option<Vec<FoodEntry>>,
+    active: Option<ActiveWorkout>,
+}
+
+impl TryFrom<SavedState> for AppState {
+    type Error = String;
+    fn try_from(mut saved: SavedState) -> Result<Self, String> {
+        // Version 2 adds the food diary. Movements keep their version 1 shape.
+        let foods = match saved.schema_version {
+            1 => {
+                let settings = saved
+                    .settings
+                    .as_object_mut()
+                    .ok_or("Invalid preferences.")?;
+                let defaults = json!(Settings::default());
+                for key in ["theme", "food_mode", "kcal_target", "protein_target_mg"] {
+                    settings.entry(key).or_insert_with(|| defaults[key].clone());
+                }
+                saved.foods.unwrap_or_default()
+            }
+            SCHEMA_VERSION => saved.foods.ok_or("Missing food entries.")?,
+            _ => return Err("This data needs a different version of Burnout.".into()),
+        };
+        Ok(Self {
+            schema_version: SCHEMA_VERSION,
+            settings: serde_json::from_value(saved.settings).map_err(|_| "Invalid preferences.")?,
+            exercises: saved.exercises,
+            workouts: saved.workouts,
+            animations: saved.animations,
+            foods,
+            active: saved.active,
+        })
     }
+}
+
+fn migrate(version: u32, data: Value) -> Result<AppState, String> {
+    require(
+        data["schema_version"] == version,
+        "Data and backup versions differ.",
+    )?;
+    serde_json::from_value(data).map_err(|e| format!("Invalid workout data: {e}"))
 }
 #[derive(Debug, Clone)]
 pub struct ImportPreview {
@@ -188,6 +263,7 @@ pub struct ImportPreview {
     pub sets: usize,
     pub exercises: usize,
     pub animations: usize,
+    pub foods: usize,
     data: AppState,
 }
 pub fn preview_import(file: &str) -> Result<ImportPreview, String> {
@@ -220,6 +296,7 @@ pub fn preview_import(file: &str) -> Result<ImportPreview, String> {
         sets: data.workouts.iter().map(|w| w.sets.len()).sum(),
         exercises: data.exercises.len(),
         animations: data.animations.len(),
+        foods: data.foods.len(),
         data,
     })
 }
@@ -238,6 +315,14 @@ impl ImportPreview {
                 let workouts: HashSet<_> = local.workouts.iter().map(|w| &w.id).collect();
                 let exercises: HashSet<_> = local.exercises.iter().map(|x| &x.id).collect();
                 let motions: HashSet<_> = local.animations.iter().map(|a| &a.id).collect();
+                let foods: HashSet<_> = local.foods.iter().map(|f| &f.id).collect();
+                next.foods.extend(
+                    self.data
+                        .foods
+                        .iter()
+                        .filter(|f| !foods.contains(&f.id))
+                        .cloned(),
+                );
                 next.workouts.extend(
                     self.data
                         .workouts
@@ -270,4 +355,12 @@ impl ImportPreview {
 pub fn import(state: &mut AppState, file: &str, mode: ImportMode) -> Result<(), String> {
     *state = preview_import(file)?.applied(state, mode)?;
     Ok(())
+}
+
+/// Load a saved state, including any unfinished workout. Backups use preview_import.
+pub fn load_state(json: &str) -> Result<AppState, String> {
+    require(json.len() <= MAX_FILE_BYTES, "Data exceeds 20 MB.")?;
+    let state = serde_json::from_str(json).map_err(|_| "Invalid saved state.")?;
+    validate(&state)?;
+    Ok(state)
 }

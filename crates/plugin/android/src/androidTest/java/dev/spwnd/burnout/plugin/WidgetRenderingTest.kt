@@ -2,6 +2,7 @@ package dev.spwnd.burnout.plugin
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -35,7 +36,10 @@ class WidgetRenderingTest {
     private val small = StreakWidget::class.java
     private val wide = HistoryWidget::class.java
 
-    private data class Case(val name: String, val count: Int, val done: Boolean, val sunday: Boolean = false)
+    private data class Case(
+        val name: String, val count: Int, val done: Boolean, val sunday: Boolean = false,
+        val daysSinceLast: Long = if (done) 0 else 1
+    )
     private data class Size(val width: Int, val height: Int) {
         fun options() = Bundle().apply {
             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, width)
@@ -75,7 +79,8 @@ class WidgetRenderingTest {
         if (case.name == "empty") return null
         val expired = case.name == "expired"
         val generated = if (expired) today.minusDays(15) else today
-        val last = if (expired || case.done) generated else generated.minusDays(1)
+        val last = if (expired) generated else generated.minusDays(case.daysSinceLast)
+        val dueOn = last.plusDays(3) // Two rest days, then a workout is due.
         val count = if (expired) 9 else case.count
         val days = JSONObject()
         for (i in 0..181) {
@@ -88,12 +93,11 @@ class WidgetRenderingTest {
         val streak = JSONObject()
         for (i in -1..14) {
             val day = generated.plusDays(i.toLong())
-            val n = when {
-                day < last -> count - 1
-                day <= last.plusDays(1) -> count
-                else -> 0
-            }
-            streak.put(day.toString(), JSONObject().put("n", n).put("done", days.has(day.toString())))
+            val n = if (day <= dueOn) count else 0
+            val done = days.has(day.toString())
+            val entry = JSONObject().put("n", n).put("done", done)
+            if (case.name != "legacy") entry.put("due", !done && n > 0 && day == dueOn)
+            streak.put(day.toString(), entry)
         }
         return JSONObject().put("v", 1).put("days", days).put("streak_by_day", streak)
             .put("generated_for", generated.toString())
@@ -144,7 +148,12 @@ class WidgetRenderingTest {
             } else {
                 assertEquals(label, View.GONE, empty.visibility)
                 assertEquals(label, View.VISIBLE, image.visibility)
-                val status = if (case.done) "Done today" else "Log a set today"
+                val status = when {
+                    case.count == 0 -> "Tap to log a set"
+                    case.done -> "Done today"
+                    case.name == "due" || case.name == "legacy" -> "Log a set today"
+                    else -> "Resting is fine"
+                }
                 assertEquals(label, "${case.count} day streak. $status.", image.contentDescription.toString())
                 // The image is the only bitmap sent by this RemoteViews.
                 val content = (image.drawable as BitmapDrawable).bitmap
@@ -163,17 +172,17 @@ class WidgetRenderingTest {
         return result
     }
 
-    private fun isInk(color: Int) = Color.alpha(color) > 150 && Color.red(color) < 80 &&
-        Color.green(color) < 80 && Color.blue(color) < 90
+    private fun isInk(color: Int) = Color.alpha(color) > 150 &&
+        Color.red(color) > 225 && Color.green(color) > 225 && Color.blue(color) > 225
 
     private fun checkToday(bitmap: Bitmap, case: Case, label: String) {
         // These sizes all fit seven full rows. Check the fill and all four edges
-        // of the rightmost Thursday, distinguishing ink from the indigo level.
+        // of the rightmost Thursday, distinguishing the white outline from translucent fills.
         val pitch = bitmap.height / 7f
         val x = (bitmap.width - pitch / 2).toInt()
         val y = ((if (case.sunday) 4.5f else 3.5f) * pitch).toInt()
-        val fill = if (case.done) 0xE6C767 else 0xDFE2DA
-        assertEquals("$label today's fill", fill or Color.BLACK, bitmap.getPixel(x, y))
+        val fill = Color.argb(if (case.done) 92 else 38, 255, 255, 255)
+        assertEquals("$label today's fill", fill, bitmap.getPixel(x, y))
         val radius = (pitch / 2).roundToInt()
         for ((dx, dy) in listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)) {
             assertTrue("$label missing outline ($dx, $dy)", (1..radius).any { offset ->
@@ -207,6 +216,34 @@ class WidgetRenderingTest {
     }
 
     @Test
+    fun graphUsesTheSystemPalette() {
+        check(prefs.edit().putString("snapshot", snapshot(Case("done", 7, true))).commit())
+        for (darkMode in listOf(false, true)) {
+            val config = Configuration(context.resources.configuration)
+            val mask = if (darkMode) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mask
+            val themed = context.createConfigurationContext(config)
+            val views = transported(Widgets.Renderer(themed, today).views(wide, Size(306, 156).options()))
+            onMainThread {
+                val root = views.apply(themed, FrameLayout(themed))
+                val graph = (root.findViewById<ImageView>(R.id.content).drawable as BitmapDrawable).bitmap
+                val pixels = IntArray(graph.width * graph.height)
+                graph.getPixels(pixels, 0, graph.width, 0, 0, graph.width, graph.height)
+                for (alpha in listOf(38, 92, 148, 204, 255)) {
+                    assertTrue("missing white cell with opacity $alpha", Color.argb(alpha, 255, 255, 255) in pixels)
+                }
+                val panel = Bitmap.createBitmap(306, 156, Bitmap.Config.ARGB_8888)
+                val background = requireNotNull(themed.getDrawable(R.drawable.widget_panel))
+                background.setBounds(0, 0, panel.width, panel.height)
+                background.draw(Canvas(panel))
+                val base = (if (darkMode) 0xC23A08 else 0xD43E08) or Color.BLACK
+                assertEquals("panel", base, panel.getPixel(153, 15))
+                assertTrue("missing glow", Color.green(panel.getPixel(153, 153)) > Color.green(base) + 30)
+            }
+        }
+    }
+
+    @Test
     fun clearingSnapshotResetsReusedViews() {
         check(prefs.edit().putString("snapshot", snapshot(Case("done", 7, true))).commit())
         val populated = Widgets.Renderer(context, today)
@@ -232,6 +269,8 @@ class WidgetRenderingTest {
     fun renderBothProviders() {
         val sizes = sizes(small).zip(sizes(wide))
         val cases = listOf(Case("empty", 0, false), Case("done", 7, true), Case("pending", 7, false, true),
+            Case("rest", 7, false, daysSinceLast = 2), Case("due", 7, false, daysSinceLast = 3),
+            Case("legacy", 7, false),
             Case("digits", 123, true), Case("expired", 0, false))
         for (case in cases) {
             check(prefs.edit().putString("snapshot", snapshot(case)).commit())

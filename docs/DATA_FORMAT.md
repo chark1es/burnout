@@ -1,36 +1,77 @@
-# Burnout backup format, version 1
+# Burnout data and backups, version 2
 
-A backup is one UTF-8 JSON object, at most 20 MiB (20,971,520 bytes). Export files are plain text. Anyone with a copy can read the workouts. The checksum detects accidental changes and provides no proof of authorship. Share backups only with people you trust.
+A backup is one plain-text UTF-8 JSON object up to 20 MiB (20,971,520 bytes). Anyone with a copy can read the workout and food diaries. The checksum detects accidental damage and provides no proof of authorship. Share backups only with people you trust.
 
-## Envelope
+## Backup envelope
 
 | Key | Type and meaning |
 | --- | --- |
 | `format` | Literal string `burnout-export` |
-| `version` | Integer `1`, the file format version |
+| `version` | Integer `2` for new exports. Imports also accept `1`. |
 | `exported_at_ms` | UTC Unix timestamp in milliseconds |
-| `app_version` | Nonblank version string, at most 128 bytes |
+| `app_version` | Nonblank version string up to 128 bytes |
 | `checksum` | Lowercase hexadecimal SHA-256 of canonical `data` |
-| `data` | Saved state with `schema_version` 1 and **no** `active` field |
+| `data` | Saved state whose `schema_version` equals `version`. The `active` field must be absent, even if null. |
 
-For canonical bytes parse `data` as a Rust `serde_json::Value` with `float_roundtrip` enabled. Call `sort_all_objects()` recursively (lexical key order) and `serde_json::to_vec` with no extra whitespace or newline. Arrays retain their original order. JSON numbers retain integer versus floating-point representation. For interoperability use the Rust exporter as the reference, especially for pose coordinates. Only the data object is covered by the checksum.
+For canonical bytes, parse `data` as a Rust `serde_json::Value` with `float_roundtrip` enabled. Call `sort_all_objects()` recursively for lexical key order and serialize with `serde_json::to_vec`, with no extra whitespace or newline. Arrays retain their order. Integer and floating-point representations remain distinct, which matters for animation data. The checksum covers only the original data object, before any migration.
 
-## Data
+## Saved state
 
-IDs are nonempty strings of at most 128 ASCII letters, digits, dots, underscores or hyphens. IDs are unique within each collection, including set IDs across all workouts. Names and other user text use Unicode. Timestamps are integer milliseconds in the range 0 through 253370764799999. All fields are required except the nullable fields. Unknown fields are ignored on reading a supported version and may be discarded on export.
+Schema 2 stores `schema_version`, `settings`, `exercises`, `workouts`, `animations`, `foods` and optionally `active`. The compact saved state must fit within 20 MiB. The export envelope also counts toward the backup file limit.
 
-- `settings` contains `unit` (`kg` or `lb`), `streak_rest_days` (0–3), `default_rest_secs` (1–3600), `week_start` (`sunday` or `monday`) and booleans `haptics`, `sound`, `onboarded`, `health_enabled` and `auto_update`. The health preference conveys no system permission.
-- `exercises` holds up to 5,000 items. Each has `id`, nonblank `name` (100 characters), `kind` (`machine`, `free_weight`, `bodyweight`, `cardio`), `measure` (`reps` or `seconds`), `muscles` (120 characters), `tip` (1,000 characters), nullable `rest_secs` (1–3600), nullable `animation_id` referencing an included animation, and flags `custom` and `archived`.
-- `workouts` holds up to 50,000 completed workouts. Each has `id`, `day` (YYYY-MM-DD), `tz_offset_min` (−720 through +840, east positive), `started_at_ms`, `ended_at_ms`, `note` (4,000 characters) and `sets`. The day must match the start timestamp adjusted by the saved offset. All sets count toward that same day, even across midnight.
-- `sets` contains 1–1,000 entries per workout, in chronological order within the workout interval. Each has `id`, `exercise_id` referencing an included exercise, `at_ms`, `reps` (integer 1–86,400, measured in seconds for timed exercises) and `weight_g` (integer 0–2,000,000 grams, zero for no added weight). Unit changes never rewrite grams.
-- `animations` holds up to 2,000 complete movements including starters. Each has `id`, `name`, `figure`, `prop`, `starter` and 1–12 `keyframes`. Each frame stores a `pose`, `hold_ms` and `move_ms` to the next pose, wrapping to the first. The precise joint, figure, timing and prop definitions and range checks live in [burnout-anim](../crates/anim/src/lib.rs). Nonfinite numbers are invalid.
+IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Each collection has unique IDs. Set IDs are unique across all workouts, including the current one. Text lengths count Unicode scalar values unless specified in bytes. Numeric fields are integers except for the figure and pose measurements. Timestamps count UTC milliseconds since the Unix epoch, from 0 through 253370764799999. Nullable fields may be omitted. Reading a supported version ignores unknown fields, which may be discarded on export.
 
-The local state may also contain an unfinished workout under `active.workout`, with null `ended_at_ms`, an optional `current_exercise_id` and optional `timer` containing `exercise_id`, `started_at_ms` and `duration_secs`. Finish before exporting to include these sets. Neither health readings nor operating system permissions are stored or exported.
+### Preferences
+
+| Settings key | Allowed values |
+| --- | --- |
+| `unit` | `kg` or `lb` |
+| `streak_rest_days` | 0–3 |
+| `default_rest_secs` | 1–3,600 |
+| `week_start` | `sunday` or `monday` |
+| `theme` | `system`, `light` or `dark` |
+| `food_mode` | `manual` or `estimate` |
+| `kcal_target` | null or 1–10,000 kilocalories |
+| `protein_target_mg` | null or 1–1,000,000 milligrams |
+| `haptics`, `sound`, `onboarded`, `health_enabled`, `auto_update` | Booleans |
+
+The health preference conveys no system permission. Health readings, operating system permissions, photos, account credentials and sync metadata stay out of exports.
+
+### Workouts and movements
+
+- `exercises` holds up to 5,000 items. Each has `id`, nonblank `name` (100 characters), `kind` (`machine`, `free_weight`, `bodyweight`, `cardio`), `measure` (`reps` or `seconds`), `muscles` (120 characters), `tip` (1,000 characters), nullable `rest_secs` (1–3,600), nullable `animation_id` referencing an included animation, and flags `custom` and `archived`.
+- `workouts` holds completed workouts. The limit is 50,000 including an active workout. Each has `id`, `day` (YYYY-MM-DD), `tz_offset_min` (−720 through +840, east positive), `started_at_ms`, `ended_at_ms`, `note` (4,000 characters) and `sets`. The day must match the start timestamp adjusted by the saved offset. All sets count toward that day, even across midnight.
+- `sets` contains 1–1,000 entries per completed workout, in chronological order within the workout interval. Each has `id`, `exercise_id` referencing an included exercise, `at_ms`, `reps` (1–86,400, measured in seconds for timed exercises) and `weight_g` (0–2,000,000 grams, zero for no added weight). Unit changes never rewrite grams.
+- `animations` holds up to 2,000 complete movements including starters. Each has `id`, `name`, `figure`, `prop`, `starter` and 1–12 `keyframes`. The figure stores height, limb, torso and head scales, stroke thickness and colour. Each frame stores a 2D `pose`, `hold_ms` and `move_ms` to the next pose, wrapping to the first. Hip coordinates use a 320 × 320 stage with positive y down. Limb, neck and torso angles are absolute degrees clockwise from the right. [burnout-anim](../crates/anim/src/lib.rs) defines the figure, joints, timing, props and validation.
+- Local state can hold an unfinished workout under `active.workout`, with null `ended_at_ms`, zero or more sets, an optional `active.current_exercise_id` and an optional `active.timer` containing `exercise_id`, `started_at_ms` and `duration_secs`. Finish before exporting or syncing to include those sets.
+
+### Food diary
+
+The `foods` array holds up to 100,000 entries within the file limit. There is no per-day entry limit. Food never changes activity graph levels or workout streaks.
+
+| Entry key | Meaning |
+| --- | --- |
+| `id`, `at_ms` | Unique food ID and timestamp |
+| `tz_offset_min`, `day` | Original UTC offset (−720 through +840) and the local YYYY-MM-DD at `at_ms` using that offset. Travel and daylight saving changes leave the day fixed. |
+| `name`, `detail` | Nonblank name up to 200 characters and detail up to 1,000 characters |
+| `source`, `edited` | `manual` or `estimate`, and a boolean edit flag |
+| `nutrition` | Totals for this entry, including any user corrections |
+| `items` | Up to 40 objects, each with nonblank `name` and `amount` strings of up to 200 characters each, plus its own `nutrition` |
+
+A nutrition object requires `kcal` (0–10,000), `protein_mg`, `carbs_mg` and `fat_mg`. The fields `fiber_mg`, `sugar_mg`, `sat_fat_mg` and `sodium_mg` are nullable. Sodium ranges from 0 to 50,000 mg. Other milligram fields range from 0 to 1,000,000. Null means unknown and zero means a known zero. Day totals sum the entry totals once, excluding the item breakdown. Optional fields sum known values and stay unknown if the day has none. Totals saturate at the largest unsigned 32-bit value.
 
 ## Import and recovery
 
-Burnout verifies the envelope and checksum, dispatches the version through the migration function, validates all records and references and shows counts. This release accepts only format and schema version 1. Unsupported versions fail closed.
+Burnout checks the envelope and checksum, migrates the data, validates records and references, then shows counts. Versions 1 and 2 are supported and the envelope and schema must agree. Version 1 gains an empty food diary, system theme, manual food entry and unset targets. The 2D animation format is unchanged, so imported poses and timing carry over directly. Loading a saved v1 state preserves unfinished workouts and timers. Native upgrades validate the converted copy, save the original bytes as `state.v1.json`, then atomically replace `state.json`. A failed conversion leaves the original file in place.
 
-**Merge** keeps local settings and records with matching IDs and appends missing exercises, animations and workouts. Repeated merges are idempotent. **Replace** takes the complete imported state including preferences. Both sort workouts by start time. Import is unavailable during an active workout. The combined candidate must pass the same validation, including global set ID uniqueness and size limits. Failures leave live state intact.
+**Merge** keeps local preferences and matching IDs, then appends missing exercises, animations, workouts and foods. Repeating a merge adds nothing. **Replace** takes the full imported state including preferences. Both sort workouts by start time. Import requires finishing any active workout. The combined candidate must pass the same validation, including set ID uniqueness and size limits. Failure leaves live state intact.
 
-Before installing a valid candidate the app saves a separate local copy of the previous state. Restore it from Settings. A later successful import replaces this restore point. The browser preview uses separate local storage from the native app.
+Before installing an import the app saves a separate local copy of the previous state. Restore it from Settings. A later successful import replaces this restore point. Browser storage is separate from native app storage.
+
+## Account sync
+
+The wire kinds are `settings` (ID `settings`), `exercise`, `animation`, `workout` and `food`. Preferences omit the device flags `health_enabled`, `auto_update` and `onboarded`. Only finished workouts sync. Each record uses the saved-state shape for that item. A null change payload deletes a record.
+
+Native `sync.json` stores the owner ID, pull cursor and a `known` map keyed by `kind/id`. Entries carry the server revision and canonical content hash. An empty hash records a deletion. Workout entries also keep hashes by set ID for three-way merges. An optional pending record waits for dependencies from later pages. Save the local state before its updated metadata so a repeated pull can safely replay a page. Acknowledgements refer to the exact snapshot sent and never advance the pull cursor.
+
+A device wipe removes local data, sync metadata, recovery files and the widget snapshot. Backups already shared or saved outside the app remain with their recipients.

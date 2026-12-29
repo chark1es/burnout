@@ -43,13 +43,11 @@ extension BurnoutPlugin {
     }
 
     func requestHealthAccess(_ invoke: Invoke) {
-        DispatchQueue.main.async {
-            guard let health = self.health else {
-                return invoke.resolve(["status": "unavailable"])
-            }
-            health.requestAuthorization(toShare: [], read: self.readTypes) { completed, _ in
-                invoke.resolve(["status": completed ? "asked" : "unavailable"])
-            }
+        guard let health else {
+            return invoke.resolve(["status": "unavailable"])
+        }
+        health.requestAuthorization(toShare: [], read: readTypes) { completed, _ in
+            invoke.resolve(["status": completed ? "asked" : "unavailable"])
         }
     }
 
@@ -63,15 +61,14 @@ extension BurnoutPlugin {
         }
         let start = Date(timeIntervalSince1970: Double(args.startMs) / 1000)
         let end = Date(timeIntervalSince1970: Double(args.endMs) / 1000)
-        DispatchQueue.main.async {
-            HealthQueries(health, invoke).read(from: start, to: end)
-        }
+        HealthQueries(health, invoke).start(from: start, to: end)
     }
 }
 
-// Only the main queue mutates the result. A locked store, a missing type or a failed
+// Only the query queue mutates the result. A locked store, a missing type or a failed
 // query leaves its own fields absent. The deadline also covers a nonresponding store.
 private final class HealthQueries {
+    private let queue = DispatchQueue(label: "dev.spwnd.burnout.health", qos: .userInitiated)
     private let store: HKHealthStore
     private var reply: Invoke?
     private var result = Reading()
@@ -92,7 +89,7 @@ private final class HealthQueries {
     }
 
     private func receive(_ update: @escaping (inout Reading) -> Void) {
-        DispatchQueue.main.async {
+        queue.async {
             guard self.reply != nil else { return }
             update(&self.result)
             self.pending -= 1
@@ -100,7 +97,11 @@ private final class HealthQueries {
         }
     }
 
-    func read(from start: Date, to end: Date) {
+    func start(from start: Date, to end: Date) {
+        queue.async { self.read(from: start, to: end) }
+    }
+
+    private func read(from start: Date, to end: Date) {
         let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
         let bpm = HKUnit.count().unitDivided(by: .minute())
         let order = [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
@@ -160,6 +161,6 @@ private final class HealthQueries {
         })
         pending = queries.count
         queries.forEach { store.execute($0) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { self.finish() }
+        queue.asyncAfter(deadline: .now() + 10) { self.finish() }
     }
 }

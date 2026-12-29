@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../../base, ingress.yaml]
+images:
+  - name: burnout-server
+    newName: registry.example.invalid/burnout-server
+    newTag: replace-with-release

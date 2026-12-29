@@ -11,11 +11,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  configuration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      api_url: ${{ steps.api.outputs.origin }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - name: Require a finished privacy policy
+        run: |
+          if grep -n '\[OWNER:' docs/PRIVACY.md; then
+            echo '::error::Fill in the [OWNER: ...] entries in docs/PRIVACY.md. The app shows this text.'
+            exit 1
+          fi
+      - name: Validate the store API origin
+        id: api
+        env:
+          BURNOUT_API_URL: ${{ vars.BURNOUT_API_URL }}
+        run: |
+          node <<'JS'
+          function validOrigin(value) {
+            if (!URL.canParse(value)) return false;
+            const {protocol, port, origin, hostname} = new URL(value);
+            if (protocol !== 'https:' || port === '0') return false;
+            if (value !== origin && value !== origin + '/') return false;
+            if (hostname.startsWith('[')) return true; // URL validated the IPv6 literal.
+            const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+            return hostname.length <= 253 && hostname.split('.').every(part => label.test(part));
+          }
+          const value = process.env.BURNOUT_API_URL;
+          if (value !== 'none' && !validOrigin(value)) {
+            console.error('::error::Set the BURNOUT_API_URL repository variable to a canonical HTTPS origin (e.g. https://api.example.org) or explicitly set it to none for an offline build.');
+            process.exit(1);
+          }
+          const origin = value === 'none' ? '' : new URL(value).origin;
+          if (!origin) console.log('Building without accounts, sync or estimates.');
+          require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'origin=' + origin + '\n');
+          JS
   checks:
+    needs: configuration
     uses: ./.github/workflows/ci.yml
     with: {release: true}
   android:
-    needs: checks
+    needs: [configuration, checks]
     runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 75
@@ -26,6 +65,7 @@ jobs:
         with: {release: "true"}
       - name: Package all four ABIs
         env:
+          BURNOUT_API_URL: ${{ needs.configuration.outputs.api_url }}
           BURNOUT_OTA_URL: ${{ vars.BURNOUT_OTA_URL }}
           BURNOUT_OTA_PUBKEY: ${{ vars.BURNOUT_OTA_PUBKEY }}
         run: |
@@ -60,7 +100,7 @@ jobs:
           track: internal
           status: completed
   ios:
-    needs: checks
+    needs: [configuration, checks]
     runs-on: macos-26
     environment: release
     timeout-minutes: 50
@@ -68,6 +108,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: {persist-credentials: false}
       - uses: ./.github/actions/ios
+        with:
+          api_url: ${{ needs.configuration.outputs.api_url }}
         env:
           BURNOUT_OTA_URL: ${{ vars.BURNOUT_OTA_URL }}
           BURNOUT_OTA_PUBKEY: ${{ vars.BURNOUT_OTA_PUBKEY }}
