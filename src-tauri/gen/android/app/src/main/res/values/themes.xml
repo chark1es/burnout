@@ -1,6 +1,6 @@
 <resources>
-    <color name="ground">#FBF8F8</color>
-    <color name="action">#D81B45</color>
+    <color name="ground">#FFFFFF</color>
+    <color name="action">#D43E08</color>
     <bool name="light_bars">true</bool>
     <style name="Theme.burnout_app" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:windowBackground">@color/ground</item>

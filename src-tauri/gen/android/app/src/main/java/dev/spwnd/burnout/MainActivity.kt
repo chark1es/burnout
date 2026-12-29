@@ -1,6 +1,7 @@
 package dev.spwnd.burnout
 
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -83,9 +84,11 @@ class MainActivity : TauriActivity() {
         webView.setBackgroundColor(getColor(R.color.ground))
         webView.addJavascriptInterface(object {
             @JavascriptInterface
-            fun darkSurface(dark: Boolean) {
+            fun darkSurface(dark: Boolean, night: Boolean) {
                 runOnUiThread {
-                    webView.setBackgroundColor(if (dark) Color.rgb(22, 7, 11) else Color.rgb(251, 248, 248))
+                    val ground = if (night) Color.rgb(20, 18, 16) else Color.WHITE
+                    window.setBackgroundDrawable(ColorDrawable(ground))
+                    webView.setBackgroundColor(ground)
                     val controller = WindowCompat.getInsetsController(window, webView)
                     controller.isAppearanceLightStatusBars = !dark
                     controller.isAppearanceLightNavigationBars = !dark
@@ -146,14 +149,17 @@ class MainActivity : TauriActivity() {
                 if (window.burnoutBarObserver) return;
                 let last;
                 function update() {
-                  const bars = document.documentElement.dataset.bars;
-                  const dark = bars ? bars === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-                  if (last !== dark) {
-                    window.BurnoutBars.darkSurface(last = dark);
+                  const {bars, theme} = document.documentElement.dataset;
+                  const night = theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+                  const dark = bars ? bars === 'dark' : night;
+                  const tone = (dark ? 2 : 0) + (night ? 1 : 0);
+                  if (last !== tone) {
+                    last = tone;
+                    window.BurnoutBars.darkSurface(dark, night);
                   }
                 }
                 const observer = window.burnoutBarObserver = new MutationObserver(update);
-                observer.observe(document.documentElement, {attributes:true, attributeFilter:['data-bars']});
+                observer.observe(document.documentElement, {attributes:true, attributeFilter:['data-bars','data-theme']});
                 update();
               }
               if (document.body) install();

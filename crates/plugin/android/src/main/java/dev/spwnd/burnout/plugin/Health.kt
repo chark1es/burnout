@@ -34,13 +34,13 @@ class HealthRationale : Activity() {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(gap, gap * 2, gap, gap * 2)
-            setBackgroundColor(context.getColor(R.color.widget_ground))
+            setBackgroundColor(context.getColor(R.color.page_ground))
         }
         fun paragraph(content: String, size: Float) {
             column.addView(TextView(this).apply {
                 text = content
                 textSize = size
-                setTextColor(context.getColor(R.color.widget_ink))
+                setTextColor(context.getColor(R.color.page_ink))
                 setPadding(0, 0, 0, gap)
             })
         }

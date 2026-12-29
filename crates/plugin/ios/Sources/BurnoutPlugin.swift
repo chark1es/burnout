@@ -80,14 +80,18 @@ final class BurnoutPlugin: Plugin {
             let appearance = SystemAppearance(frame: .zero)
             appearance.page = webview
             self.themeObservation = webview.observe(\.themeColor, options: [.initial, .new]) { view, _ in
-                guard let color = view.themeColor else { return }
-                view.backgroundColor = color
-                var brightness: CGFloat = 0
-                if color.getHue(nil, saturation: nil, brightness: &brightness, alpha: nil) {
-                    if let window = view.window {
-                        if appearance.superview !== window { window.insertSubview(appearance, at: 0) }
-                        window.rootViewController?.overrideUserInterfaceStyle = brightness < 0.5 ? .dark : .light
-                    }
+                // The orange panel needs white icons even in the light theme.
+                // The UI updates theme-color after setting both data attributes.
+                let script = "[document.documentElement.dataset.bars, document.documentElement.dataset.theme]"
+                view.evaluateJavaScript(script) { [weak view] result, _ in
+                    guard let tones = result as? [String], tones.count == 2,
+                          let view, let window = view.window else { return }
+                    if appearance.superview !== window { window.insertSubview(appearance, at: 0) }
+                    let theme = UITraitCollection(userInterfaceStyle: tones[1] == "dark" ? .dark : .light)
+                    let ground = UIColor(named: "Ground")?.resolvedColor(with: theme)
+                    window.backgroundColor = ground
+                    view.backgroundColor = ground
+                    window.rootViewController?.overrideUserInterfaceStyle = tones[0] == "dark" ? .dark : .light
                 }
             }
         }

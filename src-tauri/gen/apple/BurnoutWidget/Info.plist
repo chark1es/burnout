@@ -22,7 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>UIAppFonts</key>
 	<array>
-		<string>streak_digits.ttf</string>
+		<string>host_semibold.ttf</string>
+		<string>host_text.ttf</string>
 	</array>
 	<key>NSExtension</key>
 	<dict>

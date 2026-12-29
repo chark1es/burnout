@@ -1,10 +1,7 @@
 <resources>
-    <color name="widget_ground">#16070B</color>
-    <color name="widget_ink">#FBEFF1</color>
-    <color name="widget_secondary">#C09AA4</color>
-    <color name="widget_well">#26121A</color>
-    <color name="widget_a1">#4F1524</color>
-    <color name="widget_a2">#8F1D38</color>
-    <color name="widget_a3">#DB2D53</color>
-    <color name="widget_a4">#FF8DA3</color>
+    <color name="page_ground">#141210</color>
+    <color name="page_ink">#F7F3EE</color>
+    <color name="widget_panel">#C23A08</color>
+    <color name="widget_glow">#F2A04A</color>
+    <color name="widget_glow_2">#E0641F</color>
 </resources>
