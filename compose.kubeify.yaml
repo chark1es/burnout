@@ -35,6 +35,21 @@ services:
       dockerfile: deploy/site.Dockerfile
       args:
         SITE_URL: https://${DOMAIN:-burnout.spwnd.dev}
+    # Kubeify attaches its Traefik container to the environment network.
+    # Resolve that single peer at startup instead of trusting the whole subnet.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -z "$$BURNOUT_PROXY_CIDRS" ]; then
+          edge=$$(getent hosts kubeify-edge | awk 'NR == 1 {print $$1}')
+          if [ -z "$$edge" ]; then
+            echo "Cannot resolve kubeify-edge. Set BURNOUT_PROXY_CIDRS to the ingress IP." >&2
+            exit 1
+          fi
+          export BURNOUT_PROXY_CIDRS="$$edge"
+        fi
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     expose: ["8081"]
     restart: unless-stopped
     cap_drop: [ALL]
@@ -45,7 +60,7 @@ services:
         condition: service_healthy
     environment:
       DOMAIN: ":8081"
-      KUBEIFY_PROXY_CIDRS: ${KUBEIFY_PROXY_CIDRS:?Set the trusted ingress IP or CIDRs}
+      BURNOUT_PROXY_CIDRS: ${BURNOUT_PROXY_CIDRS:-}
       # Kubeify injects resource variables into every service by default.
       DATABASE_URL: ""
       RESEND_API_KEY: ""
