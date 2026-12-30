@@ -16,10 +16,17 @@ RUN set -eu; for member in crates/plugin crates/anim-ui crates/ui crates/ota-too
 COPY server/ server/
 RUN cargo build --locked --release -p burnout-server --bin burnout-server
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 COPY --from=build /work/target/release/burnout-server /usr/local/bin/burnout-server
 USER 65532:65532
-EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/burnout-server"]
+
+# Kubeify runs migrate in a one-off hook using the image entrypoint. Its
+# portless replica overrides that entrypoint with sleep after the hook exits.
+FROM runtime AS migrations
+COPY --from=build /usr/bin/sleep /usr/bin/sleep
+
+FROM runtime AS api
+EXPOSE 8080
 CMD ["serve"]
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 CMD ["/usr/local/bin/burnout-server","healthcheck"]

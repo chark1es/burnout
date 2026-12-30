@@ -11,6 +11,15 @@ Use the Git repository as a Compose source and select [compose.kubeify.yaml](../
 5. Route the hostname’s root path to the **web** service on HTTP port **8081**. Caddy serves the website and forwards API, update and health requests to `server:8080`. Leave both host ports unallocated.
 6. Check `/readyz` and `/v1/config` through the public HTTPS hostname before building the mobile apps. An internal health check can pass while the reverse proxy still needs configuration.
 
+For [automatic releases](RELEASING.md#automatic-server-releases), initialize the two deployment branches at their currently deployed commits before enabling auto-deploy. Connect the GitHub App to each resource with branch pushes and commit status reporting enabled. Keep the owner credential on the migration resource only.
+
+| Kubeify resource | Branch | Configuration |
+| --- | --- | --- |
+| Burnout migrations (`migrate`) | `deploy/migrations` | Build the `migrations` target in `server/Dockerfile`. Set the pre-deploy command to `migrate`. Set the regular replica entrypoint to `/usr/bin/sleep` with argument `infinity`. |
+| Burnout API (`server`) | `deploy/production` | Build `compose.kubeify.yaml` and keep the domain on `web`. |
+
+The migration resource needs one portless replica because Kubeify skips pulling images for zero replicas. Its one-off hook uses the image’s original entrypoint and exits when migrations finish. Only the idle replica remains. Keep manual migration jobs disabled on a schedule.
+
 ## Run it on a server with Docker Compose
 
 Use a Linux server with Docker Engine, Compose v2, BuildKit, Git, OpenSSL and about 3 GB of RAM or swap for the build. Point a DNS record such as `app.example.org` at the server. Open TCP 80 and 443 to the internet. If you publish an AAAA record, make sure IPv6 reaches this host too.

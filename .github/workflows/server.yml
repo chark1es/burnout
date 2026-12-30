@@ -76,6 +76,11 @@ jobs:
           load: true
           cache-from: type=gha,scope=burnout-server
           cache-to: type=gha,scope=burnout-server,mode=max
+      - name: Check both Kubeify migration commands
+        run: |
+          docker buildx build --load --target migrations -t burnout-migrations:local -f server/Dockerfile .
+          docker run --rm burnout-migrations:local migrate --help
+          docker run --rm --entrypoint /usr/bin/sleep burnout-migrations:local 0
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           cluster_name: burnout
@@ -143,7 +148,8 @@ jobs:
           curl -fsS "${headers[@]}" -H "Authorization: Bearer $token" "$api/v1/me" | jq -e '.user.email == "review@example.org"'
       - name: Check forwarding and publish an update through Caddy
         run: |
-          docker compose --profile https up -d --no-deps caddy
+          # This check only uses HTTP. The runner may already have a listener on 443.
+          docker compose --profile https run --rm -d --no-deps -p 127.0.0.1:80:80 caddy
           curl -fsS --retry 10 --retry-all-errors --retry-delay 1 -H 'X-Forwarded-For: invalid' \
             http://localhost/v1/config | jq -e .sign_in
           for page in / /privacy/ /terms/ /site.css /moves.json /screens/dark/rest.png; do
