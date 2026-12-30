@@ -302,7 +302,9 @@ jobs:
           security delete-keychain "$chain"
           rm -rf "$BURNOUT_SIGNING_DIR"
       - name: Launch on an iPhone and verify the welcome screen
-        timeout-minutes: 4
+        # A cold simulator can spend over four minutes in system migration alone.
+        # ios.sh separately limits the wait for Burnout's welcome screen to 55s.
+        timeout-minutes: 10
         run: bash tests/e2e/ios.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()

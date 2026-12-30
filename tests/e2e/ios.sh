@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The workflow enforces a four-minute upper bound, including cold boot.
+# The workflow bounds cold boot and setup. Start the app deadline only after launch.
 set -euo pipefail
 out=artifacts/ios
 app=src-tauri/gen/apple/build/Build/Products/debug-iphonesimulator/Burnout.app
