@@ -10,5 +10,6 @@ ARG SITE_URL=
 RUN SITE_URL="$SITE_URL" node site/build.mjs
 
 FROM caddy:2.10.2-alpine
+RUN command -v getent || apk add --no-cache musl-utils
 COPY --from=build /work/site/dist /srv
 COPY deploy/Caddyfile /etc/caddy/Caddyfile

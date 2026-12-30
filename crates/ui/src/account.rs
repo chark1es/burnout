@@ -569,7 +569,10 @@ pub(super) fn Account(app: App) -> impl IntoView {
                     <button class="row" on:click=move |_| app.push(Route::Name { welcome: false })>
                         <span>"Name"</span><span class="end">{if name.first.is_empty() { "Add".into() } else { name.full() }}</span>{icon("next")}</button>
                 })}
-                <div class="row"><span>"Food estimates"</span><span class="end">{move || match me() {
+                <div class="row"><span>"Food estimates"
+                    {move || me().is_some_and(|m| m.entitlements.iter().any(|e| e.feature == "estimates" && e.expires_at.is_none()))
+                        .then(|| view! { <small>"Lifetime Pro"</small> })}
+                </span><span class="end">{move || match me() {
                     Some(m) if m.entitlements.iter().any(|e| e.feature == "estimates") =>
                         format!("{} of {} used today", m.estimates.used, m.estimates.limit),
                     _ => "Not included".into(),

@@ -183,7 +183,7 @@ pub(crate) fn checksum(data: &mut Value) -> Result<String, String> {
 }
 const DEVICE_SETTINGS: [&str; 4] = [
     "health_enabled",
-    "estimate_consent",
+    "journal_consent",
     "auto_update",
     "onboarded",
 ];
@@ -209,7 +209,7 @@ impl Settings {
     /// Device permissions and first-run choices never travel with a diary.
     pub fn keep_device(&mut self, device: &Self) {
         self.health_enabled = device.health_enabled;
-        self.estimate_consent = device.estimate_consent;
+        self.journal_consent = device.journal_consent;
         self.auto_update = device.auto_update;
         self.onboarded = device.onboarded;
     }

@@ -127,18 +127,45 @@ async fn call(app: &App, id: Uuid, input: EstimateRequest) -> Result<EstimateRes
         ))?;
         content.push(json!({"type":"image_url","image_url":{"url":url}}));
     }
-    let payload = json!({
-        "model":app.cfg.model,"stream":false,"max_tokens":4096,
-        "provider":{"require_parameters":true,"data_collection":"deny","zdr":true},
-        "response_format":{"type":"json_schema","json_schema":{"name":"meal","strict":true,"schema":model::schema()}},
-        "messages":[{"role":"system","content":model::PROMPT},{"role":"user","content":content}]
-    });
+    let payload = completion(&app.cfg.model, content, &input.locale, input.web_search);
     for _ in 0..2 {
         if let Some(answer) = attempt(app, &payload).await? {
             return Ok(answer);
         }
     }
     Err(Error::unavailable())
+}
+
+fn completion(model: &str, content: Vec<Value>, locale: &str, search: bool) -> Value {
+    let mut payload = json!({
+        "model":model,"stream":false,
+        "provider":{"require_parameters":true,"data_collection":"deny","zdr":true,"sort":"latency"},
+        "response_format":{"type":"json_schema","json_schema":{"name":"meal","strict":true,"schema":model::schema()}},
+        "messages":[{"role":"system","content":model::PROMPT},{"role":"user","content":content}]
+    });
+    if model == "openai/gpt-6-luna" {
+        // /endpoints/zdr also lists safety-retention routes. For Luna only
+        // Azure currently has safety_retention=false. Keep account ZDR-only too.
+        payload["provider"]["only"] = json!(["azure"]);
+        payload["max_completion_tokens"] = json!(4096);
+        payload["reasoning"] = json!({"effort":"low","exclude":true});
+    } else {
+        payload["max_tokens"] = json!(4096);
+    }
+    if search {
+        // Parallel turbo is limited to English and Japanese.
+        let language = locale.split(['-', '_']).next().unwrap_or_default();
+        let mode = match language.to_ascii_lowercase().as_str() {
+            "en" | "ja" => "turbo",
+            _ => "basic",
+        };
+        payload["messages"][0]["content"] = json!(format!("{}{}", model::PROMPT, model::SEARCH));
+        payload["tools"] = json!([{"type":"openrouter:web_search","parameters":{
+            "engine":"parallel","mode":mode,"max_uses":1,"max_results":3,"search_context_size":"low"
+        }}]);
+        payload["max_tool_calls"] = json!(1);
+    }
+    payload
 }
 
 fn network(error: reqwest::Error) -> Error {
@@ -194,4 +221,32 @@ async fn attempt(app: &App, payload: &Value) -> Result<Option<EstimateResponse>>
         return Ok(None);
     }
     Ok(choice["message"]["content"].as_str().and_then(model::parse))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_requires_explicit_opt_in_and_keeps_private_model_routing() {
+        let old: EstimateRequest =
+            serde_json::from_value(json!({"text":"rice","locale":"en"})).unwrap();
+        assert!(!old.web_search);
+        let legacy = completion("other", vec![], &old.locale, old.web_search);
+        assert!(legacy.get("tools").is_none());
+        assert!(legacy.get("reasoning").is_none());
+        for (locale, mode) in [("en-US", "turbo"), ("ja_JP", "turbo"), ("fr", "basic")] {
+            let body = completion("openai/gpt-6-luna", vec![], locale, true);
+            assert_eq!(
+                body["provider"],
+                json!({"require_parameters":true,"data_collection":"deny","zdr":true,"sort":"latency","only":["azure"]})
+            );
+            assert_eq!(body["max_tool_calls"], 1);
+            let tool = &body["tools"][0];
+            assert_eq!(tool["type"], "openrouter:web_search");
+            assert_eq!(tool["parameters"]["engine"], "parallel");
+            assert_eq!(tool["parameters"]["mode"], mode);
+            assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+        }
+    }
 }

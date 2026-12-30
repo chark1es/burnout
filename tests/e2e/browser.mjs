@@ -273,6 +273,69 @@ async function diary(page) {
   await see(page, 'Your day');
 }
 
+async function journal(page) {
+  await tap(page, 'Food');
+  const input = meal(page);
+  const reading = top(page).locator('.reading');
+  const total = async () => Number((await top(page).locator(ui.calories).innerText()).replaceAll(',', ''));
+  const initial = await total();
+  await input.fill('A small wrap');
+  await page.waitForTimeout(500);
+  await input.fill('A large wrap');
+  await page.waitForTimeout(500);
+  assert.equal(await reading.innerText(), '');
+  await see(page, 'Working it out…');
+  // Replace an in-flight request. The old response may not create a meal.
+  // Gboard can keep its final word composing after typing stops.
+  const ime = await page.context().newCDPSession(page);
+  await input.selectText();
+  await ime.send('Input.imeSetComposition', { text: 'Two wraps', selectionStart: 9, selectionEnd: 9 });
+  const result = reading.getByRole('button', { name: /^Two wraps, about 471/ });
+  await visible(result);
+  assert.equal(await input.inputValue(), 'Two wraps');
+  assert.ok(await input.evaluate(el => el === document.activeElement));
+  assert.equal(await total(), initial + 471);
+  assert.deepEqual(await result.locator('span').allTextContents(), ['46', '37', '14']);
+  const [editor, values] = await Promise.all([input.boundingBox(), result.boundingBox()]);
+  assert.ok(editor.x + editor.width <= values.x && editor.y < values.y + values.height);
+  await layout(page, 'inline nutrition');
+  await ime.send('Input.insertText', { text: 'Two wraps' });
+  await page.waitForTimeout(1000);
+  await visible(result);
+  await input.clear();
+  await see(page, /471 kcal saved/);
+  await input.fill('One wrap');
+  await visible(reading.getByRole('button', { name: /^One wrap, about 471/ }));
+  assert.equal(await total(), initial + 471);
+  await input.fill('snack');
+  await see(page, 'What was in it, and roughly how much?');
+  assert.equal(await input.inputValue(), 'snack');
+  await tap(page, 'Enter it myself');
+  await tap(page, 'Save');
+  await visible(food(page, 'snack'));
+  assert.equal(await total(), initial + 471);
+  assert.equal(await input.inputValue(), '');
+  await input.fill('More wraps');
+  await visible(reading.getByRole('button', { name: /^More wraps, about 471/ }));
+  await input.fill('Three wraps');
+  await tap(page, 'Next line');
+  await visible(food(page, 'Three wraps'));
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await total(), initial + 942);
+  await input.fill('Tea');
+  await see(page, 'Working it out…');
+  await input.press('Enter');
+  await visible(food(page, 'Tea'));
+  assert.equal(await total(), initial + 1413);
+  await input.fill('Do not send');
+  await tap(page, 'Day before');
+  await page.waitForTimeout(1000);
+  assert.equal(await input.inputValue(), '');
+  await tap(page, 'Day after');
+  assert.equal(await total(), initial + 1413);
+  assert.equal(await top(page).getByText('Working it out…').count(), 0);
+}
+
 async function estimates(page) {
   await tap(page, 'Food');
   await visible(button(page, 'Enter myself'));
@@ -401,6 +464,7 @@ const cases = {
   'rest-days': async open => restDays(await open()),
   backups: async open => backups(await open()),
   upgrade: async open => upgrade(await open()),
+  journal: async open => journal(await open('?demo=1', {width: 320, height: 568})),
   estimates: async open => estimates(await open('?demo=1')),
   gestures: async open => gestures(await open('?demo=1', { motion: true })),
   editor: async open => editor(await open('', { motion: true })),

@@ -15,5 +15,5 @@ serde_json.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures = "0.4"
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["Window","History","Location","Navigator","Storage","Document","HtmlElement","HtmlInputElement","EventTarget","Performance","MediaQueryList","File","FileList","SubmitEvent","KeyboardEvent","PointerEvent","HtmlTextAreaElement","Element","Node"] }
+web-sys = { workspace = true, features = ["Window","History","Location","Navigator","Storage","Document","HtmlElement","HtmlInputElement","EventTarget","Performance","MediaQueryList","File","FileList","SubmitEvent","KeyboardEvent","PointerEvent","HtmlTextAreaElement","InputEvent","Element","Node"] }
 gloo-timers = "0.4"
