@@ -14,6 +14,7 @@ on:
       - 'deploy/**'
       - 'compose.yaml'
       - 'compose.dev.yaml'
+      - 'compose.kubeify.yaml'
       - '.env.example'
       - '.dockerignore'
       - 'site/**'
@@ -110,6 +111,12 @@ jobs:
           OTA_UPLOAD_TOKEN=$(openssl rand -hex 32)
           ENV
           docker compose config --quiet
+          DOMAIN=app.example.org DATABASE_URL=postgres://burnout_app:unused@postgres/burnout \
+            docker compose -f compose.kubeify.yaml config --format json | jq -e '
+              .services | all(.[]; (.ports // []) == []) and
+              .server.expose == ["8080"] and .web.expose == ["8081"] and
+              .web.environment.DOMAIN == ":8081" and
+              .web.environment.DATABASE_URL == "" and .web.environment.RESEND_API_KEY == ""'
           DOMAIN=app.example.org docker compose --profile https config --quiet
           DOMAIN=app.example.org docker compose --profile https run --rm --no-deps caddy \
             caddy validate --config /etc/caddy/Caddyfile
