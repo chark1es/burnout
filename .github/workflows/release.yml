@@ -167,3 +167,19 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s' "$ASC_PRIVATE_KEY_BASE64" | base64 -D > "$key"
           xcrun altool --upload-app --type ios -f artifacts/Burnout.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+  kubeify:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [android, ios]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    permissions:
+      contents: write
+      statuses: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Release migrations, then the website and API
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/deploy-release.sh
