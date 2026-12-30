@@ -377,7 +377,8 @@ svg.i {
 .search label { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--ink-2); }
 .search input { flex: 1; min-height: 52px; color: var(--ink); outline: none; }
 .search svg.i { width: 21px; height: 21px; }
-.move { min-height: 62px; content-visibility: auto; contain-intrinsic-size: auto 62px; }
+/* The border-box minimum already reserves the row, including its padding and border. */
+.move { min-height: 62px; content-visibility: auto; contain-intrinsic-block-size: auto 0; }
 .thumb { flex: none !important; width: 46px; height: 46px; padding: 2px; border-radius: 14px; background: var(--well); overflow: hidden; pointer-events: none; display: grid; place-items: center; }
 .thumb > svg.i { color: var(--ink-2); opacity: .55; }
 .move > span { flex: 1; min-width: 0; }
