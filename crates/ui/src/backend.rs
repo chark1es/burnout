@@ -275,7 +275,7 @@ fn preview_data() -> AppState {
         s.finish(ms + 120000 * (n as i64 + 1));
     }
     s.settings.food_mode = FoodMode::Estimate;
-    s.settings.estimate_consent = true;
+    s.settings.journal_consent = true;
     s.settings.kcal_target = Some(2200);
     s.settings.protein_target_mg = Some(110_000);
     let meals = [

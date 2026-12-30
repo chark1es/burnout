@@ -34,7 +34,7 @@ IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Each collec
 | `kcal_target` | null or 1–10,000 kilocalories |
 | `protein_target_mg` | null or 1–1,000,000 milligrams |
 | `haptics`, `sound` | Booleans |
-| `onboarded`, `health_enabled`, `auto_update`, `estimate_consent` | Booleans that belong to one device. Exports omit them and imports ignore them. |
+| `onboarded`, `health_enabled`, `auto_update`, `journal_consent` | Booleans that belong to one device. Exports omit them and imports ignore them. |
 
 The health preference conveys no system permission. Health readings, operating system permissions, photos, account credentials and sync metadata stay out of exports.
 

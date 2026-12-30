@@ -96,13 +96,13 @@ fn merge_detects_conflicting_set_ids_on_copy() {
 #[test]
 fn device_permissions_never_travel_with_a_backup_or_an_undo() {
     let fields = [
-        "estimate_consent",
+        "journal_consent",
         "health_enabled",
         "onboarded",
         "auto_update",
     ];
     let mut source = sample();
-    source.settings.estimate_consent = true;
+    source.settings.journal_consent = true;
     source.settings.health_enabled = true;
     source.settings.onboarded = true;
     source.settings.auto_update = false;
@@ -113,7 +113,7 @@ fn device_permissions_never_travel_with_a_backup_or_an_undo() {
     }
     for allow in [true, false] {
         let mut local = AppState::default();
-        local.settings.estimate_consent = allow;
+        local.settings.journal_consent = allow;
         local.settings.health_enabled = allow;
         local.settings.onboarded = allow;
         local.settings.auto_update = allow;
@@ -138,4 +138,16 @@ fn device_permissions_never_travel_with_a_backup_or_an_undo() {
         }
         assert_eq!(restored.settings.unit, Unit::Lb);
     }
+}
+
+#[test]
+fn old_submit_permission_does_not_authorize_automatic_searches() {
+    let mut saved = json!(AppState::default());
+    saved["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("journal_consent");
+    saved["settings"]["estimate_consent"] = json!(true);
+    let restored: AppState = serde_json::from_value(saved).unwrap();
+    assert!(!restored.settings.journal_consent);
 }

@@ -171,7 +171,7 @@ impl Settings {
             ota_token,
             key,
             endpoint: format!("{base}/chat/completions"),
-            model: value("OPENROUTER_MODEL", "openai/gpt-4.1-mini")?,
+            model: value("OPENROUTER_MODEL", "openai/gpt-6-luna")?,
             timeout: Duration::from_secs(timeout),
             limit,
             pool_size,

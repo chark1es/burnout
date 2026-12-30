@@ -59,7 +59,18 @@ pub(super) fn You(app: App) -> impl IntoView {
         <h2 class="label">"Food"</h2>
         <div class="rows"><button class="row" on:click=move |_| app.push(Route::Targets(app.date.get_untracked()))>
             <span>"Daily targets"</span><span class="end">{kcal}</span>{icon("next")}</button>
-            {move || app.session.with(Session::may_estimate).then(|| switch(app, "Send meals to AI for estimates", |s| s.estimate_consent, |s, v| s.estimate_consent = v))}</div>
+            {move || app.session.with(Session::may_estimate).then(|| view! {
+                <button class="row" role="switch" aria-checked=move || app.state.with(|s| s.settings.journal_consent).to_string()
+                    on:click=move |_| {
+                        if app.state.with_untracked(|s| s.settings.journal_consent) {
+                            app.preferences(|s| s.journal_consent = false);
+                        } else {
+                            app.push(Route::Consent(None));
+                        }
+                    }>
+                    <span>"Automatic estimates and web search"</span><i class="toggle" aria-hidden="true"></i>
+                </button>
+            })}</div>
         <h2 class="label">"App"</h2>
         <div class="rows" style="margin-bottom:20px">
             <div class="row"><span>"Theme"</span>{segments("Theme", vec![(Theme::System, "Auto".into()), (Theme::Light, "Light".into()), (Theme::Dark, "Dark".into())],

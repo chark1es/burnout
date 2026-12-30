@@ -389,7 +389,7 @@ fn record_validation_normalises_and_hashes_are_stable() {
         if c.kind == K::Settings {
             for key in [
                 "health_enabled",
-                "estimate_consent",
+                "journal_consent",
                 "auto_update",
                 "onboarded",
             ] {
@@ -680,12 +680,12 @@ fn guessed_unit_is_not_a_first_sign_in_edit_but_a_changed_preference_is() {
     for unit in [Unit::Lb, Unit::Kg] {
         let mut local = empty();
         local.settings.unit = unit;
-        local.settings.estimate_consent = true;
+        local.settings.journal_consent = true;
         let mut meta = SyncState::default();
         let next = apply(&local, &mut meta, records(&other, 1)).unwrap();
         assert_eq!(next.settings.theme, Theme::Dark);
         assert_eq!(next.settings.unit, Unit::Kg);
-        assert!(next.settings.estimate_consent);
+        assert!(next.settings.journal_consent);
         assert!(changes(&next, &meta).is_empty());
         local.settings.default_rest_secs = 45;
         let next = apply(&local, &mut SyncState::default(), records(&other, 1)).unwrap();

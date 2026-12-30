@@ -257,6 +257,9 @@ pub struct EstimateRequest {
     pub detail: Option<String>,
     pub image: Option<String>,
     pub locale: String,
+    /// Older clients only asked for permission to send meals to the model.
+    #[serde(default)]
+    pub web_search: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

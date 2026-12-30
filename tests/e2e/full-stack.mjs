@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { day, ui } from './selectors.mjs';
+import { day, meal, ui } from './selectors.mjs';
 import { latestCode } from './email.mjs';
 import { proxy } from './proxy.mjs';
-import { addFood, button, compose, food, guest, introduce, see, start, state, suite, tap, top, visible } from './web.mjs';
+import { addFood, button, food, guest, introduce, see, start, state, suite, tap, top, visible } from './web.mjs';
 
 const signIn = 'Sign in or create an account';
 const endpoint = '/v1/nutrition/estimate';
@@ -273,23 +273,39 @@ async function estimates(open) {
   await page.reload();
   await account(page, email);
   await see(page, '0 of 1 used today');
+  await see(page, 'Lifetime Pro');
   await tap(page, 'Back');
   await tap(page, 'Food');
   await tap(page, 'Estimate for me');
   await visible(button(page, 'Enter myself'));
   // Nothing may reach the AI service before the person agrees.
-  let sent = 0;
-  page.on('request', r => { if (r.url().endsWith(endpoint)) sent++; });
-  await compose(page, 'Two slices of toast');
+  const sent = [];
+  page.on('request', r => { if (r.url().endsWith(endpoint)) sent.push(r.postDataJSON()); });
+  await meal(page).fill('Two slices of toast');
+  await page.waitForTimeout(1000);
+  await meal(page).press('Enter');
   await visible(button(page, 'Allow'));
-  assert.equal(sent, 0);
+  assert.equal(sent.length, 0);
   await tap(page, 'Allow');
-  await visible(button(page, /^Toast, about 200 kilocalories, 6 grams protein/));
+  await visible(button(page, /^Two slices of toast, about 200 kilocalories, 6 grams protein/));
+  assert.deepEqual(sent.map(r => r.web_search), [true]);
+  // A caption must not automatically upload a selected photo.
+  await tap(page, 'Add a photo');
+  await top(page).getByLabel('Choose photo').setInputFiles({
+    name: 'meal.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+  });
+  await visible(button(page, 'Remove photo'));
+  await meal(page).fill('Caption');
+  await page.waitForTimeout(1000);
+  assert.equal(sent.length, 1);
+  await tap(page, 'Remove photo');
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 429),
-    compose(page, 'More toast'),
+    meal(page).fill('More toast'),
   ]);
   await see(page, 'Daily estimate limit reached.');
+  assert.deepEqual(sent.map(r => r.text), ['Two slices of toast', 'More toast']);
   assert.equal((await state(page)).foods.length, 1);
   await clean(page);
 }

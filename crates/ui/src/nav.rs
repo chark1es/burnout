@@ -41,7 +41,7 @@ pub(crate) enum Route {
     Food(food::Draft),
     Targets(String),
     Estimates,
-    Consent(food::Prepare),
+    Consent(Option<food::Prepare>),
     SignOut,
 }
 

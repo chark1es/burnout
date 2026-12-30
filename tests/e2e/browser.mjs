@@ -273,6 +273,56 @@ async function diary(page) {
   await see(page, 'Your day');
 }
 
+async function journal(page) {
+  await tap(page, 'Food');
+  const input = meal(page);
+  const reading = top(page).locator('.reading');
+  const total = async () => Number((await top(page).locator(ui.calories).innerText()).replaceAll(',', ''));
+  const initial = await total();
+  // A pause during IME composition must not submit an unfinished phrase.
+  await input.evaluate(el => {
+    el.value = '米';
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+  });
+  await page.waitForTimeout(1000);
+  assert.equal(await reading.innerText(), '');
+  await input.fill('A small wrap');
+  await page.waitForTimeout(500);
+  await input.fill('A large wrap');
+  await page.waitForTimeout(500);
+  assert.equal(await reading.innerText(), '');
+  await see(page, 'Working it out…');
+  // Replace an in-flight request. The old response may not create a meal.
+  await input.fill('Two wraps');
+  const result = reading.getByRole('button', { name: /^Two wraps, about 471/ });
+  await visible(result);
+  assert.equal(await input.inputValue(), 'Two wraps');
+  assert.ok(await input.evaluate(el => el === document.activeElement));
+  assert.equal(await total(), initial + 471);
+  assert.deepEqual(await result.locator('span').allTextContents(), ['46', '37', '14']);
+  const [editor, values] = await Promise.all([input.boundingBox(), result.boundingBox()]);
+  assert.ok(editor.x + editor.width <= values.x && editor.y < values.y + values.height);
+  await layout(page, 'inline nutrition');
+  await input.fill('One wrap');
+  await visible(reading.getByRole('button', { name: /^One wrap, about 471/ }));
+  assert.equal(await total(), initial + 471);
+  await input.press('Enter');
+  await visible(food(page, 'One wrap'));
+  assert.equal(await input.inputValue(), '');
+  await input.fill('More wraps');
+  await see(page, 'Working it out…');
+  await input.press('Enter');
+  await visible(food(page, 'More wraps'));
+  assert.equal(await total(), initial + 942);
+  await input.fill('Do not send');
+  await tap(page, 'Day before');
+  await page.waitForTimeout(1000);
+  assert.equal(await input.inputValue(), '');
+  await tap(page, 'Day after');
+  assert.equal(await total(), initial + 942);
+  assert.equal(await top(page).getByText('Working it out…').count(), 0);
+}
+
 async function estimates(page) {
   await tap(page, 'Food');
   await visible(button(page, 'Enter myself'));
@@ -401,6 +451,7 @@ const cases = {
   'rest-days': async open => restDays(await open()),
   backups: async open => backups(await open()),
   upgrade: async open => upgrade(await open()),
+  journal: async open => journal(await open('?demo=1', {width: 320, height: 568})),
   estimates: async open => estimates(await open('?demo=1')),
   gestures: async open => gestures(await open('?demo=1', { motion: true })),
   editor: async open => editor(await open('', { motion: true })),

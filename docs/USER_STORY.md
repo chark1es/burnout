@@ -111,7 +111,7 @@ Sam’s account includes estimates. In **Food**, Sam taps **Estimate for me**. T
   <img src="screenshots/light/food.png" width="320" alt="Food diary showing daily totals and recent foods">
 </picture>
 
-Sam types “Grilled chicken wrap” and taps the arrow. **Add more detail** lets Sam specify a portion before sending. The photo button offers **Take photo** and **Choose photo**. If Burnout asks a question, Sam can answer right in the diary.
+After allowing automatic estimates and web search, Sam types “Grilled chicken wrap”. A short pause brings up calories and macros next to the text and updates the daily totals. Sam can revise the line, tap the numbers for details or press Enter to start another meal. **Add more detail** lets Sam specify a portion. The photo button offers **Take photo** and **Choose photo**. If Burnout asks a question, Sam can answer right in the diary.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food-estimate.png">

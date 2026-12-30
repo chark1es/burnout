@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { day, theme, top, ui } from './selectors.mjs';
+import { day, meal, theme, top, ui } from './selectors.mjs';
 import { button, compose, field, guest, layout, see, suite, tap, visible } from './web.mjs';
 
 // Public examples only. Never photograph a real session or the test accounts.
@@ -70,7 +70,7 @@ for (const colorScheme of ['light', 'dark']) {
     await tap(page, 'Food');
     await visible(button(page, 'Enter myself'));
     await shot(page, 'food');
-    await compose(page, 'Grilled chicken wrap');
+    await meal(page).fill('Grilled chicken wrap');
     await visible(button(page, /^Grilled chicken wrap, about 471/));
     await shot(page, 'food-estimate');
     await tap(page, /Daily total and targets$/);
