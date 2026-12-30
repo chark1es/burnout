@@ -293,7 +293,10 @@ async function journal(page) {
   assert.equal(await reading.innerText(), '');
   await see(page, 'Working it out…');
   // Replace an in-flight request. The old response may not create a meal.
-  await input.fill('Two wraps');
+  // Gboard can keep its final word composing after typing stops.
+  const ime = await page.context().newCDPSession(page);
+  await input.selectText();
+  await ime.send('Input.imeSetComposition', { text: 'Two wraps', selectionStart: 9, selectionEnd: 9 });
   const result = reading.getByRole('button', { name: /^Two wraps, about 471/ });
   await visible(result);
   assert.equal(await input.inputValue(), 'Two wraps');
@@ -303,11 +306,21 @@ async function journal(page) {
   const [editor, values] = await Promise.all([input.boundingBox(), result.boundingBox()]);
   assert.ok(editor.x + editor.width <= values.x && editor.y < values.y + values.height);
   await layout(page, 'inline nutrition');
+  await ime.send('Input.insertText', { text: 'Two wraps' });
+  await page.waitForTimeout(1000);
+  await visible(result);
+  await input.clear();
+  await see(page, /471 kcal saved/);
   await input.fill('One wrap');
   await visible(reading.getByRole('button', { name: /^One wrap, about 471/ }));
   assert.equal(await total(), initial + 471);
-  await input.press('Enter');
-  await visible(food(page, 'One wrap'));
+  await input.fill('snack');
+  await see(page, 'What was in it, and roughly how much?');
+  assert.equal(await input.inputValue(), 'snack');
+  await tap(page, 'Enter it myself');
+  await tap(page, 'Save');
+  await visible(food(page, 'snack'));
+  assert.equal(await total(), initial + 471);
   assert.equal(await input.inputValue(), '');
   await input.fill('More wraps');
   await see(page, 'Working it out…');

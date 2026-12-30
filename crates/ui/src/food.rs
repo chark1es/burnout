@@ -7,6 +7,7 @@ use web_sys::{HtmlInputElement, HtmlTextAreaElement};
 pub(crate) struct Draft {
     pub entry: FoodEntry,
     pub new: bool,
+    proposed_name: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -38,9 +39,22 @@ impl Meals {
     pub(crate) fn clear(self) {
         self.list.set(vec![])
     }
-    fn get(self, key: &str) -> Option<Meal> {
-        self.list
-            .with_untracked(|l| l.iter().find(|m| m.key == key).cloned())
+    // Check both before spending quota and after a reply. A retry cannot
+    // resolve a conflict with a newer edit or a deleted meal.
+    fn current(self, app: App, key: &str) -> Option<Meal> {
+        let meal = self
+            .list
+            .with_untracked(|l| l.iter().find(|m| m.key == key).cloned())?;
+        if !meal.draft.new
+            && !app
+                .state
+                .with_untracked(|s| s.foods.contains(&meal.draft.entry))
+        {
+            self.remove(key);
+            app.error("This meal changed or was deleted. Check your diary before editing again.");
+            return None;
+        }
+        Some(meal)
     }
     fn set(self, key: &str, stage: Stage) {
         self.list.update(|l| {
@@ -116,7 +130,7 @@ fn estimate(app: App, prepare: Prepare) {
 }
 
 fn lookup(app: App, key: String, inline: Option<Line>) {
-    let Some(meal) = app.meals.get(&key) else {
+    let Some(meal) = app.meals.current(app, &key) else {
         return;
     };
     app.meals.set(&key, Stage::Working);
@@ -132,7 +146,7 @@ fn lookup(app: App, key: String, inline: Option<Line>) {
             backend::request::<api::EstimateResponse>("POST", "/v1/nutrition/estimate", &body)
                 .await;
         // Removed while we waited.
-        if app.meals.get(&key).is_none() {
+        if app.meals.current(app, &key).is_none() {
             return;
         }
         // Enter can detach a lookup to start a new line. Only the same live
@@ -180,10 +194,8 @@ fn lookup(app: App, key: String, inline: Option<Line>) {
                 if app.change(|s| {
                     if meal.draft.new {
                         s.add_food(entry.clone())
-                    } else if s.foods.contains(&meal.draft.entry) {
-                        s.edit_food(entry.clone())
                     } else {
-                        Err("The meal changed on another device.".into())
+                        s.edit_food(entry.clone())
                     }
                 }) {
                     app.meals.remove(&key);
@@ -193,7 +205,6 @@ fn lookup(app: App, key: String, inline: Option<Line>) {
                         line.dirty.set(false);
                     }
                     app.tap("success");
-                    return;
                 } else {
                     app.meals.set(
                         &key,
@@ -218,10 +229,6 @@ fn lookup(app: App, key: String, inline: Option<Line>) {
                 app.meals.set(&key, Stage::Failed(e.message, e.code));
                 backend::show_latest()
             }
-        }
-        // Clarifications and failures have their own editable row.
-        if let Some(line) = live {
-            line.clear();
         }
     });
 }
@@ -333,10 +340,10 @@ pub(super) fn Food(app: App) -> impl IntoView {
             <For each=move || {
                     let day = day.get();
                     let pending = line.pending.get();
-                    app.meals.list.with(|l| l.iter().filter(|m| m.draft.entry.day == day && Some(&m.key) != pending.as_ref()).cloned().collect::<Vec<_>>())
+                    app.meals.list.with(|l| l.iter().filter(|m| m.draft.entry.day == day && (m.stage != Stage::Working || Some(&m.key) != pending.as_ref())).cloned().collect::<Vec<_>>())
                 } key=|m| (m.key.clone(), match &m.stage { Stage::Working => 0, Stage::Unclear(_) => 1, Stage::Failed(..) => 2 })
                 let:meal>
-                <Waiting app meal/>
+                <Waiting app meal line/>
             </For>
         </div>
         <Composer app day line ai/>
@@ -373,7 +380,11 @@ fn Row(app: App, entry: FoodEntry) -> impl IntoView {
     let spoken = spoken(&entry);
     let values = numbers(&entry);
     let name = entry.name.clone();
-    let draft = Draft { entry, new: false };
+    let draft = Draft {
+        entry,
+        new: false,
+        proposed_name: None,
+    };
     view! {
         <button class="row food" aria-label=spoken on:click=move |_| app.push(Route::Food(draft.clone()))>
             <span class="name">{name}</span>
@@ -383,11 +394,21 @@ fn Row(app: App, entry: FoodEntry) -> impl IntoView {
 }
 
 #[component]
-fn Waiting(app: App, meal: Meal) -> impl IntoView {
+fn Waiting(app: App, meal: Meal, line: Line) -> impl IntoView {
     let key = StoredValue::new(meal.key.clone());
+    let attached = move || {
+        line.pending
+            .with(|id| id.as_ref() == Some(&key.get_value()))
+    };
+    let detach = move || {
+        if untrack(attached) {
+            line.clear();
+        }
+    };
     let answer = RwSignal::new(String::new());
     let prepare: Prepare = StoredValue::new(Box::new(move || {
         let key = key.get_value();
+        detach();
         let text = answer.get_untracked();
         if !text.trim().is_empty() {
             app.meals.list.update(|l| {
@@ -409,17 +430,19 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
     };
     let by_hand = {
         let name = name.clone();
-        let draft = meal.draft.clone();
         move |_| {
-            let mut draft = draft.clone();
-            draft.entry.name = name.chars().take(200).collect();
+            detach();
+            let Some(mut draft) = app.meals.current(app, &key.get_value()).map(|m| m.draft) else {
+                return;
+            };
+            draft.proposed_name = Some(name.chars().take(200).collect());
             app.meals.remove(&key.get_value());
             app.push(Route::Food(draft))
         }
     };
     let working = meal.stage == Stage::Working;
     let row = view! {
-        <div class="pending" class:open=!working aria-busy=working.to_string()>
+        <div class="pending" hidden=attached class:open=!working aria-busy=working.to_string()>
             {meal.photo.clone().map(|src| view! { <img src=src alt=""/> })}
             <span>{name}{working.then(|| view! { <small role="status">"Working it out…"</small> })}</span>
             {if working {
@@ -518,10 +541,15 @@ impl Line {
         let key = id();
         let text = self.text.get_untracked().trim().to_owned();
         let draft = match self.saved.get_untracked() {
-            Some(entry) => Draft { entry, new: false },
+            Some(entry) => Draft {
+                entry,
+                new: false,
+                proposed_name: None,
+            },
             None => Draft {
                 entry: blank(app, day, &text),
                 new: true,
+                proposed_name: None,
             },
         };
         app.meals.list.update(|l| {
@@ -570,7 +598,16 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
             && (!text.with(|t| t.trim().is_empty()) || (ai.get() && photo.with(Option::is_some)))
     };
     let complete = move || !dirty.get() && saved.with(Option::is_some);
-    let working = move || pending.with(Option::is_some);
+    let waiting = move || pending.with(Option::is_some);
+    let working = move || {
+        pending.with(|key| {
+            key.as_ref().is_some_and(|key| {
+                app.meals
+                    .list
+                    .with(|l| l.iter().any(|m| &m.key == key && m.stage == Stage::Working))
+            })
+        })
+    };
     let next = move || {
         line.clear();
         choosing.set(false);
@@ -606,7 +643,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
         if !active.get() || !consent.get() {
             timer.set_value(None);
             // Returning to Food should start a new line after a saved meal.
-            if untrack(complete) || untrack(working) {
+            if untrack(complete) || untrack(waiting) {
                 line.clear();
             }
         }
@@ -622,16 +659,8 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
     });
     let changed = move |composing: bool| {
         line.invalidate(app);
-        if !composing
-            && text.with_untracked(|t| t.trim().is_empty())
-            && saved.with_untracked(Option::is_some)
-        {
-            line.clear();
-            return;
-        }
         if !ai.get_untracked()
             || !consent.get_untracked()
-            || composing
             || choosing.get_untracked()
             || decoding.with_untracked(Option::is_some)
             || photo.with_untracked(Option::is_some)
@@ -640,19 +669,30 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
             return;
         }
         let target = day.get_untracked();
-        timer.set_value(Some(gloo_timers::callback::Timeout::new(850, move || {
-            if active.get_untracked()
-                && !document().hidden()
-                && ai.get_untracked()
-                && consent.get_untracked()
-                && day.get_untracked() == target
-                && app.session.with_untracked(Session::signed_in)
-            {
-                let key = line.enqueue(app, &target);
-                pending.set(Some(key.clone()));
-                lookup(app, key, Some(line));
-            }
-        })));
+        // Gboard can keep the final word composing until the next space.
+        let delay = if composing { 1600 } else { 850 };
+        timer.set_value(Some(gloo_timers::callback::Timeout::new(
+            delay,
+            move || {
+                if active.get_untracked()
+                    && !document().hidden()
+                    && ai.get_untracked()
+                    && consent.get_untracked()
+                    && day.get_untracked() == target
+                    && app.session.with_untracked(Session::signed_in)
+                {
+                    let key = line.enqueue(app, &target);
+                    pending.set(Some(key.clone()));
+                    lookup(app, key, Some(line));
+                }
+            },
+        )));
+    };
+    let input = move |field: RwSignal<String>, value: String, composing| {
+        if field.with_untracked(|old| *old != value) {
+            field.set(value);
+            changed(composing);
+        }
     };
     let prepare: Prepare = StoredValue::new(Box::new(move || {
         let key = line.enqueue(app, &day.get_untracked());
@@ -665,14 +705,18 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
             return;
         }
         timer.set_value(None);
-        if untrack(working) || untrack(complete) {
+        if untrack(waiting) || untrack(complete) {
             // The submitted line stays in the diary. Do not spend quota twice.
             next();
         } else if ai.get_untracked() {
             estimate(app, prepare);
         } else {
             let entry = blank(app, &day.get_untracked(), &text.get_untracked());
-            app.push(Route::Food(Draft { entry, new: true }));
+            app.push(Route::Food(Draft {
+                entry,
+                new: true,
+                proposed_name: None,
+            }));
             next();
         }
     };
@@ -710,7 +754,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
         app.state
             .with(|s| s.recent_foods(10).into_iter().cloned().collect::<Vec<_>>())
     });
-    let blank_line = move || text.with(|t| t.trim().is_empty());
+    let blank_line = move || saved.with(Option::is_none) && text.with(|t| t.trim().is_empty());
     let toggle = move |_| {
         if ai.get_untracked() {
             app.preferences(|s| s.food_mode = FoodMode::Manual)
@@ -723,7 +767,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
     view! {
         <div class="composer table" class:journal=move || ai.get()>
             <div class="chips" role="group" aria-label="Shortcuts" on:pointerdown=move |ev| ev.prevent_default()>
-                <Show when=move || complete() || working()>
+                <Show when=move || saved.with(Option::is_some) || waiting()>
                     <button type="button" class="mode" on:click=move |_| next()>{icon("plus")}"Next line"</button>
                 </Show>
                 <Show when=move || ai.get()>
@@ -773,15 +817,17 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                     <label class="btn soft file">"Choose photo"<input type="file" accept="image/*" aria-label="Choose photo" on:change=choose/></label>
                 </div>
             </Show>
+            {move || dirty.get().then(|| saved.get()).flatten().map(|entry| view! {
+                <small class="quiet">{format!("Editing meal · {} kcal saved", thousands(entry.nutrition.kcal))}</small>
+            })}
             <form on:submit=move |ev| { ev.prevent_default(); send() }>
                 <textarea node_ref=field rows="1" maxlength="400" enterkeyhint="next"
                     aria-label="What did you eat?" placeholder="What did you eat?"
                     prop:value=move || text.get()
                     on:input=move |ev| {
-                        text.set(event_target::<HtmlTextAreaElement>(&ev).value());
-                        changed(ev.dyn_ref::<web_sys::InputEvent>().is_some_and(|e| e.is_composing()));
+                        input(text, event_target::<HtmlTextAreaElement>(&ev).value(), ev.dyn_ref::<web_sys::InputEvent>().is_some_and(|e| e.is_composing()));
                     }
-                    on:compositionend=move |_| changed(false)
+                    on:compositionend=move |ev| input(text, event_target::<HtmlTextAreaElement>(&ev).value(), false)
                     on:keydown=move |ev| if ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() {
                         ev.prevent_default();
                         send()
@@ -794,12 +840,17 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                             view! {
                                 <button type="button" class="values" aria-label=label on:click=move |_| {
                                     line.clear();
-                                    app.push(Route::Food(Draft { entry: entry.clone(), new: false }));
+                                    app.push(Route::Food(Draft { entry: entry.clone(), new: false, proposed_name: None }));
                                 }>{values}</button>
                             }
                         }).into_any()
                     } else if working() {
                         view! { <small role="status">"Working it out…"</small> }.into_any()
+                    } else if waiting() {
+                        view! { <button type="button" class="icon" aria-label="Remove" on:click=move |_| {
+                            line.invalidate(app);
+                            next();
+                        }>{icon("close")}</button> }.into_any()
                     } else {
                         view! {
                             <button class="icon send" aria-label=move || if ai.get() { "Estimate" } else { "Next" } disabled=move || !ready()
@@ -810,14 +861,14 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
             </form>
             <Show when=move || ai.get() && !consent.get()>
                 <button class="link permission" on:click=move |_| {
-                    app.push(Route::Consent(untrack(ready).then_some(prepare)));
+                    app.push(Route::Consent(None));
                 }>"Allow estimates as you type"</button>
             </Show>
             <Show when=move || detailed.get() && ai.get()>
                 <label class="field" style="margin-top:7px"><span>"More detail"</span><input type="text" maxlength="600"
                     placeholder="Brand, portion, how it was cooked" prop:value=move || detail.get()
-                    on:input=move |ev| { detail.set(event_target_value(&ev)); changed(ev.dyn_ref::<web_sys::InputEvent>().is_some_and(|e| e.is_composing())) }
-                    on:compositionend=move |_| changed(false)
+                    on:input=move |ev| input(detail, event_target_value(&ev), ev.dyn_ref::<web_sys::InputEvent>().is_some_and(|e| e.is_composing()))
+                    on:compositionend=move |ev| input(detail, event_target_value(&ev), false)
                     on:keydown=move |ev| if ev.key() == "Enter" && !ev.is_composing() { ev.prevent_default(); send() }/></label>
             </Show>
         </div>
@@ -854,7 +905,11 @@ fn targets(kcal: &str, protein: &str) -> Result<(Option<u32>, Option<u32>), &'st
 
 #[component]
 pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
-    let Draft { entry, new } = draft;
+    let Draft {
+        entry,
+        new,
+        proposed_name,
+    } = draft;
     let show = |mg: u32| {
         if new && mg == 0 {
             String::new()
@@ -864,7 +919,7 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
     };
     let maybe = |mg: Option<u32>| mg.map(exact_grams).unwrap_or_default();
     let n = entry.nutrition;
-    let name = RwSignal::new(entry.name.clone());
+    let name = RwSignal::new(proposed_name.unwrap_or_else(|| entry.name.clone()));
     let kcal = RwSignal::new(if new && n.kcal == 0 {
         String::new()
     } else {
@@ -1099,7 +1154,7 @@ pub(super) fn Consent(app: App, prepare: Option<Prepare>) -> impl IntoView {
         <div class="sheet-body">
             <p>"In estimate mode, Burnout sends the meal and details to OpenRouter and its AI provider when you pause typing or press Enter. Photos go only when you submit. Results save to your diary automatically."</p>
             <p style="margin-top:10px">"We request zero retention for the model. For branded or unfamiliar foods, the model may send a search query to Parallel, which has its own retention policy. Leave out personal details."</p>
-            <p class="quiet" style="margin:10px 0 18px">"Each estimate or question uses one daily lookup. You can turn this off under You or enter meals manually."</p>
+            <p class="quiet" style="margin:10px 0 18px">"Each estimate or question counts toward your daily limit, even if you keep typing after a pause. Turn this off under You or enter meals manually."</p>
             <div class="stack">
                 <button class="btn" on:click=move |_| {
                     if app.change(|s| { s.settings.journal_consent = true; Ok(()) }) {

@@ -111,7 +111,7 @@ jobs:
           OTA_UPLOAD_TOKEN=$(openssl rand -hex 32)
           ENV
           docker compose config --quiet
-          DOMAIN=app.example.org OPENROUTER_API_KEY=unused DATABASE_URL=postgres://burnout_app:unused@postgres/burnout \
+          DOMAIN=app.example.org KUBEIFY_PROXY_CIDRS=192.0.2.1 OPENROUTER_API_KEY=unused DATABASE_URL=postgres://burnout_app:unused@postgres/burnout \
             docker compose -f compose.kubeify.yaml config --format json | jq -e '
               .services | all(.[]; (.ports // []) == []) and
               .server.environment.OPENROUTER_API_KEY == "unused" and

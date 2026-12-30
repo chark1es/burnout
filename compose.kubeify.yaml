@@ -19,6 +19,9 @@ services:
       EMAIL_FROM: ${EMAIL_FROM:?Set the verified sender}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ESTIMATES_DAILY_LIMIT: ${ESTIMATES_DAILY_LIMIT:-20}
+      OTA_UPLOAD_TOKEN: ${OTA_UPLOAD_TOKEN:-}
+      REVIEW_EMAIL: ${REVIEW_EMAIL:-}
+      REVIEW_CODE: ${REVIEW_CODE:-}
     healthcheck:
       test: ["CMD", "/usr/local/bin/burnout-server", "healthcheck"]
       interval: 5s
@@ -42,6 +45,7 @@ services:
         condition: service_healthy
     environment:
       DOMAIN: ":8081"
+      KUBEIFY_PROXY_CIDRS: ${KUBEIFY_PROXY_CIDRS:?Set the trusted ingress IP or CIDRs}
       # Kubeify injects resource variables into every service by default.
       DATABASE_URL: ""
       RESEND_API_KEY: ""

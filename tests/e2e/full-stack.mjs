@@ -281,6 +281,23 @@ async function estimates(open) {
   // Nothing may reach the AI service before the person agrees.
   const sent = [];
   page.on('request', r => { if (r.url().endsWith(endpoint)) sent.push(r.postDataJSON()); });
+  // Granting permission for typing must never upload a prepared photo.
+  await tap(page, 'Add a photo');
+  await top(page).getByLabel('Choose photo').setInputFiles({
+    name: 'meal.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+  });
+  await visible(button(page, 'Remove photo'));
+  await meal(page).fill('Caption');
+  await tap(page, 'Allow estimates as you type');
+  await tap(page, 'Allow');
+  await meal(page).fill('Edited caption');
+  await page.waitForTimeout(1000);
+  assert.equal(sent.length, 0);
+  await tap(page, 'Remove photo');
+  await tap(page, 'You');
+  await top(page).getByRole('switch', { name: 'Automatic estimates and web search' }).click();
+  await tap(page, 'Food');
   await meal(page).fill('Two slices of toast');
   await page.waitForTimeout(1000);
   await meal(page).press('Enter');
@@ -289,22 +306,14 @@ async function estimates(open) {
   await tap(page, 'Allow');
   await visible(button(page, /^Two slices of toast, about 200 kilocalories, 6 grams protein/));
   assert.deepEqual(sent.map(r => r.web_search), [true]);
-  // A caption must not automatically upload a selected photo.
-  await tap(page, 'Add a photo');
-  await top(page).getByLabel('Choose photo').setInputFiles({
-    name: 'meal.png', mimeType: 'image/png',
-    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
-  });
-  await visible(button(page, 'Remove photo'));
-  await meal(page).fill('Caption');
-  await page.waitForTimeout(1000);
-  assert.equal(sent.length, 1);
-  await tap(page, 'Remove photo');
+  await meal(page).press('Enter');
+  assert.equal(await meal(page).inputValue(), '');
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 429),
     meal(page).fill('More toast'),
   ]);
   await see(page, 'Daily estimate limit reached.');
+  assert.equal(await meal(page).inputValue(), 'More toast');
   assert.deepEqual(sent.map(r => r.text), ['Two slices of toast', 'More toast']);
   assert.equal((await state(page)).foods.length, 1);
   await clean(page);

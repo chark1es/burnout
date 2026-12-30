@@ -1,3 +1,11 @@
+{
+	# Only the internal Kubeify listener sits behind another proxy.
+	servers :8081 {
+		trusted_proxies static {$KUBEIFY_PROXY_CIDRS:127.0.0.1/32}
+		trusted_proxies_strict
+	}
+}
+
 {$DOMAIN} {
 	header Strict-Transport-Security "max-age=31536000"
 
@@ -7,7 +15,7 @@
 			max_size 25165824
 		}
 		reverse_proxy server:8080 {
-			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-For {client_ip}
 			transport http {
 				response_header_timeout 155s
 			}
