@@ -45,7 +45,7 @@ On the panel the graph is white at 15, 36, 58, 80 and 100 % opacity: still one c
 
 Type: **Host Grotesk** (OFL, self-hosted), 450 for text, 550-600 for emphasis and numerals, tight tracking on large sizes, tabular figures in columns.
 Scale: 13 / 15 / 17 / 20 / 30 / 50 / 76. Space: 4 px grid, 18 px gutter. Radius: pills for buttons, 18 px fields, 14 px thumbnails, 30 px panel foot and sheets, 5 px graph cells.
-Motion: 320 ms `cubic-bezier(.32,.72,0,1)` for screens and sheets, 160 ms for controls; transform and opacity only; reduced motion respected.
+Motion: 320 ms `cubic-bezier(.32,.72,0,1)` for screens and sheets, 160 ms for controls; transform and opacity only; reduced motion respected. Never change an inherited property or `inert` on a whole screen as it moves: that restyles every element on it. Figures rest until the screen has settled.
 Theme follows the phone, with an override under You.
 
 **Streak**: up to two rest days between workouts by default (owner's decision); under You people can choose 0, 1 or 2. Train says "Log a set today" only on the last day before the streak would end.
@@ -100,7 +100,8 @@ The base path is `/v1`. Requests and replies use JSON. Client revision 3 uses `X
 | `POST /auth/code` | `{ email }` -> `{ challenge, expires_in_s, resend_in_s }` for new and existing addresses alike |
 | `POST /auth/verify` | `{ challenge, code, device }` -> `{ user, token? }`. Creates the account on first use. Only native clients receive a token in the body. |
 | `POST /auth/logout`, `POST /auth/logout-all` | Revoke the current session or all sessions (204) |
-| `GET /me` | `{ user: { id, email, created_at }, entitlements: [{ feature, expires_at? }], estimates: { used, limit, resets_at } }` |
+| `GET /me` | `{ user: { id, email, name: { first, last }, created_at }, entitlements: [{ feature, expires_at? }], estimates: { used, limit, resets_at } }` |
+| `POST /me/name` | Signed in, `{ first, last }` -> the updated `user`. Up to 50 characters each. The last name can be empty. |
 | `POST /me/delete-code` | Signed in, no body -> `{ challenge, expires_in_s, resend_in_s }`. Sends a separate deletion code to the account email. |
 | `DELETE /me` | Signed in, `{ challenge, code }` from the deletion flow -> account and associated records deleted (204) |
 | `GET /sync?since=<cursor>&limit=` | `{ generation, records: [Record], cursor, more }` |

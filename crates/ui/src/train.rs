@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeMap;
 
 /// Moves to offer right away: what was done last, or a gentle first choice.
 fn suggestions(s: &AppState) -> Vec<(Exercise, Option<SetEntry>)> {
@@ -83,10 +82,7 @@ pub(super) fn Today(app: App) -> impl IntoView {
                     StreakState::Pending => "Resting is fine",
                 }}</small>
             </div>
-            {move || {
-                let (counts, start) = app.state.with(|s| (day_counts(s), s.settings.week_start));
-                graph(app, today.get(), counts, start)
-            }}
+            {graph(app, today)}
         </section>
         <h2 class="label">{move || if fresh() { "Good first moves" } else if active() { "Log next" } else { "Start with" }}</h2>
         <div class="start">
@@ -112,62 +108,91 @@ pub(super) fn Today(app: App) -> impl IntoView {
     }
 }
 
-fn graph(
-    app: App,
-    today: NaiveDate,
-    counts: BTreeMap<String, usize>,
-    start: WeekStart,
-) -> impl IntoView {
-    let weekday = if start == WeekStart::Sunday {
-        today.weekday().num_days_from_sunday()
-    } else {
-        today.weekday().num_days_from_monday()
-    };
-    let current = today - Days::new(weekday as u64);
+/// One column. Equal weeks keep their cells when anything else changes.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Week {
+    first: NaiveDate,
+    sets: [usize; 7],
+    /// Set for the week that contains it.
+    today: Option<NaiveDate>,
+}
+
+fn graph(app: App, today: Memo<NaiveDate>) -> impl IntoView {
+    let counts = Memo::new(move |_| app.state.with(day_counts));
+    let start = Memo::new(move |_| app.state.with(|s| s.settings.week_start));
+    let current = Memo::new(move |_| {
+        let today = today.get();
+        let weekday = if start.get() == WeekStart::Sunday {
+            today.weekday().num_days_from_sunday()
+        } else {
+            today.weekday().num_days_from_monday()
+        };
+        today - Days::new(weekday as u64)
+    });
     // Start with a rolling year and offer earlier years on demand.
-    let earliest = counts
-        .keys()
-        .next()
-        .and_then(|s| s.parse::<NaiveDate>().ok())
-        .unwrap_or(today);
-    let span = ((current - earliest).num_days().max(0) as u64).div_ceil(7);
+    let span = Memo::new(move |_| {
+        let earliest = counts
+            .with(|c| c.keys().next().and_then(|s| s.parse::<NaiveDate>().ok()))
+            .unwrap_or(today.get());
+        ((current.get() - earliest).num_days().max(0) as u64).div_ceil(7)
+    });
     let page = RwSignal::new(0u64);
-    let counts = StoredValue::new(counts);
+    let weeks = move || {
+        let (today, current) = (today.get(), current.get());
+        let end = current - Days::new(page.get() * 52 * 7);
+        counts.with(|c| {
+            (0..52)
+                .rev()
+                .map(|w| {
+                    let first = end - Days::new(w * 7);
+                    Week {
+                        first,
+                        sets: std::array::from_fn(|i| {
+                            let day = (first + Days::new(i as u64)).to_string();
+                            c.get(&day).copied().unwrap_or(0)
+                        }),
+                        today: (first == current).then_some(today),
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+    };
     backend::newest_week();
     view! {
         <div class="graph" tabindex="0" role="region" aria-label="Workout days. Scroll left for earlier weeks.">
-            {move || {
-                let end = current - Days::new(page.get() * 52 * 7);
-                (0..52).rev().map(|w| {
-                    let first = end - Days::new(w * 7);
-                    let label = if first.day() <= 7 { first.format("%b").to_string() } else { String::new() };
-                    view! {
-                        <div class="week"><span>{label}</span>
-                            {(0..7).map(|i| {
-                                let date = first + Days::new(i);
-                                let day = date.to_string();
-                                let n = counts.with_value(|c| c.get(&day).copied().unwrap_or(0));
-                                let label = format!("{}, {}", date.format("%A, %-d %B %Y"), quantity(n, "set"));
-                                view! {
-                                    <button disabled=date.gt(&today) class:today=date == today aria-label=label
-                                        on:click=move |_| app.push(Route::Day(day.clone()))>
-                                        <i class=format!("l{}", intensity(n))></i>
-                                    </button>
-                                }
-                            }).collect_view()}
-                        </div>
-                    }
-                }).collect_view()
-            }}
+            <For each=weeks key=Week::clone let:week>{column(app, week)}</For>
         </div>
-        {move || (span >= 52 || page.get() != 0).then(|| view! {
+        {move || (span.get() >= 52 || page.get() != 0).then(|| view! {
             <div class="years">
-                <button class="link" disabled=move || page.get().ge(&(span / 52))
+                <button class="link" disabled=move || page.get() >= span.get() / 52
                     on:click=move |_| { page.update(|p| *p += 1); backend::newest_week() }>"Earlier year"</button>
                 <button class="link" disabled=move || page.get() == 0
                     on:click=move |_| { page.update(|p| *p -= 1); backend::newest_week() }>"Later year"</button>
             </div>
         })}
+    }
+}
+
+fn column(app: App, week: Week) -> impl IntoView {
+    let Week { first, sets, today } = week;
+    let month = if first.day() <= 7 {
+        first.format("%b").to_string()
+    } else {
+        String::new()
+    };
+    view! {
+        <div class="week"><span>{month}</span>
+            {sets.into_iter().enumerate().map(|(i, n)| {
+                let date = first + Days::new(i as u64);
+                let label = format!("{}, {}", date.format("%A, %-d %B %Y"), quantity(n, "set"));
+                view! {
+                    <button disabled=today.is_some_and(|t| date > t) class:today=today == Some(date) aria-label=label
+                        on:click=move |_| app.push(Route::Day(date.to_string()))>
+                        <i class=format!("l{}", intensity(n))></i>
+                    </button>
+                }
+            }).collect_view()}
+        </div>
     }
 }
 

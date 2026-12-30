@@ -17,11 +17,28 @@ pub fn FigurePlayer(
     let pose = playback::playback(node, animation, playing);
     let camera = Memo::new(move |_| animation.with(Camera::fit));
     view! {
-        <div class="anim-player" node_ref=node>
+        <div class="anim-player live" node_ref=node>
             <svg role="img" aria-label=move || animation.with(|a| a.name.clone())
                 viewBox=move || camera.get().view_box()>
                 {art(move || animation.with(|a| Scene::new(a, pose.get())))}
             </svg>
+        </div>
+    }
+}
+
+/// A single pose that never moves, for lists. Decorative: the row names it.
+#[component]
+pub fn FigureStill(animation: Animation) -> impl IntoView {
+    let pose = animation
+        .keyframes
+        .first()
+        .copied()
+        .unwrap_or_default()
+        .pose;
+    view! {
+        <div class="anim-player">
+            <svg aria-hidden="true" viewBox=Camera::fit(&animation).view_box()
+                inner_html=draw::still(Scene::new(&animation, pose))></svg>
         </div>
     }
 }

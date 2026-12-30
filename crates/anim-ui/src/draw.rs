@@ -1,5 +1,5 @@
 use burnout_anim::{Animation, FigureStyle, Ink, Point, Pose, Prop, Skeleton, sample};
-use leptos::prelude::*;
+use leptos::{prelude::*, svg};
 use std::fmt::Write;
 
 /// Keep one camera for the whole loop. The margin covers the equipment and
@@ -211,45 +211,118 @@ fn equipment(scene: Scene, s: Skeleton) -> (String, String) {
     (frame, grips)
 }
 
-pub fn art(scene: impl Fn() -> Scene + Send + Sync + 'static) -> impl IntoView {
-    let scene = Memo::new(move |_| scene());
-    let rig = Memo::new(move |_| {
-        let a = scene.get();
-        a.pose.skeleton(a.style)
-    });
-    let props = Memo::new(move |_| equipment(scene.get(), rig.get()));
-    let far = Memo::new(move |_| limbs(rig.get(), 0));
-    let near = Memo::new(move |_| {
-        let s = rig.get();
-        let mut path = limbs(s, 1);
-        line(&mut path, &[s.hips, s.shoulders, s.head]);
-        path
-    });
-    let outline = move || scene.get().style.colour != Ink::Inherit;
-    let ink = move || match scene.get().style.colour {
+/// Everything that moves between two frames.
+struct Drawing {
+    frame: String,
+    far: String,
+    near: String,
+    grips: String,
+    head: Point,
+}
+
+impl Drawing {
+    fn new(scene: Scene) -> Self {
+        let s = scene.pose.skeleton(scene.style);
+        let (frame, grips) = equipment(scene, s);
+        let mut near = limbs(s, 1);
+        line(&mut near, &[s.hips, s.shoulders, s.head]);
+        Self {
+            frame,
+            far: limbs(s, 0),
+            near,
+            grips,
+            head: s.head,
+        }
+    }
+}
+
+fn outlined(style: FigureStyle) -> bool {
+    style.colour != Ink::Inherit
+}
+
+fn ink(style: FigureStyle) -> &'static str {
+    match style.colour {
         Ink::Inherit => "currentColor",
         Ink::Straw => "var(--a1)",
         Ink::Bronze => "var(--a2)",
         Ink::Violet => "var(--a3)",
         Ink::Blue => "var(--a4)",
+    }
+}
+
+/// One pose as finished markup. Lists show dozens of these, so they carry no
+/// signals, observers or listeners.
+pub fn still(scene: Scene) -> String {
+    let Drawing {
+        frame,
+        far,
+        near,
+        grips,
+        head,
+    } = Drawing::new(scene);
+    let style = scene.style;
+    let (ink, width, r) = (ink(style), style.thickness, style.head_radius());
+    let (edge, dim, rim) = if outlined(style) {
+        let edge = format!(
+            r#"<g stroke-width="{}"><path d="{far}" opacity="0.44"/><path d="{near}"/></g>"#,
+            width + 3.
+        );
+        (edge, "0.7", "1.5")
+    } else {
+        (String::new(), "0.44", "0")
     };
+    format!(
+        r#"<g stroke-linecap="round" stroke-linejoin="round" fill="none" stroke="currentColor"><path d="{frame}" stroke-width="4.5"/>{edge}<g stroke="{ink}" stroke-width="{width}"><path d="{far}" opacity="{dim}"/><path d="{near}"/><circle cx="{}" cy="{}" r="{r}" fill="{ink}" stroke="currentColor" stroke-width="{rim}"/></g><path d="{grips}" stroke-width="7"/></g>"#,
+        head.x, head.y
+    )
+}
+
+pub fn art(scene: impl Fn() -> Scene + Send + Sync + 'static) -> impl IntoView {
+    let scene = Memo::new(move |_| scene());
+    let style = Memo::new(move |_| scene.with(|s| s.style));
+    let outline = move || outlined(style.get());
+    let [frame, edge_far, edge_near, far, near, grips] =
+        std::array::from_fn(|_| NodeRef::<svg::Path>::new());
+    let head = NodeRef::<svg::Circle>::new();
+    // One pass per frame. A signal per attribute costs more than the drawing.
+    Effect::new(move |_| {
+        let scene = scene.get();
+        let next = Drawing::new(scene);
+        let set = |node: NodeRef<svg::Path>, d: &str| {
+            if let Some(el) = node.get() {
+                let _ = el.set_attribute("d", d);
+            }
+        };
+        set(frame, &next.frame);
+        set(far, &next.far);
+        set(near, &next.near);
+        set(grips, &next.grips);
+        if outlined(scene.style) {
+            set(edge_far, &next.far);
+            set(edge_near, &next.near);
+        }
+        if let Some(el) = head.get() {
+            let _ = el.set_attribute("cx", &next.head.x.to_string());
+            let _ = el.set_attribute("cy", &next.head.y.to_string());
+        }
+    });
     view! {
         <g stroke-linecap="round" stroke-linejoin="round" fill="none" stroke="currentColor">
-            <path d=move || props.with(|p| p.0.clone()) stroke-width="4.5" />
+            <path node_ref=frame stroke-width="4.5" />
             // An inherited edge keeps pale inks legible on light and dark grounds.
-            <g stroke-width=move || scene.get().style.thickness+3.
+            <g stroke-width=move || style.get().thickness+3.
                 display=move || if outline() { "inline" } else { "none" }>
-                <path d=move || far.get() opacity="0.44" />
-                <path d=move || near.get() />
+                <path node_ref=edge_far opacity="0.44" />
+                <path node_ref=edge_near />
             </g>
-            <g stroke=ink stroke-width=move || scene.get().style.thickness>
-                <path d=move || far.get() opacity=move || if outline() { "0.7" } else { "0.44" } />
-                <path d=move || near.get() />
-                <circle cx=move || rig.get().head.x cy=move || rig.get().head.y
-                    r=move || scene.get().style.head_radius() fill=ink stroke="currentColor"
+            <g stroke=move || ink(style.get()) stroke-width=move || style.get().thickness>
+                <path node_ref=far opacity=move || if outline() { "0.7" } else { "0.44" } />
+                <path node_ref=near />
+                <circle node_ref=head r=move || style.get().head_radius()
+                    fill=move || ink(style.get()) stroke="currentColor"
                     stroke-width=move || if outline() { "1.5" } else { "0" } />
             </g>
-            <path d=move || props.with(|p| p.1.clone()) stroke-width="7" />
+            <path node_ref=grips stroke-width="7" />
         </g>
     }
 }

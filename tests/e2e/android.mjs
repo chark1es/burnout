@@ -300,6 +300,12 @@ async function account() {
     await page.tap(/.*/, ui.code);
     await until('keyboard for code', keyboard);
     input('text', await latestCode(email));
+    await page.see(/What’s your name\?/);
+    await page.tap(/.*/, ui.firstName);
+    input('text', 'Robin');
+    await back();
+    await until('keyboard hidden', async () => !await keyboard());
+    await page.tap(/^Continue$/);
     await page.see(/Pick another move/);
     await until('keyboard hidden', async () => !await keyboard());
     for (let launchNumber = 1; launchNumber <= 2; launchNumber++) {

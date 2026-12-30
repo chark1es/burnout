@@ -22,6 +22,12 @@ impl Session {
             _ => None,
         }
     }
+    /// Signed in to a service that keeps names, without having given one.
+    fn unnamed(&self) -> bool {
+        self.user()
+            .and_then(|u| u.name)
+            .is_some_and(|n| n.first.is_empty())
+    }
     /// A hint for the interface. The server decides on every request.
     pub(crate) fn may_estimate(&self) -> bool {
         match self {
@@ -171,21 +177,47 @@ fn code_problem(e: api::ApiError) -> String {
     }
 }
 
-/// Where the code went, the field for it, and a way to get another.
+/// Where the code went, a box for each digit, and a way to get another. The
+/// boxes are drawn under one real field, so pasting, autofill from Messages or
+/// Mail and screen readers all treat the code as a single value.
 fn code_entry(
     pending: RwSignal<Option<Pending>>,
     code: RwSignal<String>,
+    busy: RwSignal<bool>,
     full: impl Fn() + Copy + 'static,
 ) -> impl IntoView {
     let field = NodeRef::<leptos::html::Input>::new();
+    let focused = RwSignal::new(false);
     field.on_load(|input| {
         let _ = input.focus();
     });
+    // Digits are only added or removed at the end, where the next box is.
+    let to_end = move || {
+        if let Some(input) = field.get_untracked() {
+            let end = input.value().len() as u32;
+            let _ = input.set_selection_range(end, end);
+        }
+    };
+    let digit = move |i: usize| code.with(|c| c.get(i..=i).map(str::to_owned));
+    let next =
+        move |i: usize| focused.get() && code.with(|c| c.len().min(api::CODE_DIGITS - 1)) == i;
     view! {
         <p role="status">{move || pending.with(|p| p.as_ref().map(|p| format!("We sent an 8-digit code to {}.", p.email)))}</p>
-        <label class="field code"><span>"Code"</span>
+        <div class="code" class:checking=move || busy.get()>
+            <div class="boxes" aria-hidden="true">
+                {(0..api::CODE_DIGITS).map(|i| view! {
+                    <span class:filled=move || digit(i).is_some() class:next=move || next(i)>
+                        {move || digit(i).map(|d| view! { <b>{d}</b> })}
+                    </span>
+                }).collect_view()}
+            </div>
             <input node_ref=field type="text" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go"
+                aria-label="8-digit code" spellcheck="false"
                 prop:value=move || code.get()
+                on:focus=move |_| { focused.set(true); to_end() }
+                on:blur=move |_| focused.set(false)
+                on:click=move |_| to_end()
+                on:keydown=move |ev| if matches!(ev.key().as_str(), "ArrowLeft" | "ArrowUp" | "Home") { ev.prevent_default() }
                 on:input=move |ev| {
                     let input = event_target::<web_sys::HtmlInputElement>(&ev);
                     let typed = input.value();
@@ -194,7 +226,8 @@ fn code_entry(
                     let done = digits.len() == api::CODE_DIGITS && code.with_untracked(|c| *c != digits);
                     code.set(digits);
                     if done { full() }
-                }/></label>
+                }/>
+        </div>
     }
 }
 fn again(
@@ -318,7 +351,11 @@ fn AuthForm(app: App) -> impl IntoView {
                         } else {
                             app.state.update(|s| s.settings.onboarded = true);
                             app.persist();
-                            app.finish_sign_in();
+                            if app.session.with_untracked(Session::unnamed) {
+                                app.replace(Route::Name { welcome: true })
+                            } else {
+                                app.finish_sign_in()
+                            }
                         }
                     }
                 }
@@ -353,7 +390,7 @@ fn AuthForm(app: App) -> impl IntoView {
     let waiting = Memo::new(move |_| pending.with(Option::is_some));
     view! {
         <form class="form" novalidate on:submit=move |ev| { ev.prevent_default(); submit() }>
-            {move || if waiting.get() { code_entry(pending, code, verify).into_any() } else { mail(email).into_any() }}
+            {move || if waiting.get() { code_entry(pending, code, busy, verify).into_any() } else { mail(email).into_any() }}
             <p class="problem" role="alert">{move || problem.get()}</p>
             <Show when=move || mixed.get()>
                 <div class="stack" role="alert"><p>"This phone still holds data from a different account. Sign in to that account to keep it, or remove it from this phone and get a new code."</p>
@@ -380,14 +417,114 @@ fn AuthForm(app: App) -> impl IntoView {
 }
 impl App {
     fn finish_sign_in(self) {
-        let welcome = self
-            .stack
-            .with_untracked(|s| s.first().is_some_and(|e| e.route == Route::Welcome));
         self.home();
-        if welcome {
+        // On a new phone the welcome screen, or the name after it, is the root.
+        if self.route() != Route::Home {
             self.replace(Route::Home)
         }
         self.success("You’re signed in.");
+    }
+}
+
+/// First and last name. Asked once after signing in, and changed from the
+/// account screen.
+#[component]
+pub(super) fn NameScreen(app: App, welcome: bool) -> impl IntoView {
+    let name = app
+        .session
+        .with_untracked(Session::user)
+        .and_then(|u| u.name)
+        .unwrap_or_default();
+    let first = RwSignal::new(name.first.clone());
+    let last = RwSignal::new(name.last.clone());
+    let problem = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let typed = move || api::Name {
+        first: first.get_untracked(),
+        last: last.get_untracked(),
+    };
+    if !welcome {
+        app.guard_form(move || typed() != name);
+    }
+    let leave = move || {
+        if welcome {
+            app.finish_sign_in()
+        } else {
+            app.done()
+        }
+    };
+    let save = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        problem.set(String::new());
+        let Some(name) = typed().tidy() else {
+            return problem.set(if first.with_untracked(|f| f.trim().is_empty()) {
+                "Enter your first name.".into()
+            } else {
+                format!("Use up to {} characters for each name.", api::MAX_NAME)
+            });
+        };
+        busy.set(true);
+        spawn_local(async move {
+            let reply = backend::request::<api::User>("POST", "/v1/me/name", &name).await;
+            // Someone may have moved on while this was being saved.
+            let here = busy.try_set(false).is_none();
+            match reply {
+                Ok(user) => {
+                    app.session.update(|s| {
+                        if let Session::SignedIn(me) = s
+                            && me.user.id == user.id
+                        {
+                            me.user = user
+                        }
+                    });
+                    if here {
+                        leave()
+                    }
+                }
+                Err(e) => {
+                    if e.code == api::ErrorCode::SignedOut {
+                        app.session.set(Session::Guest);
+                    }
+                    problem.try_set(e.message);
+                }
+            }
+        });
+    };
+    let input = |label: &'static str,
+                 fill: &'static str,
+                 hint: &'static str,
+                 value: RwSignal<String>| {
+        view! {
+            <label class="field"><span>{label}</span>
+                <input type="text" autocomplete=fill autocapitalize="words" spellcheck="false" enterkeyhint=hint
+                    maxlength=api::MAX_NAME.to_string() prop:value=move || value.get()
+                    on:input=move |ev| value.set(event_target_value(&ev))/></label>
+        }
+    };
+    let form = view! {
+        <form class="form" novalidate on:submit=save>
+            {input("First name", "given-name", "next", first)}
+            {input("Last name", "family-name", "done", last)}
+            <p class="problem" role="alert">{move || problem.get()}</p>
+            <button class="btn" aria-busy=move || busy.get().to_string() disabled=move || busy.get()>
+                {move || if busy.get() { "One moment…" } else if welcome { "Continue" } else { "Save" }}</button>
+        </form>
+    };
+    if welcome {
+        view! {
+            <div class="screen" tabindex="-1"><div class="col">
+                <h1 class="title">"What’s your name?"</h1>
+                <p class="quiet" style="margin-top:8px">"It’s shown on your account. You can change it any time under You."</p>
+                {form}
+                <button class="quiet-btn" on:click=move |_| leave()>"Skip for now"</button>
+            </div></div>
+        }
+        .into_any()
+    } else {
+        view! { <Screen app title="Your name">{form}</Screen> }.into_any()
     }
 }
 
@@ -401,6 +538,15 @@ pub(crate) fn sync_text(status: &Status) -> String {
     }
 }
 
+/// The name if there is one, else the address.
+pub(crate) fn called(user: &api::User) -> String {
+    user.name
+        .as_ref()
+        .map(api::Name::full)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| user.email.clone())
+}
+
 #[component]
 pub(super) fn Account(app: App) -> impl IntoView {
     let me = move || {
@@ -411,13 +557,18 @@ pub(super) fn Account(app: App) -> impl IntoView {
     };
     view! {
         <Screen app title="Account">
-            <div class="who" style="margin-top:4px"><h1>{move || me().map(|m| m.user.email).unwrap_or_else(|| "Offline".into())}</h1>
+            <div class="who" style="margin-top:4px"><h1>{move || me().map_or_else(|| "Offline".into(), |m| called(&m.user))}</h1>
+                {move || me().filter(|m| called(&m.user) != m.user.email).map(|m| view! { <p class="quiet">{m.user.email}</p> })}
                 <p class="quiet" role="status">{move || app.sync.status.with(sync_text)}</p></div>
             <div class="rows" style="margin-top:24px">
                 <button class="row" on:click=move |_| if app.session.with_untracked(Session::signed_in) {
                     spawn_local(async move { app.sync.run(app).await })
                 } else { refresh(app) }>
                     <span>"Sync now"</span></button>
+                {move || me().and_then(|m| m.user.name).map(|name| view! {
+                    <button class="row" on:click=move |_| app.push(Route::Name { welcome: false })>
+                        <span>"Name"</span><span class="end">{if name.first.is_empty() { "Add".into() } else { name.full() }}</span>{icon("next")}</button>
+                })}
                 <div class="row"><span>"Food estimates"</span><span class="end">{move || match me() {
                     Some(m) if m.entitlements.iter().any(|e| e.feature == "estimates") =>
                         format!("{} of {} used today", m.estimates.used, m.estimates.limit),
@@ -585,7 +736,7 @@ pub(super) fn Delete(app: App) -> impl IntoView {
             <p style="margin-top:12px">"Your account, workouts, food diary and custom moves are deleted from the service and from this phone. Export a copy first if you want to keep them."</p>
             <div class="rows" style="margin-top:18px">{link_row(app, "Export a copy", "", Route::Data)}</div>
             <form class="form" novalidate on:submit=submit>
-                {move || if waiting.get() { code_entry(pending, code, || ()).into_any() } else {
+                {move || if waiting.get() { code_entry(pending, code, busy, || ()).into_any() } else {
                     view! { <p class="quiet">"We’ll email you a code to make sure it’s you."</p> }.into_any()
                 }}
                 <p class="problem" role="alert">{move || problem.get()}</p>

@@ -77,6 +77,7 @@ impl App {
             .route("/auth/logout", post(auth::logout))
             .route("/auth/logout-all", post(auth::logout_all))
             .route("/me/delete-code", post(auth::delete_code))
+            .route("/me/name", post(auth::name))
             .route("/me", get(auth::me).delete(auth::delete))
             .route(
                 "/sync",

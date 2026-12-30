@@ -22,6 +22,10 @@ pub(crate) enum Route {
     Detail(String),
     Editor(String),
     SignIn,
+    /// Right after signing in, or later from the account screen.
+    Name {
+        welcome: bool,
+    },
     Account,
     DeleteAccount,
     Health,
@@ -340,7 +344,7 @@ impl App {
     }
 }
 
-/// True while the enclosing layer is on top. Figures pause otherwise.
+/// True while the enclosing layer is on top and at rest. Figures pause otherwise.
 #[derive(Clone, Copy)]
 pub(crate) struct Active(pub Signal<bool>);
 

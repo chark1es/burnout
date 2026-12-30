@@ -66,6 +66,14 @@ export async function guest(page) {
   await visible(button(page, 'Pick another move'));
 }
 
+// A first sign-in asks for a name. Everyone else goes straight to their diary.
+export async function introduce(page, first, last) {
+  await see(page, 'What’s your name?');
+  await top(page).getByLabel('First name').fill(first);
+  await top(page).getByLabel('Last name').fill(last);
+  await tap(page, 'Continue');
+}
+
 export async function start(page) {
   await tap(page, 'Pick another move');
   await see(page, 'Pick a move');

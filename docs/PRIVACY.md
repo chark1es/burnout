@@ -22,6 +22,8 @@ When you ask to sign in or confirm account deletion, we send an 8-digit code to 
 
 Your first successful sign-in creates your account. If you lose access to your mailbox, you lose access to your account once your session ends. The data on your phone stays there. You can export a copy before signing out or clearing the app.
 
+After you sign in we ask for your first and last name. We store what you enter with your account and show it back to you in the app. You can skip this, and change your name later under **You → your account → Name**. We do not send your name to the email or AI services.
+
 For your account we also store an account ID, creation date, session records and hashes of session tokens. The app keeps your sign-in token in protected device storage. The browser uses a secure session cookie. Sessions expire after 30 days of inactivity or 180 days in total, whichever comes first.
 
 Signing in starts sync. This can include entries you made before signing in. The service stores finished workouts, sets, notes, food entries, nutrient values, custom moves, figures and shared settings such as goals. It keeps record IDs and revisions so changes can reach your other devices. An unfinished workout stays on the device. The service uses encrypted connections. Its database contains readable records.
@@ -50,10 +52,10 @@ The Burnout website sets no cookies, has no analytics and loads nothing from oth
 
 ## Export, sign out and delete
 
-- **Export a copy.** Finish any active workout. If you use sync, open **You**, tap your email and choose **Sync now**. Then choose **You → Export and import → Export**. The readable JSON file contains the log on this device, moves, figures and settings. Anyone with the file can read it. You choose the destination. Its provider handles that copy. Import reads only the file you choose.
-- **Remove the local account copy.** Go to **You → your email → Sign out**. Check that sync finished first. Signing out clears the local log and can discard unsent changes. Your account remains on the service.
-- **Revoke every session.** Choose **You → your email → Sign out on all devices** while online. This ends access to the service across devices. It leaves local copies in place, including on this phone.
-- **Delete your account.** While signed in and online, choose **You → your email → Delete account**. Tap **Email me a code**, enter the code from the deletion email and tap **Delete my account**. This permanently removes the account and associated records from the live service and clears the log and recovery copies on this device. If you cannot access the app, contact us at the address above. Never share a code with anyone, including us.
+- **Export a copy.** Finish any active workout. If you use sync, open **You**, tap your name or email and choose **Sync now**. Then choose **You → Export and import → Export**. The readable JSON file contains the log on this device, moves, figures and settings. Anyone with the file can read it. You choose the destination. Its provider handles that copy. Import reads only the file you choose.
+- **Remove the local account copy.** Go to **You → your account → Sign out**. Check that sync finished first. Signing out clears the local log and can discard unsent changes. Your account remains on the service.
+- **Revoke every session.** Choose **You → your account → Sign out on all devices** while online. This ends access to the service across devices. It leaves local copies in place, including on this phone.
+- **Delete your account.** While signed in and online, choose **You → your account → Delete account**. Tap **Email me a code**, enter the code from the deletion email and tap **Delete my account**. This permanently removes the account and associated records from the live service and clears the log and recovery copies on this device. If you cannot access the app, contact us at the address above. Never share a code with anyone, including us.
 - **Clear other copies.** To remove a guest log or data on another device, clear app data or delete the app and its data. Offloading on iOS can leave files behind. Clear site data in a browser. Remove exported files and device backups separately. We cannot remotely erase these copies.
 
 We keep synced records until you remove them or delete the account. After a synced deletion we keep a marker with the record ID and revision so other devices can apply the deletion. It has no diary content and goes away with the account. Earlier database backups may contain deleted records for up to **30 days**. We reapply deletions before restoring a backup to service.

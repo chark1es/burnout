@@ -201,6 +201,48 @@ async fn me(app: &Router, token: &str) -> Reply {
 }
 
 #[tokio::test]
+async fn names_are_optional_private_and_survive_sign_in() {
+    const NAME: &str = "/v1/me/name";
+    let f = Fixture::new(22).await;
+    let app = f.router(|_| {}).await;
+    let (_, mail, token) = f.account(&app).await;
+    let (_, _, other) = f.account(&app).await;
+    let blank = json!({"first":"","last":""});
+    assert_eq!(me(&app, &token).await.expect(200)["user"]["name"], blank);
+    let sam = json!({"first":"  Sam ","last":"de  la Cruz"});
+    call(
+        &app,
+        "POST",
+        NAME,
+        &[("x-burnout-client", "app")],
+        sam.clone(),
+    )
+    .await
+    .expect(401);
+    let user = api(&app, "POST", NAME, &token, sam).await.expect(200);
+    let saved = json!({"first":"Sam","last":"de la Cruz"});
+    assert_eq!((&user["name"], &user["email"]), (&saved, &json!(mail)));
+    for bad in [
+        json!({"first":" ","last":"Cruz"}),
+        json!({"first":"é".repeat(51),"last":""}),
+        json!({"first":"Sam","last":"x".repeat(51)}),
+        json!({"first":"Sam\u{0}","last":""}),
+        json!({"first":"Sam"}),
+    ] {
+        let error = api(&app, "POST", NAME, &token, bad).await.expect(400);
+        assert_eq!(error["error"]["code"], "invalid_request");
+    }
+    // A returning person is recognised, and nobody else's account changed.
+    assert_eq!(f.sign_in(&app, &mail).await["user"]["name"], saved);
+    assert_eq!(me(&app, &other).await.expect(200)["user"]["name"], blank);
+    let mononym = json!({"first":"é".repeat(50),"last":""});
+    let user = api(&app, "POST", NAME, &token, mononym.clone())
+        .await
+        .expect(200);
+    assert_eq!(user["name"], mononym);
+}
+
+#[tokio::test]
 async fn accounts_cookies_rotation_and_expiry() {
     let f = Fixture::new(10).await;
     let app = f.router(|_| {}).await;

@@ -68,7 +68,8 @@
   const sample = async ({method, path, body}) => {
     const wait = ms => new Promise(done => setTimeout(done, ms));
     const reply = (status, body) => ({status, body});
-    const me = {user: {id: "demo", email: "sam@example.com", created_at: "2026-11-02T09:00:00Z"},
+    const name = JSON.parse(sessionStorage.demoName || (demo === "1" ? '{"first":"Sam","last":"Rivera"}' : '{"first":"","last":""}'));
+    const me = {user: {id: "demo", email: "sam@example.com", name, created_at: "2026-11-02T09:00:00Z"},
       entitlements: demo === "1" ? [{feature: "estimates"}] : [], estimates: {used: 3, limit: 40, resets_at: "2026-12-30T00:00:00Z"}};
     if (path === "/v1/config") return reply(200, {min_client: 1, sign_in: true, estimates: true});
     if (path === "/v1/me" && method === "GET") return sessionStorage.demoAccount === "out" || (demo !== "1" && sessionStorage.demoAccount !== "in")
@@ -83,6 +84,11 @@
       await wait(500);
       sessionStorage.demoAccount = "in";
       return reply(200, {user: me.user});
+    }
+    if (path === "/v1/me/name") {
+      await wait(300);
+      sessionStorage.demoName = JSON.stringify(body);
+      return reply(200, {...me.user, name: body});
     }
     if (path.startsWith("/v1/auth/") || path === "/v1/me") { sessionStorage.demoAccount = "out"; return reply(200, {}); }
     if (path.startsWith("/v1/sync")) return method === "GET"
@@ -121,11 +127,14 @@
 
   // Android reports its insets natively. Elsewhere the keyboard is the part of
   // the layout viewport that the visual viewport no longer covers.
+  let covered = null;
   const layout = () => {
     if (android || !window.visualViewport) return;
     const view = window.visualViewport;
     const hidden = view.scale > 1.01 ? 0 : Math.max(0, window.innerHeight - view.height);
-    root.style.setProperty("--keyboard", (hidden > 80 ? hidden : 0) + "px");
+    // Every element inherits this. Writing it again restyles the whole page.
+    const next = (hidden > 80 ? hidden : 0) + "px";
+    if (next !== covered) root.style.setProperty("--keyboard", covered = next);
     if (hidden > 80) window.scrollTo(0, 0);
   };
   const reveal = () => {
@@ -151,14 +160,13 @@
   // --------------------------------------------------------------- gestures
 
   const EDGE = 22;
-  const top = () => document.querySelector(".layer:not([inert]):not(.leaving)");
+  const top = () => document.querySelector(".layer:not(.covered):not(.leaving)");
   const focusTarget = layer => layer?.querySelector(".discard button, .sheet, .pane:not([hidden]), .screen") || layer;
-  // Older WebViews ignore inert. CSS and aria-hidden cover taps and readers.
-  if (!("inert" in HTMLElement.prototype)) {
-    document.addEventListener("focusin", event => {
-      if (event.target.closest("[inert]")) focusTarget(top())?.focus({preventScroll: true});
-    }, true);
-  }
+  // CSS and aria-hidden keep taps and readers out of covered screens.
+  if (!("inert" in HTMLElement.prototype)) root.classList.add("no-inert");
+  document.addEventListener("focusin", event => {
+    if (event.target.closest(".layer.covered,[inert]")) focusTarget(top())?.focus({preventScroll: true});
+  }, true);
   document.addEventListener("keydown", event => {
     if (event.key !== "Tab" || !event.target.closest(".discard")) return;
     const buttons = top().querySelectorAll("button");
@@ -177,7 +185,7 @@
     for (const element of elements) if (element) element.style.transition = reduced.matches ? "none" : `transform ${ms}ms var(--ease), opacity ${ms}ms var(--ease)`;
   };
   const clear = elements => {
-    for (const element of elements) if (element) for (const name of ["transition", "transform", "opacity", "animation", "visibility"]) element.style.removeProperty(name);
+    for (const element of elements) if (element) for (const name of ["transition", "transform", "opacity", "animation"]) element.style.removeProperty(name);
   };
   const track = (g, x, time) => {
     g.points.push([x, time]);
@@ -215,7 +223,6 @@
       g.claimed = true;
       const parts = g.kind === "edge" ? [g.layer, g.under] : [g.panel, g.scrim];
       for (const part of parts) if (part) { part.style.animation = "none"; part.style.transition = "none"; }
-      if (g.under) g.under.style.visibility = "visible";
     }
     if (event.cancelable) event.preventDefault();
     const offset = Math.max(0, along), ratio = Math.min(1, offset / g.size);
@@ -259,7 +266,6 @@
   };
   const cancel = () => { if (gesture?.claimed) { gesture.ratio = 0; gesture.points = [[0, 0], [0, 1]]; finish(); } gesture = null; };
   document.addEventListener("touchstart", begin, {passive: true, capture: true});
-  document.addEventListener("touchmove", move, {passive: false, capture: true});
   document.addEventListener("touchend", finish, {capture: true});
   document.addEventListener("touchcancel", cancel, {capture: true});
 
@@ -267,7 +273,13 @@
 
   window.BurnoutPlatform = {
     native: () => native,
+    android: () => android,
     demo: () => demo || "",
+    // WebKit ignores preventDefault on a listener added during a touch, so
+    // this follows the screens instead of the finger.
+    draggable(on) {
+      document[on ? "addEventListener" : "removeEventListener"]("touchmove", move, {passive: false, capture: true});
+    },
     swiped: () => { const was = swiped; swiped = false; return was; },
     calm: () => reduced.matches,
     id: () => {

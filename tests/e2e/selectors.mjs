@@ -1,7 +1,7 @@
 // Shared DOM contract for Playwright and Android's CDP probes. Prefer
 // accessible names. Only presentation details without roles need CSS.
 export const ui = {
-  layer: '.layer:not(.leaving):not([inert])',
+  layer: '.layer:not(.leaving):not(.covered)',
   layers: '.layer:not(.leaving)',
   pane: '.pane:not([hidden])',
   scrollers: '.pane:not([hidden]),.screen,.sheet-body',
@@ -14,6 +14,8 @@ export const ui = {
   keyboard: 'html.kb',
   email: 'input[type=email]',
   code: 'input[autocomplete="one-time-code"]',
+  digits: '.boxes span',
+  firstName: 'input[autocomplete="given-name"]',
   timer: '[role=timer]',
   alert: '[role=alert],[role=alertdialog]',
   meal: 'textarea[aria-label="What did you eat?"]',

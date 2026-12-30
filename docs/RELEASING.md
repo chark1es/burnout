@@ -164,6 +164,7 @@ Use [Apple’s App Privacy definitions](https://developer.apple.com/app-store/ap
 | Data and purpose | App Store Connect | Play Console |
 | --- | --- | --- |
 | Email, account ID, login and recovery | Email Address and User ID | Personal info → Email address and User IDs. Account management and security. Select **Other** for account creation: an emailed code, no password. |
+| First and last name, optional | Name | Personal info → Name. Optional. App functionality and account management. |
 | Workouts, food diary, nutrients and goals | Fitness and Health | Health and fitness → Fitness info and Health info. App functionality. |
 | Notes, custom moves, figures, saved meal descriptions and preferences | Other User Content | App activity → Other user-generated content. App functionality. |
 | Account-linked daily estimate use to enforce limits | Product Interaction | App activity → App interactions. App functionality and abuse prevention. |

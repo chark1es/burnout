@@ -13,7 +13,7 @@ mod train;
 mod updates;
 use account::Session;
 use backend::{call, focus_screen, id, now, offset, plugin};
-use burnout_anim_ui::{AnimationEditor, FigurePlayer};
+use burnout_anim_ui::{AnimationEditor, FigurePlayer, FigureStill};
 use burnout_api as api;
 use burnout_core::*;
 use leptos::prelude::*;
@@ -21,6 +21,7 @@ use nav::{Active, Entry, Place, Route, Tab};
 use notice::Notice;
 use parts::*;
 use serde_json::{Value, json};
+use std::time::Duration;
 use updates::Check;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::spawn_local;
@@ -305,7 +306,8 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         changed.forget();
     }
     let theme = Memo::new(move |_| app.state.with(|s| s.settings.theme));
-    Effect::new(move |_| {
+    // Every screen change touches the stack. Recolour only when the answer changes.
+    let look = Memo::new(move |_| {
         let dark = match theme.get() {
             Theme::System => phone.get(),
             Theme::Dark => true,
@@ -318,11 +320,23 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
                 .find(|e| !e.leaving && !e.route.sheet())
                 .is_some_and(|e| e.route.panel(tab))
         });
-        backend::theme(
-            if dark { "dark" } else { "light" },
-            if dark || panel { "dark" } else { "light" },
-        );
+        (dark, dark || panel)
     });
+    Effect::new(move |_| {
+        let name = |dark| if dark { "dark" } else { "light" };
+        let (dark, bars) = look.get();
+        backend::theme(name(dark), name(bars));
+    });
+    // Scrolling waits for this page while it may claim a touch, so ask for
+    // that only where something can be dragged away.
+    let draggable = Memo::new(move |_| {
+        app.stack.with(|s| {
+            let mut open = s.iter().rev().filter(|e| !e.leaving);
+            let sheet = open.next().is_some_and(|e| e.route.sheet());
+            sheet || !backend::android() && open.next().is_some()
+        })
+    });
+    Effect::new(move |_| backend::draggable(draggable.get()));
 
     // Capture before the action handler. A fresh error raised by the same
     // click must survive. Tapping plain text or scrolling leaves errors alone.
@@ -387,7 +401,23 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
     let place = app.place(entry.key);
     let sheet = entry.route.sheet();
     let first = entry.key == 0;
-    provide_context(Active(Signal::derive(move || place.get() == Place::Top)));
+    // Figures wait until the screen has stopped sliding.
+    let settled = RwSignal::new(false);
+    Effect::new(move |_| {
+        settled.set(false);
+        if place.get() == Place::Top {
+            let wait = Duration::from_millis(if backend::calm() { 0 } else { 360 });
+            if let Ok(timer) = set_timeout_with_handle(
+                move || {
+                    settled.try_set(true);
+                },
+                wait,
+            ) {
+                on_cleanup(move || timer.clear());
+            }
+        }
+    });
+    provide_context(Active(settled.into()));
     provide_context(entry.guard);
     let title_id = format!("sheet-title-{}", entry.key);
     if sheet {
@@ -403,6 +433,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         Route::Detail(exercise) => view! { <exercises::Detail app exercise/> }.into_any(),
         Route::Editor(exercise) => view! { <exercises::Editor app exercise/> }.into_any(),
         Route::SignIn => view! { <account::SignIn app/> }.into_any(),
+        Route::Name { welcome } => view! { <account::NameScreen app welcome/> }.into_any(),
         Route::Account => view! { <account::Account app/> }.into_any(),
         Route::DeleteAccount => view! { <account::Delete app/> }.into_any(),
         Route::Health => view! { <settings::HealthScreen app/> }.into_any(),
@@ -424,11 +455,14 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
     };
     let under = move || place.get() == Place::Under;
     let leaving = move || place.get() == Place::Leaving;
-    let inert = move || place.get() != Place::Top || app.confirm.get() || app.busy.get();
-    let hidden = move || inert().then_some("true");
+    // Not `inert`, nor anything else that descendants inherit: that restyles
+    // every element on a screen just as it starts to move. Covered screens
+    // carry a shield against taps, and platform.js keeps focus out of them.
+    let covered = move || place.get() != Place::Top || app.confirm.get() || app.busy.get();
+    let hidden = move || covered().then_some("true");
     if sheet {
         view! {
-            <div class="layer sheet-layer" class:leaving=leaving inert=inert aria-hidden=hidden>
+            <div class="layer sheet-layer" class:leaving=leaving class:covered=covered aria-hidden=hidden>
                 <button class="scrim" tabindex="-1" aria-hidden="true" on:click=move |_| app.back()></button>
                 <section class="sheet" role="dialog" aria-modal="true" aria-labelledby=title_id tabindex="-1">{content}</section>
             </div>
@@ -436,7 +470,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         .into_any()
     } else {
         view! {
-            <main class="layer" class:first=first class:under=under class:leaving=leaving inert=inert aria-hidden=hidden>
+            <main class="layer" class:first=first class:under=under class:leaving=leaving class:covered=covered aria-hidden=hidden>
                 {content}
             </main>
         }

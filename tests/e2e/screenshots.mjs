@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { day, theme } from './selectors.mjs';
+import { day, theme, top, ui } from './selectors.mjs';
 import { button, compose, field, guest, layout, see, suite, tap, visible } from './web.mjs';
 
 // Public examples only. Never photograph a real session or the test accounts.
@@ -37,6 +37,9 @@ for (const colorScheme of ['light', 'dark']) {
     await tap(page, 'Email me a code');
     await see(page, 'We sent an 8-digit code to sam@example.com.');
     await shot(page, 'code');
+    await top(page).locator(ui.code).fill('01234567');
+    await see(page, 'What’s your name?');
+    await shot(page, 'name');
   };
   cases['train-' + colorScheme] = async open => {
     const page = await open('?demo=empty', options);
@@ -77,9 +80,9 @@ for (const colorScheme of ['light', 'dark']) {
   cases['account-' + colorScheme] = async open => {
     const page = await open('?demo=1', options);
     await tap(page, 'You');
-    await visible(button(page, /^sam@example\.com/));
+    await visible(button(page, /^Sam Rivera\s*sam@example\.com/));
     await shot(page, 'you');
-    await tap(page, /^sam@example\.com/);
+    await tap(page, /^Sam Rivera\s*sam@example\.com/);
     await visible(button(page, 'Sync now'));
     await shot(page, 'account');
   };

@@ -135,7 +135,39 @@ pub struct Config {
 pub struct User {
     pub id: String,
     pub email: String,
+    /// Always sent, with empty fields until someone gives a name. Missing only
+    /// from a service that predates names, so clients must not ask for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Name>,
     pub created_at: String,
+}
+
+/// Longest first or last name, in characters.
+pub const MAX_NAME: usize = 50;
+
+/// What to call someone. The last name can be empty: not everybody has one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Name {
+    pub first: String,
+    pub last: String,
+}
+impl Name {
+    /// Trim and collapse spaces. None if the first name is missing, or either
+    /// is too long or holds control characters.
+    pub fn tidy(&self) -> Option<Self> {
+        let clean = |text: &str| {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            (text.chars().count() <= MAX_NAME && !text.contains(char::is_control)).then_some(text)
+        };
+        let name = Self {
+            first: clean(&self.first)?,
+            last: clean(&self.last)?,
+        };
+        (!name.first.is_empty()).then_some(name)
+    }
+    pub fn full(&self) -> String {
+        format!("{} {}", self.first, self.last).trim().to_owned()
+    }
 }
 
 /// Ask for a one-time code. The answer is the same whether or not the address has an account.
@@ -246,4 +278,46 @@ pub struct Estimate {
 pub enum EstimateResponse {
     Ok { estimate: Estimate },
     Unclear { question: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(first: &str, last: &str) -> Name {
+        Name {
+            first: first.into(),
+            last: last.into(),
+        }
+    }
+
+    #[test]
+    fn names_are_tidied_but_not_judged() {
+        assert_eq!(
+            name("  Mary  Ann ", " O’Neil-Núñez ").tidy(),
+            Some(name("Mary Ann", "O’Neil-Núñez"))
+        );
+        let mononym = name("Sukarno", " ").tidy().unwrap();
+        assert_eq!(
+            (mononym.last.as_str(), mononym.full().as_str()),
+            ("", "Sukarno")
+        );
+        assert!(name(&"é".repeat(MAX_NAME), "").tidy().is_some());
+        for bad in [
+            name(" ", "Rivera"),
+            name(&"é".repeat(MAX_NAME + 1), ""),
+            name("Sam", &"a".repeat(MAX_NAME + 1)),
+            name("Sam\u{0}", ""),
+        ] {
+            assert_eq!(bad.tidy(), None);
+        }
+    }
+
+    #[test]
+    fn a_service_without_names_is_not_an_unnamed_account() {
+        let old: User =
+            serde_json::from_str(r#"{"id":"1","email":"a@example.org","created_at":"now"}"#)
+                .unwrap();
+        assert_eq!(old.name, None);
+    }
 }
