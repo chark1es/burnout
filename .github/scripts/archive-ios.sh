@@ -77,6 +77,13 @@ xcodebuild -quiet -project burnout-app.xcodeproj -scheme burnout-app_iOS -config
   APP_PROFILE="$(plutil -extract UUID raw "$work/dev.spwnd.burnout.plist")" \
   WIDGET_PROFILE="$(plutil -extract UUID raw "$work/dev.spwnd.burnout.widget.plist")" archive
 app="$work/Burnout.xcarchive/Products/Applications/Burnout.app"
+# App Store Connect requires both descriptions even for read-only HealthKit access.
+for key in NSHealthShareUsageDescription NSHealthUpdateUsageDescription; do
+  if ! plutil -extract "$key" raw -expect string "$app/Info.plist" | grep -q '[^[:space:]]'; then
+    echo "::error::Missing or empty $key in the archived app"
+    exit 1
+  fi
+done
 bash "$GITHUB_WORKSPACE/.github/scripts/check-ios-plugin.sh" "$app/Burnout" Externals/release-iphoneos.map
 codesign --verify --strict "$app/PlugIns/BurnoutWidget.appex"
 codesign --verify --strict "$app"

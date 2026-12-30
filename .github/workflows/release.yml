@@ -3,6 +3,12 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Store builds to run
+        type: choice
+        default: both
+        options: [both, android, ios]
 
 permissions:
   contents: read
@@ -67,6 +73,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with: {release: true}
   android:
+    if: inputs.platform != 'ios'
     needs: [configuration, checks]
     runs-on: ubuntu-24.04
     environment: release
@@ -118,6 +125,7 @@ jobs:
           # set the variable to completed and every build reaches the testers.
           status: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}
   ios:
+    if: inputs.platform != 'android'
     needs: [configuration, checks]
     runs-on: macos-26
     environment: release
