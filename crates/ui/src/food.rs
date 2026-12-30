@@ -205,7 +205,7 @@ fn lookup(app: App, key: String, inline: Option<Line>) {
                     if let Some(line) = live {
                         line.pending.set(None);
                         line.saved.set(Some(entry));
-                        line.dirty.set(false);
+                        line.text_changed.set(false);
                     }
                     app.tap("success");
                 } else {
@@ -432,8 +432,8 @@ fn Waiting(app: App, meal: Meal, line: Line) -> impl IntoView {
         meal.text.clone()
     };
     let by_hand = {
-        let proposed =
-            (!meal.text.trim().is_empty()).then(|| name.chars().take(200).collect::<String>());
+        let proposed = (meal.draft.new || !meal.text.trim().is_empty())
+            .then(|| name.chars().take(200).collect::<String>());
         move |_| {
             detach();
             let Some(mut draft) = app.meals.current(app, &key.get_value()).map(|m| m.draft) else {
@@ -504,7 +504,7 @@ struct Line {
     decoding: RwSignal<Option<String>>,
     pending: RwSignal<Option<String>>,
     saved: RwSignal<Option<FoodEntry>>,
-    dirty: RwSignal<bool>,
+    text_changed: RwSignal<bool>,
     timer: StoredValue<Option<gloo_timers::callback::Timeout>, LocalStorage>,
 }
 
@@ -518,7 +518,7 @@ impl Line {
             decoding: RwSignal::new(None),
             pending: RwSignal::new(None),
             saved: RwSignal::new(None),
-            dirty: RwSignal::new(false),
+            text_changed: RwSignal::new(false),
             timer: StoredValue::new_local(None),
         }
     }
@@ -532,7 +532,7 @@ impl Line {
         self.detailed.set(false);
         self.decoding.set(None);
         self.photo.set(None);
-        self.dirty.set(false);
+        self.text_changed.set(false);
     }
 
     fn invalidate(self, app: App) {
@@ -541,7 +541,6 @@ impl Line {
             app.meals.remove(&key);
             self.pending.set(None);
         }
-        self.dirty.set(true);
     }
 
     fn enqueue(self, app: App, day: &str) -> String {
@@ -583,7 +582,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
         decoding,
         pending,
         saved,
-        dirty,
+        text_changed,
         timer,
     } = line;
     // Android offers the camera only to an input that asks for it.
@@ -604,6 +603,9 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
         decoding.with(Option::is_none)
             && (!text.with(|t| t.trim().is_empty()) || (ai.get() && photo.with(Option::is_some)))
     };
+    // Removing a photo restores the saved reading unless the text also changed.
+    let has_photo = move || decoding.with(Option::is_some) || photo.with(Option::is_some);
+    let dirty = Memo::new(move |_| text_changed.get() || has_photo());
     let complete = move || !dirty.get() && saved.with(Option::is_some);
     let waiting = move || pending.with(Option::is_some);
     let working = move || {
@@ -669,11 +671,11 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
     });
     let changed = move |composing: bool| {
         line.invalidate(app);
+        text_changed.set(true);
         if !ai.get_untracked()
             || !consent.get_untracked()
             || choosing.get_untracked()
-            || decoding.with_untracked(Option::is_some)
-            || photo.with_untracked(Option::is_some)
+            || untrack(has_photo)
             || text.with_untracked(|t| t.trim().is_empty())
         {
             return;
@@ -778,7 +780,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
         <div class="composer table" class:journal=move || ai.get()>
             <div class="chips" role="group" aria-label="Shortcuts" on:pointerdown=move |ev| ev.prevent_default()>
                 <Show when=move || (saved.with(Option::is_some) || waiting())
-                    && decoding.with(Option::is_none) && photo.with(Option::is_none)>
+                    && !has_photo()>
                     <button type="button" class="mode" on:click=move |_| {
                         if untrack(ready) { send() } else { next() }
                     }>{icon("plus")}"Next line"</button>
