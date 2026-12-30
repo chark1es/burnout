@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { day, ui } from './selectors.mjs';
 import { latestCode } from './email.mjs';
 import { proxy } from './proxy.mjs';
-import { addFood, button, compose, food, guest, see, start, state, suite, tap, top, visible } from './web.mjs';
+import { addFood, button, compose, food, guest, introduce, see, start, state, suite, tap, top, visible } from './web.mjs';
 
 const signIn = 'Sign in or create an account';
 const endpoint = '/v1/nutrition/estimate';
@@ -43,9 +43,10 @@ async function sentCode(page, email) {
   return latestCode(email);
 }
 
-async function enter(page, email) {
+async function enter(page, email, known = false) {
   await requestCode(page, email);
   await top(page).locator(ui.code).fill(await sentCode(page, email));
+  if (!known) await introduce(page, 'Test', 'Person');
   await signedIn(page);
 }
 
@@ -99,6 +100,7 @@ async function convergence(open) {
   const code = await sentCode(a, email);
   await a.reload();
   await top(a).locator(ui.code).fill(code);
+  await introduce(a, 'Test', 'Person');
   await signedIn(a);
   const records = (await api(a, '/v1/sync?since=0&limit=500')).data.records;
   for (const kind of ['food', 'workout']) {
@@ -109,7 +111,7 @@ async function convergence(open) {
   await account(a, email);
   await see(a, 'Up to date');
   const b = await open();
-  await enter(b, email);
+  await enter(b, email, true);
   await visible(button(b, 'Log Squat, Last: 10 reps'));
   assert.deepEqual((await state(b)).workouts, initial.workouts);
   await account(b, email);
@@ -161,7 +163,7 @@ async function convergence(open) {
   await see(a, /Everything is saved/);
   await tap(a, 'Sign out');
   await cleared(a);
-  await enter(a, email);
+  await enter(a, email, true);
   const restored = await state(a);
   const order = (x, y) => x.id.localeCompare(y.id);
   for (const key of ['workouts', 'foods', 'exercises', 'animations']) {
@@ -179,7 +181,7 @@ async function isolation(open) {
   await account(a, owner);
   await sync(a);
   const b = await open();
-  await enter(b, owner);
+  await enter(b, owner, true);
   await tap(b, 'Food');
   await visible(food(b, 'Private pudding'));
   await tap(b, 'You');
@@ -230,6 +232,7 @@ async function auth(open) {
     a.waitForRequest(r => r.url().endsWith('/v1/auth/verify')),
     field.fill(code),
   ]);
+  await introduce(a, 'Test', 'Person');
   await visible(button(a, 'Pick another move'));
   await signedIn(a);
   const id = (await api(a, '/v1/me')).data.user.id;
@@ -237,8 +240,10 @@ async function auth(open) {
   const used = await api(b, '/v1/auth/verify', verification.postDataJSON());
   assert.equal(used.status, 422);
   assert.equal(used.data.error.code, 'invalid_code');
-  await enter(b, email);
-  assert.equal((await api(b, '/v1/me')).data.user.id, id);
+  await enter(b, email, true);
+  const { user } = (await api(b, '/v1/me')).data;
+  assert.equal(user.id, id);
+  assert.deepEqual(user.name, { first: 'Test', last: 'Person' });
   await account(a, email);
   await tap(a, 'Delete account');
   await tap(a, 'Email me a code');

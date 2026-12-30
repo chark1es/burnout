@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { backup, deviceSettings, legacy, migrated } from './legacy.mjs';
-import { addFood, button, checkKeyboard, compose, field, food, guest, layout, see, start, state, suite, tap, top, visible } from './web.mjs';
+import { addFood, button, checkKeyboard, compose, field, food, guest, introduce, layout, see, start, state, suite, tap, top, visible } from './web.mjs';
 import { day, meal, send, streak, theme, ui } from './selectors.mjs';
 import { gestures, editor } from './touch.mjs';
 import { checkGraph, contrast, logLayout } from './layout.mjs';
@@ -159,9 +159,45 @@ async function signIn(page) {
   await code.fill('00000000');
   await see(page, 'That code didn’t work. Check it, or send a new one.');
   assert.equal(await code.inputValue(), '');
-  await code.fill('01234567');
-  await visible(button(page, 'Pick another move'));
+  // One box per digit over a single field. A pasted code can hold spaces.
+  const digits = top(page).locator(ui.digits);
+  assert.equal(await digits.count(), 8);
+  await code.click();
+  await page.keyboard.type('0a1');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('2');
+  assert.deepEqual(await digits.allTextContents(), ['0', '1', '2', '', '', '', '', '']);
+  await page.keyboard.press('Backspace');
+  assert.equal(await code.inputValue(), '01');
+  await layout(page, 'code boxes');
+  await code.fill('0123 4567');
+  await see(page, 'What’s your name?');
+  await layout(page, 'name');
   assert.equal(await page.evaluate(() => localStorage.getItem('burnout.pending-code')), null);
+  await tap(page, 'Continue');
+  await see(page, 'Enter your first name.');
+  await introduce(page, '  Sam ', 'Rivera');
+  await visible(button(page, 'Pick another move'));
+  await tap(page, 'You');
+  await tap(page, /^Sam Rivera\s*sam@example\.com/);
+  await tap(page, /^Name\s*Sam Rivera$/);
+  await top(page).getByLabel('Last name').fill('');
+  await page.goBack();
+  await see(page, 'Discard your changes?');
+  await tap(page, 'Keep editing');
+  await tap(page, 'Save');
+  await visible(button(page, /^Name\s*Sam$/));
+}
+
+async function skipName(page) {
+  await top(page).getByLabel('Email').fill('sam@example.com');
+  await tap(page, 'Email me a code');
+  await top(page).locator(ui.code).fill('01234567');
+  await tap(page, 'Skip for now');
+  await visible(button(page, 'Pick another move'));
+  await tap(page, 'You');
+  await tap(page, /^sam@example\.com/);
+  await visible(button(page, /^Name\s*Add$/));
 }
 
 async function diary(page) {
@@ -361,6 +397,7 @@ async function upgrade(page) {
 
 const cases = {
   'sign-in': async open => signIn(await open('?demo=empty')),
+  'skip-name': async open => skipName(await open('?demo=empty')),
   'rest-days': async open => restDays(await open()),
   backups: async open => backups(await open()),
   upgrade: async open => upgrade(await open()),

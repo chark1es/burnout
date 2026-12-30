@@ -31,7 +31,7 @@ Workout, food and animation logic lives in `core` and `anim`. Swift/Kotlin only 
 
 ## Account sessions
 
-The same email form handles first and returning sign-ins. The server sends an 8-digit code through Resend. The UI keeps the email, challenge and deadlines on the requesting device so the form survives a restart. Verification creates the account on first use. Account deletion requires a signed-in request for a separate code and explicit confirmation.
+The same email form handles first and returning sign-ins. The server sends an 8-digit code through Resend. The UI keeps the email, challenge and deadlines on the requesting device so the form survives a restart. Verification creates the account on first use. The app then asks for a first and last name if the account has none. The step can be skipped. Account deletion requires a signed-in request for a separate code and explicit confirmation.
 
 The browser uses a same-origin HttpOnly cookie. On mobile, the Rust host requests and verifies sign-in codes without a bearer token. Requests for deletion codes use the current session. Only successful verification installs a new session in protected storage. The host removes the top-level token from replies before they reach the WebView. Requesting a code leaves the current session and pending requests alone.
 
@@ -118,6 +118,7 @@ pub fn starters() -> Vec<Animation>; // ids "starter-squat", ...
 `anim-ui`:
 ```rust
 #[component] pub fn FigurePlayer(#[prop(into)] animation: Signal<Animation>, #[prop(optional)] playing: Option<Signal<bool>>) -> impl IntoView
+#[component] pub fn FigureStill(animation: Animation) -> impl IntoView // first pose, no playback, for lists
 #[component] pub fn AnimationEditor(initial: Animation, #[prop(into)] on_save: Callback<Animation>, #[prop(into)] on_cancel: Callback<()>) -> impl IntoView
 ```
 

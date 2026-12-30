@@ -224,15 +224,17 @@ pub fn normalize(email: &str) -> Option<String> {
 }
 
 async fn user(tx: &mut Tx, id: Uuid) -> Result<User> {
-    let (email, created): (String, DateTime<Utc>) =
-        sqlx::query_as("SELECT email,created_at FROM accounts WHERE user_id=$1")
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or_else(Error::signed_out)?;
+    let (email, first, last, created): (String, String, String, DateTime<Utc>) = sqlx::query_as(
+        "SELECT email,first_name,last_name,created_at FROM accounts WHERE user_id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(Error::signed_out)?;
     Ok(User {
         id: id.to_string(),
         email,
+        name: Some(Name { first, last }),
         created_at: created.to_rfc3339(),
     })
 }
@@ -264,6 +266,23 @@ pub async fn me(State(app): State<App>, Extension(s): Extension<Session>) -> Res
     };
     tx.commit().await?;
     Ok(Json(response))
+}
+pub async fn name(
+    State(app): State<App>,
+    Extension(s): Extension<Session>,
+    Body(body): Body<Name>,
+) -> Result<Json<User>> {
+    let name = body.tidy().ok_or_else(Error::invalid)?;
+    let mut tx = db::scoped(&app.db, s.id).await?;
+    sqlx::query("UPDATE accounts SET first_name=$2,last_name=$3 WHERE user_id=$1")
+        .bind(s.id)
+        .bind(name.first)
+        .bind(name.last)
+        .execute(&mut *tx)
+        .await?;
+    let user = user(&mut tx, s.id).await?;
+    tx.commit().await?;
+    Ok(Json(user))
 }
 fn cleared(s: &Session) -> Response {
     let mut res = StatusCode::NO_CONTENT.into_response();

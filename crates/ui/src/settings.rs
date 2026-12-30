@@ -22,9 +22,13 @@ fn stepper(app: App) -> impl IntoView {
 pub(super) fn You(app: App) -> impl IntoView {
     let head = move || {
         app.session.with(|s| match s {
-            Session::SignedIn(me) => Some((me.user.email.clone(), true)),
-            Session::Offline => Some(("Signed in".into(), true)),
-            Session::Guest => Some((String::new(), false)),
+            Session::SignedIn(me) => {
+                let name = account::called(&me.user);
+                let email = (name != me.user.email).then(|| me.user.email.clone());
+                Some((name, email, true))
+            }
+            Session::Offline => Some(("Signed in".into(), None, true)),
+            Session::Guest => Some((String::new(), None, false)),
             _ => None,
         })
     };
@@ -35,9 +39,9 @@ pub(super) fn You(app: App) -> impl IntoView {
     };
     view! {
         <h1 class="title">"You"</h1>
-        {move || head().map(|(name, inside)| if inside {
+        {move || head().map(|(name, email, inside)| if inside {
             view! { <div class="rows"><button class="row" on:click=move |_| app.push(Route::Account)>
-                <span>{name}<small role="status">{move || app.sync.status.with(account::sync_text)}</small></span>{icon("next")}</button></div> }.into_any()
+                <span>{name}{email.map(|e| view! { <small>{e}</small> })}<small role="status">{move || app.sync.status.with(account::sync_text)}</small></span>{icon("next")}</button></div> }.into_any()
         } else {
             view! { <button class="btn" on:click=move |_| app.push(Route::SignIn)>"Sign in or create an account"</button>
                 <p class="quiet" style="margin-top:8px">"Keeps your data safe and the same on every device."</p> }.into_any()

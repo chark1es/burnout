@@ -86,9 +86,16 @@ Sam checks their email, returns to Burnout on the same phone and enters the 8-di
   <img src="screenshots/light/code.png" width="320" alt="Enter the code sent to Sam’s email address">
 </picture>
 
+Burnout then asks for Sam’s first and last name. Sam can skip this and add it later from **Account**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/name.png">
+  <img src="screenshots/light/name.png" width="320" alt="Enter a first and last name after signing in">
+</picture>
+
 If the email doesn’t arrive, Sam can check the address, tap **Use a different email** to correct it or wait 30 seconds and tap **Send a new code**.
 
-On another device, Sam uses the same email address and requests a fresh code. Under **You**, tapping the email address opens **Account**. Sam checks for **Up to date** and can tap **Sync now** after reconnecting.
+On another device, Sam uses the same email address and requests a fresh code. Under **You**, tapping the name or email address opens **Account**. Sam checks for **Up to date** and can tap **Sync now** after reconnecting.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/account.png">

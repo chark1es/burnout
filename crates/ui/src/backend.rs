@@ -7,6 +7,11 @@ extern "C" {
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
     pub(crate) fn native() -> bool;
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
+    pub fn android() -> bool;
+    /// Whether a finger may drag the top screen or sheet away.
+    #[wasm_bindgen(js_namespace=BurnoutPlatform)]
+    pub fn draggable(on: bool);
+    #[wasm_bindgen(js_namespace=BurnoutPlatform)]
     fn demo() -> String;
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
     pub fn id() -> String;

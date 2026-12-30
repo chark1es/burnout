@@ -8,7 +8,10 @@
     color: inherit;
     place-items: center;
     overflow: hidden;
+    /* A moving limb must not lay out or repaint the screen around it. */
+    contain: strict;
 }
+.anim-player.live { will-change: transform; }
 
 .anim-player > svg,
 .anim-canvas > svg {

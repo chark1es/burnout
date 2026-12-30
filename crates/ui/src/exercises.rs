@@ -179,7 +179,7 @@ fn still(a: anim::Animation) -> impl IntoView {
     let frame = a.keyframes.get(1).or(a.keyframes.first()).copied();
     let mut a = a;
     a.keyframes = frame.into_iter().collect();
-    view! { <FigurePlayer animation=RwSignal::new(a) playing=Signal::from(false)/> }
+    view! { <FigureStill animation=a/> }
 }
 #[component]
 pub(super) fn Detail(app: App, exercise: String) -> impl IntoView {

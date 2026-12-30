@@ -45,7 +45,7 @@ We may change, limit or stop parts of Burnout. We try to keep the account servic
 
 ## Ending the agreement
 
-You can stop at any time. Delete your account in the app under **You → your email → Delete account**, or contact us. We may suspend or close an account that breaks these terms or puts others at risk. Where we can, we will tell you why and give you a chance to export your data.
+You can stop at any time. Delete your account in the app under **You → your account → Delete account**, or contact us. We may suspend or close an account that breaks these terms or puts others at risk. Where we can, we will tell you why and give you a chance to export your data.
 
 ## Our responsibility
 

@@ -35,7 +35,8 @@ fn schedule(
         }
         if let Some(clock) = window().performance() {
             let now = clock.now();
-            elapsed.update(|t| *t += now - previous);
+            // After a stall, carry on from the last pose instead of leaping ahead.
+            elapsed.update(|t| *t += (now - previous).min(50.));
             schedule(handle, elapsed, now);
         }
     });
