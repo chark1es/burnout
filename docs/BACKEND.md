@@ -1,5 +1,14 @@
 # Burnout server
 
+## Deploy behind Kubeify’s reverse proxy
+
+Use the Git repository as a Compose source and select [compose.kubeify.yaml](../compose.kubeify.yaml). The two services expose their container ports only. Kubeify handles public HTTPS. The standalone [compose.yaml](../compose.yaml) below owns its own host ports.
+
+1. Keep PostgreSQL 17 and the migration job in the same private environment as the stack. Provision the restricted `burnout_app` login as described under [Production](#production). Run `burnout-server migrate` with the owner URL from the matching release before deploying the stack. Keep that URL on the migration job only.
+2. Set `DATABASE_URL` to the runtime login’s connection string. Set `RESEND_API_KEY` and `EMAIL_FROM` for email codes. Store these as runtime secrets. The public hostname defaults to `burnout.spwnd.dev`. Set `DOMAIN` to another hostname without a scheme if needed for link previews.
+3. Route the hostname’s root path to the **web** service on HTTP port **8081**. Caddy serves the website and forwards API, update and health requests to `server:8080`. Leave both host ports unallocated.
+4. Check `/readyz` and `/v1/config` through the public HTTPS hostname before building the mobile apps. An internal health check can pass while the reverse proxy still needs configuration.
+
 ## Run it on a server with Docker Compose
 
 Use a Linux server with Docker Engine, Compose v2, BuildKit, Git, OpenSSL and about 3 GB of RAM or swap for the build. Point a DNS record such as `app.example.org` at the server. Open TCP 80 and 443 to the internet. If you publish an AAAA record, make sure IPv6 reaches this host too.
