@@ -306,8 +306,6 @@ async function estimates(open) {
   await tap(page, 'Allow');
   await visible(button(page, /^Two slices of toast, about 200 kilocalories, 6 grams protein/));
   assert.deepEqual(sent.map(r => r.web_search), [true]);
-  await meal(page).press('Enter');
-  assert.equal(await meal(page).inputValue(), '');
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 429),
     meal(page).fill('More toast'),

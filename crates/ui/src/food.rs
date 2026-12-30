@@ -16,6 +16,9 @@ enum Stage {
     Unclear(String),
     Failed(String, api::ErrorCode),
 }
+const MEAL_CHANGED: &str =
+    "This meal changed or was deleted. Check your diary before editing again.";
+
 /// A meal waiting for an estimate. Lives in the list until it has numbers.
 #[derive(Clone, PartialEq)]
 struct Meal {
@@ -51,7 +54,7 @@ impl Meals {
                 .with_untracked(|s| s.foods.contains(&meal.draft.entry))
         {
             self.remove(key);
-            app.error("This meal changed or was deleted. Check your diary before editing again.");
+            app.error(MEAL_CHANGED);
             return None;
         }
         Some(meal)
@@ -429,13 +432,14 @@ fn Waiting(app: App, meal: Meal, line: Line) -> impl IntoView {
         meal.text.clone()
     };
     let by_hand = {
-        let name = name.clone();
+        let proposed =
+            (!meal.text.trim().is_empty()).then(|| name.chars().take(200).collect::<String>());
         move |_| {
             detach();
             let Some(mut draft) = app.meals.current(app, &key.get_value()).map(|m| m.draft) else {
                 return;
             };
-            draft.proposed_name = Some(name.chars().take(200).collect());
+            draft.proposed_name = proposed.clone();
             app.meals.remove(&key.get_value());
             app.push(Route::Food(draft))
         }
@@ -497,6 +501,7 @@ struct Line {
     detail: RwSignal<String>,
     detailed: RwSignal<bool>,
     photo: RwSignal<Option<String>>,
+    decoding: RwSignal<Option<String>>,
     pending: RwSignal<Option<String>>,
     saved: RwSignal<Option<FoodEntry>>,
     dirty: RwSignal<bool>,
@@ -510,6 +515,7 @@ impl Line {
             detail: RwSignal::new(String::new()),
             detailed: RwSignal::new(false),
             photo: RwSignal::new(None),
+            decoding: RwSignal::new(None),
             pending: RwSignal::new(None),
             saved: RwSignal::new(None),
             dirty: RwSignal::new(false),
@@ -524,6 +530,7 @@ impl Line {
         self.text.set(String::new());
         self.detail.set(String::new());
         self.detailed.set(false);
+        self.decoding.set(None);
         self.photo.set(None);
         self.dirty.set(false);
     }
@@ -573,6 +580,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
         detail,
         detailed,
         photo,
+        decoding,
         pending,
         saved,
         dirty,
@@ -580,7 +588,6 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
     } = line;
     // Android offers the camera only to an input that asks for it.
     let choosing = RwSignal::new(false);
-    let decoding = RwSignal::new(None::<String>);
     let field = NodeRef::<leptos::html::Textarea>::new();
     let active = Memo::new(move |_| {
         app.tab.get() == Tab::Food
@@ -653,6 +660,9 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
         if let Some(entry) = saved.get()
             && !app.state.with(|s| s.foods.contains(&entry))
         {
+            if dirty.get_untracked() {
+                app.error(MEAL_CHANGED);
+            }
             line.invalidate(app);
             line.clear();
         }
@@ -767,8 +777,11 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
     view! {
         <div class="composer table" class:journal=move || ai.get()>
             <div class="chips" role="group" aria-label="Shortcuts" on:pointerdown=move |ev| ev.prevent_default()>
-                <Show when=move || saved.with(Option::is_some) || waiting()>
-                    <button type="button" class="mode" on:click=move |_| next()>{icon("plus")}"Next line"</button>
+                <Show when=move || (saved.with(Option::is_some) || waiting())
+                    && decoding.with(Option::is_none) && photo.with(Option::is_none)>
+                    <button type="button" class="mode" on:click=move |_| {
+                        if untrack(ready) { send() } else { next() }
+                    }>{icon("plus")}"Next line"</button>
                 </Show>
                 <Show when=move || ai.get()>
                     <button type="button" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()

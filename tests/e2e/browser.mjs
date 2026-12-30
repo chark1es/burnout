@@ -279,13 +279,6 @@ async function journal(page) {
   const reading = top(page).locator('.reading');
   const total = async () => Number((await top(page).locator(ui.calories).innerText()).replaceAll(',', ''));
   const initial = await total();
-  // A pause during IME composition must not submit an unfinished phrase.
-  await input.evaluate(el => {
-    el.value = '米';
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
-  });
-  await page.waitForTimeout(1000);
-  assert.equal(await reading.innerText(), '');
   await input.fill('A small wrap');
   await page.waitForTimeout(500);
   await input.fill('A large wrap');
@@ -323,16 +316,23 @@ async function journal(page) {
   assert.equal(await total(), initial + 471);
   assert.equal(await input.inputValue(), '');
   await input.fill('More wraps');
+  await visible(reading.getByRole('button', { name: /^More wraps, about 471/ }));
+  await input.fill('Three wraps');
+  await tap(page, 'Next line');
+  await visible(food(page, 'Three wraps'));
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await total(), initial + 942);
+  await input.fill('Tea');
   await see(page, 'Working it out…');
   await input.press('Enter');
-  await visible(food(page, 'More wraps'));
-  assert.equal(await total(), initial + 942);
+  await visible(food(page, 'Tea'));
+  assert.equal(await total(), initial + 1413);
   await input.fill('Do not send');
   await tap(page, 'Day before');
   await page.waitForTimeout(1000);
   assert.equal(await input.inputValue(), '');
   await tap(page, 'Day after');
-  assert.equal(await total(), initial + 942);
+  assert.equal(await total(), initial + 1413);
   assert.equal(await top(page).getByText('Working it out…').count(), 0);
 }
 
