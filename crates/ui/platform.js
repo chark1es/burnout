@@ -151,7 +151,7 @@
     if (hidden > 80) window.scrollTo(0, 0);
   };
   // The pad grows over the diary. Keep the latest meals above it as it does.
-  let following = 0;
+  let following = 0, pinned = false;
   const follow = () => {
     const pane = document.querySelector(".pane:not([hidden])"), until = performance.now() + 520, turn = ++following;
     const step = () => {
@@ -162,7 +162,10 @@
     };
     step();
   };
-  document.addEventListener("touchstart", () => { following++; }, {passive: true});
+  // Whoever scrolls away to look something up stays there.
+  for (const kind of ["touchmove", "wheel"]) document.addEventListener(kind, ({target}) => {
+    if (!target.closest?.(".composer")) { following++; pinned = false; }
+  }, {passive: true});
   // Losing the caret folds the pad and moves the page. A button must not slip
   // from under the finger that way, so it leaves the caret where it is.
   document.addEventListener("mousedown", event => {
@@ -172,17 +175,28 @@
   });
   const reveal = () => {
     const field = document.activeElement;
-    if (field?.matches(".composer textarea")) return follow();
+    if (field?.matches(".composer textarea")) return pinned && follow();
     if (field?.matches("input,textarea,select")) field.scrollIntoView({block: "nearest", behavior: "auto"});
   };
   window.visualViewport?.addEventListener("resize", () => { layout(); requestAnimationFrame(reveal); });
   window.visualViewport?.addEventListener("scroll", layout);
-  document.addEventListener("focusin", ({target}) => target.matches(".composer textarea") ? follow() : setTimeout(reveal, 280));
+  document.addEventListener("focusin", ({target}) => {
+    if (!target.matches(".composer textarea")) return void setTimeout(reveal, 280);
+    pinned = true;
+    follow();
+  });
   if (!CSS.supports("field-sizing", "content")) {
-    document.addEventListener("input", ({target}) => {
+    const fit = ({target}) => {
       if (!target.matches(".composer textarea")) return;
       target.style.height = "auto";
       if (target.value) target.style.height = target.scrollHeight + "px";
+    };
+    document.addEventListener("input", fit);
+    // The bar and the pad have heights of their own. Measure once it is either.
+    for (const kind of ["focusin", "focusout"]) document.addEventListener(kind, event => {
+      if (!event.target.matches(".composer textarea")) return;
+      event.target.style.height = "";
+      setTimeout(fit, reduced.matches ? 0 : 420, event);
     });
   }
   // One class for "keyboard open", whoever reported it.
@@ -190,7 +204,7 @@
     const open = parseFloat(root.style.getPropertyValue("--keyboard")) > 40;
     if (root.classList.contains("kb") === open) return;
     root.classList.toggle("kb", open);
-    if (open && document.activeElement?.matches(".composer textarea")) follow();
+    if (open && pinned && document.activeElement?.matches(".composer textarea")) follow();
   }).observe(root, {attributes: true, attributeFilter: ["style"]});
 
   // --------------------------------------------------------------- gestures
@@ -474,17 +488,14 @@
         const style = getComputedStyle(el), at = new DOMMatrix(style.transform);
         return {x: at.m41, y: at.m42, o: Number(style.opacity)};
       };
-      const plan = [];
-      for (const el of out.querySelector(".col").children) {
-        // The panel and whatever floats above the dock keep their height.
-        const still = el.matches(".strip,.hero,.composer,.stick,.finder");
-        plan.push([el, now(el), {x: el.matches(".strip") ? 0 : -way * SHIFT, y: still ? 0 : right - left, o: 0}, 0, 150]);
-      }
-      for (const el of into.querySelector(".col").children) {
-        const still = el.matches(".strip,.hero,.composer,.stick,.finder");
-        const begin = {x: el.matches(".strip") ? 0 : way * SHIFT, y: still ? 0 : start - right, o: 0};
-        plan.push([el, fresh ? begin : now(el), {x: 0, y: 0, o: 1}, 90, 260]);
-      }
+      // Each page moves as one piece, or a long list costs a layer per row.
+      const cols = [out, into].map(el => el.querySelector(".col"));
+      const plan = [
+        [cols[0], now(cols[0]), {x: -way * SHIFT, y: right - left, o: 0}, 0, 150],
+        [cols[1], fresh ? {x: way * SHIFT, y: start - right, o: 0} : now(cols[1]), {x: 0, y: 0, o: 1}, 90, 260],
+      ];
+      // A page scrolled to its end stays there while its content is higher up.
+      const tall = [out, into].map(el => el.scrollHeight);
       const panel = into.querySelector(".hero") || out.querySelector(".hero");
       const side = panel && panel.getBoundingClientRect().left - now(panel).x;
       // White words show on the panel alone, never on the page below its foot.
@@ -496,9 +507,16 @@
         last?.cancel();
       };
       const move = ({x, y}) => `translate3d(${x}px,${y}px,0)`;
-      for (const [el, a, b, delay, duration] of plan) {
-        play(el, "transform", move(a), move(b), {duration: MS, easing: ease});
-        play(el, "opacity", a.o, b.o, {duration, delay, easing: "ease-out"});
+      [out, into].forEach((el, i) => el.style.setProperty("--tall", tall[i] + "px"));
+      for (const [col, a, b, delay, duration] of plan) {
+        play(col, "transform", move(a), move(b), {duration: MS, easing: ease});
+        play(col, "opacity", a.o, b.o, {duration, delay, easing: "ease-out"});
+        // The panel and whatever floats above the dock keep their height.
+        for (const el of col.children) {
+          if (!el.matches(".strip,.hero,.composer,.stick,.finder")) continue;
+          const back = ({x, y}) => move({x: el.matches(".strip") ? -x : 0, y: -y});
+          play(el, "transform", back(a), back(b), {duration: MS, easing: ease});
+        }
       }
       const cut = y => `inset(0px -99px ${y}px -99px)`;
       for (const [el, bottom] of cuts) play(el, "clipPath", cut(bottom - start), cut(bottom - right), {duration: MS, easing: ease});
@@ -510,16 +528,16 @@
         play(tide, "transform", `translate3d(0,${start - height}px,0)`, `translate3d(0,${right - height}px,0)`, {duration: MS, easing: ease});
       }
       // Tidy up once the last of it has landed, however slow the phone. A tap
-      // halfway calls off this end and sets its own. Nothing is animated here.
-      tide.rest?.cancel();
-      tide.rest = into.animate([], {duration: MS});
-      tide.rest.onfinish = () => {
+      // halfway replaces this animation, and with it the end it would have had.
+      cols[1].playing.transform.onfinish = () => {
         for (const el of document.querySelectorAll(".pane.sliding")) {
-          for (const part of [...el.querySelector(".col").children, tide]) {
+          const col = el.querySelector(".col");
+          for (const part of [col, ...col.children, tide]) {
             for (const animation of Object.values(part.playing || {})) animation.cancel();
             part.playing = null;
           }
           el.classList.remove("sliding");
+          el.style.removeProperty("--tall");
           el.removeAttribute("aria-hidden");
         }
         tide.classList.remove("on");

@@ -578,7 +578,7 @@ async function slides(page) {
   const settled = async name => {
     await page.waitForTimeout(700);
     assert.equal(await page.locator('.pane.sliding,.tide.on').count(), 0, name + ' never settled');
-    assert.ok(await page.evaluate(() => [...document.querySelectorAll('.pane > .col > *')].every(e =>
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll('.pane > .col, .pane > .col > *')].every(e =>
       !e.playing && getComputedStyle(e).opacity === '1' && getComputedStyle(e).clipPath === 'none')), name + ' left something behind');
   };
   // Growing, shrinking, away altogether and back.
@@ -596,6 +596,77 @@ async function slides(page) {
   flows({ before: back.seen[0].foot, seen: back.seen }, 'Turning back');
   await settled('Turning back');
   await visible(meal(page));
+  // A page left at its end is still there when it comes back.
+  await button(page, 'Activity').click();
+  await settled('Activity');
+  const pane = top(page).locator(ui.pane);
+  const end = await pane.evaluate(el => { el.scrollTop = 1e6; return el.scrollTop; });
+  assert.ok(end > 100, 'Activity is too short to scroll');
+  await button(page, 'You').click();
+  await settled('You');
+  assert.ok(await page.evaluate(async end => {
+    [...document.querySelectorAll('nav.tabs button')].find(b => b.textContent.trim() === 'Activity').click();
+    for (let i = 0; i < 20; i++) {
+      await new Promise(requestAnimationFrame);
+      if (Math.abs(document.querySelector('.pane:not([hidden])').scrollTop - end) > 1) return false;
+    }
+    return true;
+  }, end), 'The page scrolled while it moved');
+  await settled('Activity again');
+}
+
+// The bar grows into a pad and shrinks back, rather than changing at once.
+async function unfold(page) {
+  await tap(page, 'Food');
+  await page.waitForTimeout(700);
+  const heights = act => page.evaluate(async act => {
+    const box = document.querySelector('.composer textarea'), form = box.closest('form'), seen = [form.offsetHeight];
+    box[act]();
+    for (let i = 0; i < 40; i++) { await new Promise(requestAnimationFrame); seen.push(form.offsetHeight); }
+    return seen;
+  }, act);
+  const grown = await heights('focus'), [bar, pad] = [grown[0], grown.at(-1)];
+  assert.ok(pad > bar + 80, 'The pad did not open');
+  assert.ok(new Set(grown.filter(h => h > bar + 2 && h < pad - 2)).size > 3, 'The pad snapped open: ' + grown);
+  const folded = await heights('blur');
+  assert.equal(folded.at(-1), bar);
+  assert.ok(new Set(folded.filter(h => h > bar + 2 && h < pad - 2)).size > 3, 'The pad snapped shut: ' + folded);
+}
+
+// Buttons work at the first tap while the pad is open, though it folds.
+async function firstTap(page) {
+  await tap(page, 'Food');
+  const pad = meal(page), form = pad.locator('xpath=ancestor::form');
+  const bar = await form.evaluate(el => el.offsetHeight);
+  await pad.click();
+  await food(page, 'Greek yoghurt, honey').click({ delay: 100 });
+  await see(page, 'Edit food');
+  await tap(page, 'Close');
+  await pad.click();
+  await button(page, 'Add a photo').click({ delay: 100 });
+  const chosen = page.waitForEvent('filechooser');
+  await top(page).locator('label.file').filter({ hasText: 'Choose photo' }).click({ delay: 100 });
+  await chosen;
+  await button(page, 'Add a photo').click();
+  // Engines that cannot size a text box to its words measure it instead.
+  await page.addInitScript(() => {
+    const supports = CSS.supports.bind(CSS);
+    CSS.supports = (...query) => query[0] !== 'field-sizing' && supports(...query);
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style');
+      style.textContent = '.composer textarea { field-sizing: fixed !important; }';
+      document.head.append(style);
+    });
+  });
+  await page.reload();
+  await tap(page, 'Food');
+  await pad.fill('2 eggs');
+  await page.waitForTimeout(50);
+  assert.ok(await form.evaluate(el => el.offsetHeight) > bar + 80);
+  await pad.blur();
+  await page.waitForFunction(bar => document.querySelector('.composer form').offsetHeight === bar, bar);
+  await pad.fill(Array(12).fill('Chicken').join('\n'));
+  await layout(page, 'long text without field-sizing');
 }
 
 // Nothing may be parked over the page when animations are off.
@@ -999,6 +1070,8 @@ const cases = {
   journal: async open => journal(await open('?demo=1', {width: 320, height: 568})),
   estimates: async open => estimates(await open('?demo=1')),
   photos: async open => photos(await open('?demo=1')),
+  unfold: async open => unfold(await open('?demo=1', { motion: true })),
+  'first-tap': async open => firstTap(await open('?demo=1')),
   moments: async open => { const page = await open('?demo=empty', { motion: true }); await guest(page); await moments(page); },
   calm: async open => calm(await open('?demo=1')),
   slides: async open => slides(await open('?demo=1', { motion: true })),

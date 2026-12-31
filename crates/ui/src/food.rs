@@ -972,7 +972,14 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
                         send()
                     }></textarea>
                 <button class="icon send" aria-label=move || if ai.get() { "Estimate" } else { "Next" } disabled=move || !ready()>{icon("up")}</button>
-                {move || room().map(|n| view! { <small class="room tnum" role="status">{format!("{n} left")}</small> })}
+                {move || room().map(|n| view! { <small class="room tnum" aria-hidden="true">{format!("{n} left")}</small> })}
+                // Said aloud twice on the way, not at every letter.
+                <span class="heard" role="status">{move || match room() {
+                    None => "",
+                    Some(0) => "The pad is full",
+                    Some(1..=20) => "20 characters left",
+                    Some(_) => "60 characters left",
+                }}</span>
             </form>
             <Show when=move || detailed.get() && ai.get()>
                 <label class="field gap-3"><span>"More detail"</span><input type="text" maxlength="600"

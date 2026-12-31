@@ -104,8 +104,8 @@
   }
 }
 
-/* Lets the lines on the pad fade in. Without it they are simply there. */
-@property --rule { syntax: "<color>"; inherits: false; initial-value: transparent; }
+/* Set on a page as it moves. Inherited, it would restyle everything on it. */
+@property --tall { syntax: "<length>"; inherits: false; initial-value: 0px; }
 
 /* -------------------------------------------------------------- base */
 *, *::before, *::after { box-sizing: border-box; }
@@ -280,6 +280,7 @@ svg.i {
    keeps `hidden`, so readers, taps and tests already see the new tab alone. */
 .pane.sliding, .pane.sliding[hidden] { display: block !important; }
 .pane.sliding[hidden] { pointer-events: none; }
+.pane.sliding::after { content: ""; position: absolute; top: 0; left: 0; width: 1px; height: var(--tall); visibility: hidden; pointer-events: none; }
 @keyframes enter { from { opacity: 0; transform: translate3d(var(--way, 0),var(--rise, 0),0); } }
 @keyframes fade { from { opacity: 0; } }
 
@@ -632,7 +633,7 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .composer textarea {
   display: block; width: calc(100% - 68px); min-height: 48px; max-height: 126px; margin: 0 0 0 16px; padding: 13px 4px;
   resize: none; line-height: 1.3; field-sizing: content; outline: none; border-radius: 0; scrollbar-width: none;
-  transition: width var(--slow) var(--ease), min-height var(--slow) var(--ease), margin var(--slow) var(--ease), padding var(--slow) var(--ease), line-height var(--slow) var(--ease), --rule var(--slow);
+  transition: width var(--slow) var(--ease), min-height var(--slow) var(--ease), margin var(--slow) var(--ease), padding var(--slow) var(--ease), line-height var(--slow) var(--ease);
 }
 .composer .snap + textarea { width: calc(100% - 100px); margin-left: 48px; }
 .composer form > .icon { position: absolute; bottom: 4px; } .composer .snap { left: 4px; } .composer .send { right: 4px; }
@@ -642,11 +643,13 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .composer form:focus-within { border-radius: 26px; box-shadow: 0 14px 34px rgb(0 0 0 / .13), 0 0 0 1.5px var(--accent); }
 .composer form:focus-within::before, .composer form:focus-within .room { opacity: 1; }
 .composer form:focus-within textarea {
-  --rule: var(--track); --free: calc(100vh - var(--keyboard));
+  --free: calc(100vh - var(--keyboard));
   width: calc(100% - 28px); min-height: min(6 * var(--line), .28 * var(--free)); max-height: calc(.4 * var(--free));
   margin: 22px 14px 54px; padding-block: 0; line-height: 1.7647;
-  background: repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) calc(var(--line) - 1px) var(--line)) local;
+  background: repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--track) calc(var(--line) - 1px) var(--line)) local;
 }
+/* A phone on its side has room for the pad alone. */
+@media (max-height: 460px) { .kb .composer .chips { display: none; } }
 /* A photo or more detail shares what a small phone has left with the pad. */
 @media (max-height: 700px) {
   .kb .composer.full .chips { display: none; }
