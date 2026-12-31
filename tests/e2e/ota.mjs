@@ -26,7 +26,10 @@ async function checkInterface(name, version) {
   const page = await attach();
   try {
     await page.see(/Continue without an account|Pick another move/);
-    if ((await page.text()).includes('Continue without')) await page.tap(/^Continue without/);
+    if ((await page.text()).includes('Continue without')) {
+      await page.tap(/^Continue without/);
+      await page.tap(/^Skip for now$/);
+    }
     await page.tap(/^You$/);
     await page.tap(/^Updates and about/);
     await until('Interface ' + version, () => page.evaluate(({ selector, version }) => {

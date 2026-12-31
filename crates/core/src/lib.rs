@@ -11,6 +11,8 @@ macro_rules! choices {
  }
 }
 mod backup;
+mod body;
+pub use body::*;
 mod food;
 pub use food::*;
 mod library;
@@ -46,6 +48,9 @@ pub struct Settings {
     pub kcal_target: Option<u32>,
     pub protein_target_mg: Option<u32>,
     pub unit: Unit,
+    /// None follows the weight unit, as before the two could differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_unit: Option<HeightUnit>,
     pub streak_rest_days: u8,
     pub default_rest_secs: u32,
     pub haptics: bool,
@@ -56,6 +61,12 @@ pub struct Settings {
     /// Permission for automatic estimates and web search. Older manual-submit consent does not cover this.
     #[serde(default)]
     pub journal_consent: bool,
+    /// Permission to send a rough location with a meal logged today.
+    #[serde(default)]
+    pub share_location: bool,
+    /// Missing means not told, never deleted: older versions leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Body>,
     pub auto_update: bool,
 }
 impl Default for Settings {
@@ -66,6 +77,7 @@ impl Default for Settings {
             kcal_target: None,
             protein_target_mg: None,
             unit: Unit::Kg,
+            height_unit: None,
             // Muscles need recovery. Two days off never cost a beginner the streak.
             streak_rest_days: 2,
             default_rest_secs: 90,
@@ -75,6 +87,8 @@ impl Default for Settings {
             onboarded: false,
             health_enabled: false,
             journal_consent: false,
+            share_location: false,
+            body: None,
             auto_update: true,
         }
     }
@@ -83,9 +97,18 @@ choices!(Theme, System, Light, Dark);
 choices!(FoodMode, Estimate, Manual);
 choices!(FoodSource, Manual, Estimate);
 choices!(Unit, Kg, Lb);
+choices!(HeightUnit, Cm, Ft);
 choices!(WeekStart, Monday, Sunday);
 choices!(Kind, Machine, FreeWeight, Bodyweight, Cardio);
 choices!(Measure, Reps, Seconds);
+impl Settings {
+    pub fn height_unit(&self) -> HeightUnit {
+        self.height_unit.unwrap_or(match self.unit {
+            Unit::Kg => HeightUnit::Cm,
+            Unit::Lb => HeightUnit::Ft,
+        })
+    }
+}
 pub type ExerciseKind = Kind;
 impl Unit {
     pub fn label(self) -> &'static str {
@@ -190,7 +213,7 @@ pub fn local_day(ms: i64, offset: i32) -> Result<String, String> {
 }
 impl Default for AppState {
     fn default() -> Self {
-        let animations = anim::starters();
+        let animations = library::saved();
         Self {
             schema_version: SCHEMA_VERSION,
             settings: Settings::default(),

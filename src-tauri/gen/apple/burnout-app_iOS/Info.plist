@@ -25,7 +25,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Show heart rate, resting heart rate, active calories and workout time alongside your logged sets. Burnout only reads these on this device.</string>
+	<string>Show heart rate, resting heart rate, active calories, workout time and steps alongside your logged sets and under Activity. Burnout only reads these on this device.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Burnout reads Apple Health data to show workout metrics alongside your sets. It does not write or change data in Apple Health.</string>
 	<key>UILaunchStoryboardName</key>
@@ -48,6 +48,10 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 	</array>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>When you request a meal estimate, Burnout sends your rough location, to about a kilometre, to OpenRouter and its AI provider to recognize local dishes and restaurants. It is never saved.</string>
+	<key>NSLocationDefaultAccuracyReduced</key>
+	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Take a meal photo. When you request an estimate, Burnout sends it to OpenRouter and its AI provider to estimate nutrients.</string>
 </dict>

@@ -10,6 +10,7 @@ fn main() {
         "share_file",
         "pick_file",
         "photo_read",
+        "location_read",
         "haptic",
     ])
     .android_path("android")

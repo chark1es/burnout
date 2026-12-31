@@ -28,6 +28,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         use serde_json::{Value, json};
         let result = match invoke.message.command() {
             "health_status" | "health_request" => json!({"status": "unavailable"}),
+            "location_read" => json!({"status":"unavailable"}),
             "health_read" => json!({"samples":[]}),
             "timer_schedule" => json!({"scheduled":false}),
             "share_file" => json!({"shared":false}),

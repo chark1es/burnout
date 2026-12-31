@@ -224,16 +224,7 @@ pub fn seed(motions: &[anim::Animation]) -> Vec<Exercise> {
     entries
         .into_iter()
         .map(|(id, name, kind, measure, muscles, tip)| {
-            let starter = match id {
-                "curl" => "biceps-curl",
-                "pushup" => "push-up",
-                other => other,
-            };
-            let motion = format!("starter-{starter}");
-            let animation_id = motions
-                .iter()
-                .find(|a| a.id == motion)
-                .map(|a| a.id.clone());
+            let motion = motion(id);
             Exercise {
                 id: id.into(),
                 name: name.into(),
@@ -242,10 +233,56 @@ pub fn seed(motions: &[anim::Animation]) -> Vec<Exercise> {
                 muscles: muscles.into(),
                 tip: tip.into(),
                 rest_secs: None,
-                animation_id,
+                animation_id: motions.iter().any(|a| a.id == motion).then_some(motion),
                 custom: false,
                 archived: false,
             }
         })
         .collect()
+}
+
+/// The built-in movement that shows an exercise from this list.
+fn motion(exercise: &str) -> String {
+    let id = match exercise {
+        "curl" => "biceps-curl",
+        "pushup" => "push-up",
+        other => other,
+    };
+    format!("starter-{id}")
+}
+
+/// The movements a new diary is saved with. It stays at the first twelve: a
+/// phone that has yet to sync recognises its untouched exercises by comparing
+/// them with these, and linking more of them would pass for an edit. The app
+/// finds all others by exercise, see [`AppState::movement`].
+pub fn saved() -> Vec<anim::Animation> {
+    const FIRST: [&str; 12] = [
+        "squat",
+        "push-up",
+        "shoulder-press",
+        "biceps-curl",
+        "lat-pulldown",
+        "bent-over-row",
+        "chest-press",
+        "bench-press",
+        "seated-row",
+        "plank",
+        "lunge",
+        "deadlift",
+    ];
+    let first = |a: &anim::Animation| FIRST.iter().any(|id| a.id == format!("starter-{id}"));
+    anim::starters().into_iter().filter(first).collect()
+}
+
+impl AppState {
+    /// How an exercise looks: as someone adjusted it, or as the app shows it.
+    /// Built-in movements come from the app, not from the diary, so everyone
+    /// has the current ones however long ago they started.
+    pub fn movement(&self, x: &Exercise) -> Option<&anim::Animation> {
+        match &x.animation_id {
+            Some(id) => anim::starter(id).or_else(|| self.animations.iter().find(|a| a.id == *id)),
+            None if !x.custom => anim::starter(&motion(&x.id)),
+            None => None,
+        }
+    }
 }

@@ -1,6 +1,6 @@
 # Burnout privacy policy
 
-Effective December 29, 2026
+Effective December 31, 2026
 
 - **Operator** — chark1es, also doing business as spwnd
 - **Privacy and deletion requests** — support@spwnd.dev
@@ -26,21 +26,23 @@ After you sign in we ask for your first and last name. We store what you enter w
 
 For your account we also store an account ID, creation date, session records and hashes of session tokens. The app keeps your sign-in token in protected device storage. The browser uses a secure session cookie. Sessions expire after 30 days of inactivity or 180 days in total, whichever comes first.
 
-Signing in starts sync. This can include entries you made before signing in. The service stores finished workouts, sets, notes, food entries, nutrient values, custom moves, figures and shared settings such as goals. It keeps record IDs and revisions so changes can reach your other devices. An unfinished workout stays on the device. The service uses encrypted connections. Its database contains readable records.
+Signing in starts sync. This can include entries you made before signing in. The service stores finished workouts, sets, notes, food entries, nutrient values, custom moves, figures and shared settings such as goals. If you enter them, those settings include your height, birth year, sex, activity level and weight history. Burnout uses these only to suggest daily targets and draw your weight. It keeps record IDs and revisions so changes can reach your other devices. An unfinished workout stays on the device. The service uses encrypted connections. Its database contains readable records.
 
 ## Meal estimates
 
-Manual entry works without sending anything to an AI provider. If you have access, Burnout asks for your permission before the first estimate. You can withdraw it under **You**. With permission, estimate mode sends your meal text, extra details and language to our service when you pause typing or submit a line. A pause can send an unfinished meal. You must submit a photo explicitly. A follow-up answer can resend the meal and photo. The app re-encodes the photo before upload. Our service creates a fresh JPEG without the original file metadata. Words and faces visible in a picture can still identify you.
+Manual entry works without sending anything to an AI provider. If you have access, Burnout asks for your permission before the first estimate. You can withdraw it under **You**. With permission, estimate mode sends your meal text, extra details and language to our service when you pause typing or submit a line. A pause can send an unfinished meal. You must submit a photo explicitly. A follow-up answer can resend the meal, photo and rough location. The app re-encodes the photo before upload. Our service creates a fresh JPEG without the original file metadata. Words and faces visible in a picture can still identify you.
 
-We send those inputs to **OpenRouter and the AI model provider it routes the request to** to estimate nutrients or ask for clarification. We request zero-retention routing and disallow data collection for training. We send no account identifier, email field, saved history or readings from your health app to the model services. For branded or unfamiliar foods the model can also send a search query through OpenRouter to **Parallel**. We ask the model to use only public food and serving information. Parallel’s own retention policy applies to searches. Keep identifying details out of the text and picture. Processing may take place outside our hosting region.
+**Location is off until you turn it on.** Burnout explains it first, then your phone or browser asks. While it is on, a meal you log for the current day is sent with your location rounded to a hundredth of a degree, about a kilometre. The rounding happens on your device, so our service never receives the exact position. It helps the model recognize local dishes and restaurants. Burnout reads it once when you turn this on and then only for an estimate, never in the background. Neither the app nor our service stores it, and it is not part of the diary. Turn it off beside the meal box, under **You** or in your device settings.
 
-Our service keeps no photo or separate copy of the estimate request text. A successful estimate automatically adds or updates a diary entry. Its name and details can include words you typed, your answers and the model’s assumptions. That entry syncs like a manual entry. You can edit or delete it. The photo is never part of the diary.
+We send those inputs to **OpenRouter and the AI model provider it routes the request to** to estimate nutrients or ask for clarification. We request zero-retention routing and disallow data collection for training. We send no account identifier, email field, saved history or readings from your health app to the model services. For branded or unfamiliar foods the model can also send a search query through OpenRouter to **Parallel**. We ask the model to use only public food and serving information. For a local restaurant the search can name the city or country, never coordinates. Parallel’s own retention policy applies to searches. Keep identifying details out of the text and picture. Processing may take place outside our hosting region.
+
+Our service keeps no photo, location or separate copy of the estimate request text. A successful estimate automatically adds or updates a diary entry. The model tidies your wording into a short name and the entry keeps what you typed. Its name and details can include words you typed, your answers and the model’s assumptions. That entry syncs like a manual entry. You can edit or delete it. The photo is never part of the diary.
 
 We store your access to estimates and count successful requests, including clarification questions, to enforce a daily limit. The service keeps a random request ID and day for each use. Routine cleanup removes usage records older than the previous UTC day.
 
 ## Apple Health and Health Connect
 
-With your permission, Burnout reads heart rate, resting heart rate, active calories and workout sessions to show alongside a workout. These readings never leave your device through Burnout. We never save, sync or export them, send them for estimates or write to either health service. This is separate from the workout and food information you enter yourself.
+With your permission, Burnout reads heart rate, resting heart rate, active calories, steps and workout sessions to show alongside a workout and under **Activity**. These readings never leave your device through Burnout. We never save, sync or export them, send them for estimates or write to either health service. This is separate from the workout and food information you enter yourself.
 
 You can switch this feature off in Burnout or revoke access in Apple Health or Health Connect. Deleting a Burnout account does not affect the original health records.
 

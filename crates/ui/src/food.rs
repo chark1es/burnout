@@ -36,15 +36,19 @@ pub(crate) struct Meals {
     list: RwSignal<Vec<Meal>>,
     /// The entry whose numbers just arrived.
     landed: RwSignal<Option<String>>,
+    /// The last rough location and when it was read. Forgotten on exit.
+    place: StoredValue<Option<(i64, api::Area)>>,
 }
 impl Meals {
     pub(crate) fn new() -> Self {
         Self {
             list: RwSignal::new(vec![]),
             landed: RwSignal::new(None),
+            place: StoredValue::new(None),
         }
     }
     pub(crate) fn clear(self) {
+        self.place.set_value(None);
         self.list.set(vec![])
     }
     // Check both before spending quota and after a reply. A retry cannot
@@ -109,18 +113,15 @@ fn warmth(ms: i64) -> usize {
     const AT: [i64; 8] = [0, 900, 2_400, 4_500, 8_000, 13_000, 20_000, 30_000];
     AT.iter().filter(|at| ms >= **at).count().max(1)
 }
-/// Which square lights when: across the columns first, because no single
-/// number is finished before the others.
-const COLUMNS: [&[usize]; 4] = [&[0, 4, 8], &[1, 5], &[2, 6], &[3, 7]];
+/// One more than ever lights up: only the numbers themselves are the end.
+const SQUARES: usize = 9;
 /// The squares at the moment the numbers take their place, burning out.
 fn embers() -> impl IntoView {
     view! {
-        <em class="embers" aria-hidden="true">
-            {COLUMNS.map(|cells| view! { <s>{cells.iter().map(|_| view! { <i></i> }).collect_view()}</s> }).collect_view()}
-        </em>
+        <em class="embers" aria-hidden="true">{(0..SQUARES).map(|_| view! { <i></i> }).collect_view()}</em>
     }
 }
-/// Squares that fill the columns where the numbers will land.
+/// Squares that fill up where the numbers will land.
 fn cooking(app: App, since: i64, photo: bool, status: bool) -> impl IntoView {
     let lit = Memo::new(move |_| warmth((app.clock.get() - since).max(0)));
     let label = Memo::new(move |_| match waited(app, since) {
@@ -132,10 +133,10 @@ fn cooking(app: App, since: i64, photo: bool, status: bool) -> impl IntoView {
     view! {
         <div class="cooking">
             <div class="cells" aria-hidden="true">
-                {COLUMNS.map(|cells| view! { <span>{cells.iter().map(|&i| view! {
+                {(0..SQUARES).map(|i| view! {
                     <i class:on=move || i < lit.get() class:hot=move || i + 2 < lit.get() class:next=move || i == lit.get()
                         style=format!("--late:{}ms", i * 90)></i>
-                }).collect_view()}</span> }).collect_view()}
+                }).collect_view()}
             </div>
             <small role=status.then_some("status")>{label}</small>
         </div>
@@ -203,18 +204,85 @@ fn estimate(app: App, prepare: Prepare) {
     lookup(app, key, None);
 }
 
+/// How long a location still describes the same meal.
+const NEARBY_MS: i64 = 15 * 60_000;
+
+fn read_area(reply: &Value) -> Option<api::Area> {
+    let part = |key: &str| i16::try_from(reply[key].as_i64()?).ok();
+    Some(api::Area {
+        lat: part("lat")?,
+        lon: part("lon")?,
+    })
+    .filter(|a| a.valid())
+}
+
+/// Only with permission, and only for today: yesterday's dinner was probably
+/// eaten somewhere else. A meal never waits long or fails for this.
+async fn area(app: App, day: &str) -> Option<api::Area> {
+    let allowed = || app.state.with_untracked(|s| s.settings.share_location);
+    if !allowed() || day != app.date.get_untracked() {
+        return None;
+    }
+    if let Some((at, area)) = app.meals.place.get_value()
+        && (0..NEARBY_MS).contains(&(now() - at))
+    {
+        return Some(area);
+    }
+    let reply = plugin("location_read", json!({"ask":false})).await.ok()?;
+    // Someone may have switched it off while the phone was looking.
+    if !allowed() {
+        return None;
+    }
+    if reply["status"] == "denied" {
+        app.preferences(|s| s.share_location = false);
+        app.error("Location access is off, so meals are sent without it.");
+        return None;
+    }
+    let area = read_area(&reply)?;
+    app.meals.place.set_value(Some((now(), area)));
+    Some(area)
+}
+
+pub(super) fn toggle_location(app: App) {
+    if app.state.with_untracked(|s| s.settings.share_location) {
+        app.meals.place.set_value(None);
+        app.preferences(|s| s.share_location = false);
+        app.tap("tap");
+    } else {
+        app.push(Route::Location)
+    }
+}
+
+/// The diary shows the tidied name. The person's own words stay underneath
+/// whenever tidying changed them.
+fn wording(typed: &str, tidied: &str) -> (String, Option<String>) {
+    let (typed, tidied) = (typed.trim(), tidied.trim());
+    let name = if tidied.is_empty() { typed } else { tidied };
+    let changed = !typed.is_empty() && name.to_lowercase() != typed.to_lowercase();
+    (
+        name.chars().take(200).collect(),
+        changed.then(|| format!("You wrote: {typed}")),
+    )
+}
+
 fn lookup(app: App, key: String, inline: Option<Line>) {
     let Some(meal) = app.meals.current(app, &key) else {
         return;
     };
     app.meals.set(&key, Stage::Working);
     spawn_local(async move {
+        let area = area(app, &meal.draft.entry.day).await;
+        // Removed or changed before anything was sent.
+        if app.meals.current(app, &key).is_none() {
+            return;
+        }
         let body = api::EstimateRequest {
             text: meal.text.clone(),
             detail: Some(meal.detail.clone()).filter(|d| !d.trim().is_empty()),
             image: meal.photo.clone(),
             locale: backend::locale(),
             web_search: true,
+            area,
         };
         let reply =
             backend::request::<api::EstimateResponse>("POST", "/v1/nutrition/estimate", &body)
@@ -230,20 +298,10 @@ fn lookup(app: App, key: String, inline: Option<Line>) {
         match reply {
             Ok(api::EstimateResponse::Ok { estimate: e }) => {
                 let mut entry = meal.draft.entry.clone();
-                let typed = meal.text.trim();
-                entry.name = if typed.is_empty() {
-                    e.name
-                } else {
-                    typed.chars().take(200).collect()
-                };
-                // Keep the full description in the sheet when it exceeds the name limit.
-                let description = if typed.chars().count() > 200 {
-                    typed
-                } else {
-                    ""
-                };
+                let (name, original) = wording(&meal.text, &e.name);
+                entry.name = name;
                 entry.detail = [
-                    description.to_owned(),
+                    original.unwrap_or_default(),
                     meal.detail.trim().to_owned(),
                     e.assumptions.join(". "),
                 ]
@@ -310,10 +368,64 @@ fn lookup(app: App, key: String, inline: Option<Line>) {
     });
 }
 
+/// The day on screen. None follows today across midnight.
+pub(crate) type Chosen = RwSignal<Option<String>>;
+
+fn day_name(app: App, day: &str) -> String {
+    let today = app.date.get();
+    let yesterday = today
+        .parse::<NaiveDate>()
+        .map(|t| (t - Days::new(1)).to_string())
+        .unwrap_or_default();
+    if day == today {
+        "Today".into()
+    } else if day == yesterday {
+        "Yesterday".into()
+    } else {
+        short_day(day)
+    }
+}
+
+/// The last two weeks, opened from beside the meal box.
+#[component]
+pub(super) fn PickDay(app: App, chosen: Chosen) -> impl IntoView {
+    let today = app.date.get_untracked();
+    let shown = chosen.get_untracked().unwrap_or_else(|| today.clone());
+    let first = today.parse::<NaiveDate>().unwrap_or(NaiveDate::MIN);
+    let days = app.state.with_untracked(|s| {
+        (0..14)
+            .filter_map(|i| first.checked_sub_days(Days::new(i)))
+            .map(|d| {
+                let day = d.to_string();
+                let kcal = s.food_totals(&day).kcal;
+                (day, kcal)
+            })
+            .collect::<Vec<_>>()
+    });
+    view! {
+        <SheetHead app title="Which day?"/>
+        <div class="sheet-body"><div class="rows">
+            {days.into_iter().map(|(day, kcal)| {
+                let current = day == shown;
+                let name = untrack(|| day_name(app, &day));
+                let next = (day != today).then(|| day.clone());
+                view! {
+                    <button class="row" aria-current=current.then_some("date") on:click=move |_| {
+                        chosen.set(next.clone());
+                        app.tap("tap");
+                        app.back()
+                    }><span>{name}</span><span class="end tnum">{if kcal == 0 { "–".into() } else { format!("{} kcal", thousands(kcal)) }}</span>
+                        {current.then(|| icon("check"))}</button>
+                }
+            }).collect_view()}
+        </div></div>
+    }
+}
+
 #[component]
 pub(super) fn Food(app: App) -> impl IntoView {
     // None follows today across midnight.
-    let chosen = RwSignal::new(None::<String>);
+    let chosen: Chosen = RwSignal::new(None);
     let day = Memo::new(move |_| chosen.get().unwrap_or_else(|| app.date.get()));
     // Rows of another day come in from the side that day is on.
     let (way, turn) = (RwSignal::new(0), Bump::new());
@@ -339,22 +451,7 @@ pub(super) fn Food(app: App) -> impl IntoView {
         })));
     };
     let is_today = move || day.get() == app.date.get();
-    let title = move || {
-        let d = day.get();
-        let yesterday = app
-            .date
-            .get()
-            .parse::<NaiveDate>()
-            .map(|t| (t - Days::new(1)).to_string())
-            .unwrap_or_default();
-        if is_today() {
-            "Today".into()
-        } else if d == yesterday {
-            "Yesterday".into()
-        } else {
-            short_day(&d)
-        }
-    };
+    let title = move || day_name(app, &day.get());
     let total = Memo::new(move |_| app.state.with(|s| s.food_totals(&day.get())));
     let Active(front) = expect_context::<Active>();
     let seen = held(total, front);
@@ -411,20 +508,17 @@ pub(super) fn Food(app: App) -> impl IntoView {
             })}
             <div class="macros">
                 <span><b>{macro_of(|n| n.protein_mg)}</b>{move || match app.state.with(|s| s.settings.protein_target_mg) {
-                    Some(t) => format!(" of {} protein", grams(t)),
-                    None => " protein".into(),
+                    Some(t) => format!("of {} g protein", grams(t)),
+                    None => "protein".into(),
                 }}</span>
-                <span><b>{macro_of(|n| n.carbs_mg)}</b>" carbs"</span>
-                <span><b>{macro_of(|n| n.fat_mg)}</b>" fat"</span>
+                <span><b>{macro_of(|n| n.carbs_mg)}</b>"carbs"</span>
+                <span><b>{macro_of(|n| n.fat_mg)}</b>"fat"</span>
             </div>
         </section>
-        <div class="foods table" class:journal=move || ai.get() style=("--way", move || format!("{}px", way.get()))>
-            <Show when=move || ai.get() || !empty() fallback=move || view! {
+        <div class="foods" class:journal=move || ai.get() style=("--way", move || format!("{}px", way.get()))>
+            <Show when=empty>
                 <div class="empty"><h2>{move || if is_today() { "Nothing eaten yet" } else { "Nothing logged" }}</h2>
                     <p>"Type a meal below, like “porridge with banana”. The totals add themselves up."</p></div>
-            }>
-                <div class="heads" aria-hidden="true"><span>{move || if ai.get() { "Food" } else { "" }}</span><span>"kcal"</span>
-                    <span title="Protein">"P"</span><span title="Carbs">"C"</span><span title="Fat">"F"</span></div>
             </Show>
             <For each=move || {
                     let day = day.get();
@@ -442,7 +536,7 @@ pub(super) fn Food(app: App) -> impl IntoView {
                 <Waiting app meal line/>
             </For>
         </div>
-        <Composer app day line ai/>
+        <Composer app day line ai chosen/>
     }
 }
 
@@ -460,21 +554,23 @@ fn spoken(entry: &FoodEntry) -> String {
     )
 }
 
-fn numbers(entry: &FoodEntry) -> impl IntoView + use<> {
+/// The energy, and the grams in words. The sheet has the exact values.
+fn numbers(entry: &FoodEntry) -> (impl IntoView + use<>, impl IntoView + use<>) {
     let about = entry.source == FoodSource::Estimate && !entry.edited;
     let n = entry.nutrition;
-    // Whole grams in the table; the sheet has the exact values.
-    let whole = |mg: u32| ((mg + 500) / 1000).to_string();
-    view! {
-            <b>{about.then_some("≈")}{thousands(n.kcal)}</b>
-            <span>{whole(n.protein_mg)}</span><span>{whole(n.carbs_mg)}</span><span>{whole(n.fat_mg)}</span>
-    }
+    let whole = |mg: u32, what: &str| format!("{} g {what}", (mg + 500) / 1000);
+    (
+        view! { <b class="energy">{about.then_some("≈")}{thousands(n.kcal)}<small>"kcal"</small></b> },
+        view! {
+            <span class="grams"><span>{whole(n.protein_mg, "protein")}</span><span>{whole(n.carbs_mg, "carbs")}</span><span>{whole(n.fat_mg, "fat")}</span></span>
+        },
+    )
 }
 
 #[component]
 fn Row(app: App, entry: FoodEntry) -> impl IntoView {
     let spoken = spoken(&entry);
-    let values = numbers(&entry);
+    let (energy, grams) = numbers(&entry);
     let name = entry.name.clone();
     let landed = app
         .meals
@@ -488,8 +584,8 @@ fn Row(app: App, entry: FoodEntry) -> impl IntoView {
     };
     view! {
         <button class="row food" class:landed=landed class:fresh=fresh aria-label=spoken on:click=move |_| app.push(Route::Food(draft.clone()))>
-            <span class="name">{name}</span>
-            <span class="nums">{values}</span>
+            <span class="what"><span class="name">{name}</span>{grams}</span>
+            {energy}
             {fresh.get_untracked().then(embers)}
         </button>
     }
@@ -684,7 +780,13 @@ impl Line {
 }
 
 #[component]
-fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl IntoView {
+fn Composer(
+    app: App,
+    day: Memo<String>,
+    line: Line,
+    ai: Memo<bool>,
+    chosen: Chosen,
+) -> impl IntoView {
     let Line {
         text,
         detail,
@@ -710,6 +812,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
             })
     });
     let consent = Memo::new(move |_| app.state.with(|s| s.settings.journal_consent));
+    let located = Memo::new(move |_| app.state.with(|s| s.settings.share_location));
     let ready = move || {
         decoding.with(Option::is_none)
             && (!text.with(|t| t.trim().is_empty()) || (ai.get() && photo.with(Option::is_some)))
@@ -911,7 +1014,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
         }
     };
     view! {
-        <div class="composer table" class:journal=move || ai.get()>
+        <div class="composer" class:journal=move || ai.get()>
             <div class="chips" role="group" aria-label="Shortcuts" on:pointerdown=move |ev| ev.prevent_default()>
                 <Show when=move || (saved.with(Option::is_some) || waiting())
                     && !has_photo()>
@@ -922,9 +1025,11 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                 <Show when=move || slow.get()>
                     <button type="button" on:click=move |_| line.invalidate(app)>"Stop"</button>
                 </Show>
+                <button type="button" class="day" on:click=move |_| { timer.set_value(None); app.push(Route::PickDay(chosen)) }>
+                    {icon("calendar")}{move || day_name(app, &day.get())}</button>
                 <Show when=move || ai.get()>
-                    <button type="button" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()
-                        on:click=move |_| { timer.set_value(None); choosing.update(|c| *c = !*c) }>{icon("camera")}</button>
+                    <button type="button" aria-label="Use my location" aria-pressed=move || located.get().to_string()
+                        on:click=move |_| { timer.set_value(None); toggle_location(app) }>{icon("pin")}"Location"</button>
                 </Show>
                 <button type="button" class="mode" on:click=toggle>{move || if ai.get() { "Enter myself" } else { "Estimate for me" }}</button>
                 <Show when=move || ai.get() && ready() && !detailed.get()>
@@ -974,6 +1079,10 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                 <small class="quiet">{format!("Editing meal · {} kcal saved", thousands(entry.nutrition.kcal))}</small>
             })}
             <form class:working=move || phase.get() == 1 on:submit=move |ev| { ev.prevent_default(); send() }>
+                <Show when=move || ai.get()>
+                    <button type="button" class="icon snap" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()
+                        on:click=move |_| { timer.set_value(None); choosing.update(|c| *c = !*c) }>{icon("camera")}</button>
+                </Show>
                 <textarea node_ref=field rows="1" maxlength="400" enterkeyhint="next"
                     aria-label="What did you eat?" placeholder="What did you eat?"
                     prop:value=move || text.get()
@@ -985,16 +1094,16 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                         ev.prevent_default();
                         send()
                     }></textarea>
-                <div class="reading" aria-live="polite">
+                <div class="reading" class:wide=move || matches!(phase.get(), 1 | 2) aria-live="polite">
                     {move || if phase.get() == 2 {
                         saved.get().map(|entry| {
                             let label = spoken(&entry);
-                            let values = numbers(&entry);
+                            let (energy, grams) = numbers(&entry);
                             view! {
                                 <button type="button" class="values" aria-label=label on:click=move |_| {
                                     line.clear();
                                     app.push(Route::Food(Draft { entry: entry.clone(), new: false, proposed_name: None }));
-                                }>{values}{(!backend::calm()).then(embers)}</button>
+                                }>{energy}{grams}{(!backend::calm()).then(embers)}</button>
                             }
                         }).into_any()
                     } else if phase.get() == 1 {
@@ -1286,7 +1395,9 @@ pub(super) fn Targets(app: App, day: String) -> impl IntoView {
         <div class="sheet-body">
             {(!also.is_empty()).then(|| view! { <div class="more" aria-label="Also counted">{also.into_iter().map(|(k, v)| view! { <span>{k}</span><b>{v}</b> }).collect_view()}</div> })}
             <h2 class="label gap-3">"Daily targets, if you want them"</h2>
-            <form class="form gap-2" on:submit=save>
+            <div class="rows"><button class="row" on:click=move |_| app.replace(Route::Plan { welcome: false })>
+                <span>"Suggest them for me"<small>"From your height, weight and goal"</small></span>{icon("next")}</button></div>
+            <form class="form gap-3" on:submit=save>
                 <div class="pair">
                     <label class="field"><span>"Calories"</span><span class="with-unit"><input type="text" inputmode="numeric" maxlength="6"
                         prop:value=move || kcal.get() on:input=move |ev| kcal.set(event_target_value(&ev))/><em>"kcal"</em></span></label>
@@ -1306,7 +1417,7 @@ pub(super) fn Consent(app: App, prepare: Option<Prepare>) -> impl IntoView {
     view! {
         <SheetHead app title="Allow automatic estimates?"/>
         <div class="sheet-body">
-            <p>"In estimate mode, Burnout sends the meal and details to OpenRouter and its AI provider when you pause typing or press Enter. Photos go only when you submit. Results save to your diary automatically."</p>
+            <p>"In estimate mode, Burnout sends the meal and details to OpenRouter and its AI provider when you pause typing or press Enter. Photos go only when you submit, and your rough location only if you turn it on. The AI tidies your wording for the diary and keeps the original underneath. Results save to your diary automatically."</p>
             <p class="gap-3">"We request zero retention for the model. For branded or unfamiliar foods, the model may send a search query to Parallel, which has its own retention policy. Leave out personal details."</p>
             <p class="quiet" style="margin:10px 0 18px">"Each estimate or question counts toward your daily limit, even if you keep typing after a pause. Turn this off under You or enter meals manually."</p>
             <div class="stack">
@@ -1322,6 +1433,53 @@ pub(super) fn Consent(app: App, prepare: Option<Prepare>) -> impl IntoView {
                     app.preferences(|s| s.food_mode = FoodMode::Manual);
                     app.back()
                 }>"Enter it myself"</button>
+                <button class="quiet-btn" on:click=move |_| app.push(Route::Privacy)>"Privacy policy"</button>
+            </div>
+        </div>
+    }
+}
+
+/// Says what a location is for before the phone asks for it.
+#[component]
+pub(super) fn LocationSheet(app: App) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let allow = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            let reply = plugin("location_read", json!({"ask":true})).await;
+            // Closed while the phone was still asking or looking.
+            if busy.try_set(false).is_some() {
+                return;
+            }
+            match reply {
+                Err(message) => app.error(message),
+                Ok(reply) if reply["status"] == "denied" => app.error(
+                    "Location access is off for Burnout. Allow it in your device settings first.",
+                ),
+                Ok(reply) => match read_area(&reply) {
+                    Some(area) => {
+                        app.meals.place.set_value(Some((now(), area)));
+                        app.preferences(|s| s.share_location = true);
+                        app.tap("success");
+                        app.back()
+                    }
+                    None => app.error("Couldn’t find your location. Check that it’s turned on."),
+                },
+            }
+        });
+    };
+    view! {
+        <SheetHead app title="Use your location?"/>
+        <div class="sheet-body">
+            <p>"Knowing roughly where you eat helps tell a local dish or restaurant from a similar one somewhere else."</p>
+            <p class="gap-3">"Meals you log for today are then sent with your location to about a kilometre, never your exact position. It goes to OpenRouter and its AI provider with the meal. A search for a local restaurant can name the city. Burnout doesn’t save it."</p>
+            <p class="quiet" style="margin:10px 0 18px">"Turn it off again here or under You."</p>
+            <div class="stack">
+                <button class="btn" aria-busy=move || busy.get().to_string() disabled=move || busy.get() on:click=allow>"Use my location"</button>
+                <button class="btn soft" on:click=move |_| app.back()>"Not now"</button>
                 <button class="quiet-btn" on:click=move |_| app.push(Route::Privacy)>"Privacy policy"</button>
             </div>
         </div>
@@ -1363,9 +1521,41 @@ mod tests {
         assert_eq!((steps[0], steps[59]), (1, 8));
         // Never more than eleven seconds without a change before the last one.
         assert!((0..20).all(|s| steps[s] < steps[s + 11]), "{steps:?}");
-        let mut order = COLUMNS.concat();
-        order.sort_unstable();
-        assert_eq!(order, (0..9).collect::<Vec<_>>());
+        assert!(steps[59] < SQUARES);
+    }
+
+    #[test]
+    fn tidied_names_keep_the_original_words() {
+        assert_eq!(
+            wording(" i had 2 eggs n toast ", "2 eggs, toast"),
+            (
+                "2 eggs, toast".into(),
+                Some("You wrote: i had 2 eggs n toast".into())
+            )
+        );
+        assert_eq!(wording("big mac", "Big Mac"), ("Big Mac".into(), None));
+        assert_eq!(wording("", "Chicken wrap"), ("Chicken wrap".into(), None));
+        assert_eq!(wording("Tea", " "), ("Tea".into(), None));
+        assert_eq!(wording(&"é".repeat(400), "").0.chars().count(), 200);
+    }
+
+    #[test]
+    fn only_a_rough_location_is_read() {
+        assert_eq!(
+            read_area(&json!({"status":"ok","lat":4552,"lon":-12268})),
+            Some(api::Area {
+                lat: 4552,
+                lon: -12268
+            })
+        );
+        for bad in [
+            json!({"status":"unavailable"}),
+            json!({"lat":45.52,"lon":-122.68}),
+            json!({"lat":9001,"lon":0}),
+            json!({"lat":0,"lon":70000}),
+        ] {
+            assert_eq!(read_area(&bad), None, "{bad}");
+        }
     }
 
     #[test]

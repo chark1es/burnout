@@ -63,6 +63,22 @@ Scale: 13 / 15 / 17 / 19 / 24 / 30 / 52 / 76, as `--note` to `--figure`. Space: 
 
 Theme follows the phone, with an override under You.
 
+**Tabs** lie side by side in the order of the dock. A tap moves both pages as one strip, in step with the highlight, and a tap halfway carries on from wherever they are (`slide` in platform.js). The page being left is already `hidden` for readers, taps and tests.
+
+**Dock**: the five tabs sit in a capsule that floats over the page, icons only, with their names for screen readers. One highlight slides to the choice. It rests on the safe area, never in it. `--dock` is all the room it takes, and it is zero while the keyboard is open.
+
+**Reach**: what people do often sits in the lower half. Moves and the picker have their search beside a round filter button above the dock. The same button on Activity picks the period and the parts to show. Food opens another day from beside the meal box, and the questions put Skip next to Continue. The browser suite checks the positions.
+
+**Spacing**: rounded surfaces stay `--gap` (12 px) apart, and controls stay out of the safe areas. `layout()` in the browser suite fails on either.
+
+**Units**: weight and height each have one setting under You. Screens read them and never keep their own. Only the first questions on a new phone also offer them.
+
+**Charts** (Activity): one hue. Each chart answers a question of its own, so no two look alike: a climbing line on the panel for sets, over a dotted one for the days before, bars that light up near the target for calories, a split bar for where they came from, a curve for weight, rings for today. Scales sit on the right with a round top and half, dates below. A chart is a slider: touch, drag or arrow keys turn its headline into that position, so nothing pops up over the data. **See all numbers** gives the same values as a table. Averages leave out today, which still has meals to come. Activity has no cards: its parts lie on the page, set apart by space and a heading. One highlight leads at the size of a headline, the weight lifted, or the time without any, and three stand behind it. Each has a drawing made from the data: plates on a bar, an ordinary workout as part of an hour, steps for new bests, and the last seven days as graph squares. They count up once. Today’s readings are a quieter row with rings.
+
+**Diary** (Food): a meal takes two lines, its name with the grams in words, and the energy at the edge. No table and no abbreviated headings. The box to type in rests above the dock like the search in Moves, and the answer opens a second line inside it.
+
+**Questions** (targets): one per screen, answered with large choices or a ruler that also takes typing. An untouched ruler counts as no answer.
+
 **Streak**: up to two rest days between workouts by default (owner's decision); under You people can choose 0, 1 or 2. Train says "Log a set today" only on the last day before the streak would end.
 
 ## Ownership
@@ -121,7 +137,7 @@ The base path is `/v1`. Requests and replies use JSON. Client revision 3 uses `X
 | `DELETE /me` | Signed in, `{ challenge, code }` from the deletion flow -> account and associated records deleted (204) |
 | `GET /sync?since=<cursor>&limit=` | `{ generation, records: [Record], cursor, more }` |
 | `POST /sync` | `{ changes: [Change] }` (max 500) -> `{ results: [PushResult], cursor }` |
-| `POST /nutrition/estimate` | `{ text, detail?, image? (data URL, max 2 MB, jpeg/png/webp), locale, web_search? (default false) }` -> see below |
+| `POST /nutrition/estimate` | `{ text, detail?, image? (data URL, max 2 MB, jpeg/png/webp), locale, web_search? (default false), area? }`. `area` is `{ lat, lon }` in whole hundredths of a degree -> see below |
 
 The requesting device keeps the random challenge. Enter the 8-digit code as a string, including any leading zeroes. Each challenge allows five attempts and expires after 10 minutes. Successful verification consumes the code and invalidates other outstanding codes for the address. The app offers a resend after 30 seconds. Delivery limits are 5 per address in 15 minutes, 10 per address per hour and 20 per IP per hour.
 
@@ -155,8 +171,14 @@ A layered stack: every screen stays mounted under the one above it, so going bac
 
 Poses are still saved as side views in the version 1 data format, so old and custom figures need no migration. `anim::space` lifts a pose into space when it is drawn: shoulders and hips gain width, bent joints open outwards, and the offset that side views use to hint at depth is taken out. That offset is one value per animation (`Lineup`), so moving one foot never moves the other. A camera in a three-quarter view then projects it in perspective.
 
-`anim-ui::draw` paints tapered, shaded limbs from back to front as SVG paths. SVG keeps one renderer for thumbnails, the player and the editor, takes its colours from CSS on every surface, and needs no graphics library. A budget of 44 paths is updated once per frame, only while the figure is in view, and at half rate while a pose is held. Limbs keep a fixed order instead of being sorted by depth, because sorting flickers as they pass. Lists paint a few pictures per frame and remember them.
+A pose may also open its arms or legs to the side (`open`) and tip its feet (`toes`), which a side view cannot hold. Raises, flies and hip abduction need the first, heel raises and foot plates the second. Moves that open to the side are seen from closer to the front.
 
-The player breathes, drifts and turns when dragged sideways. In the editor the viewpoint stays still and each dot follows the finger through the projection. The public website keeps its flat line figures.
+`anim-ui::draw` paints one flat body from back to front as SVG paths. Everything near shares one tone and grows out of its neighbour without a seam. The far side takes a softer tone. A slim gap opens only where a limb crosses the body, and tapers to nothing at its root, so no part looks laid on top. Never give a limb its own outline or highlight: that is what made the figure look assembled. Equipment is quiet, and only what is being moved carries the accent, down to the plates that rise in a stack.
+
+SVG keeps one renderer for thumbnails, the player and the editor, takes its colours from CSS on every surface, and needs no graphics library. A budget of 64 paths is updated once per frame, only while the figure is in view, and at half rate while a pose is held. Limbs keep a fixed order instead of being sorted by depth, because sorting flickers as they pass. Lists paint a few pictures per frame and remember them. A thumbnail frames the person and lets a tall machine run off the edge.
+
+Every built-in exercise has its own movement, and every machine its own drawing (`Rig`). Walking and cycling keep an even pace instead of easing into each pose.
+
+The player breathes, drifts and turns when dragged sideways, up to where the near side stays near. In the editor the viewpoint stays still and each dot follows the finger through the projection. The public website keeps its flat line figures.
 
 The realistic mesh figure stays on the [backlog](BACKLOG.md).

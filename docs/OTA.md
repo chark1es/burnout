@@ -4,7 +4,7 @@
 
 ## Host compatibility
 
-The current app embeds **host API 3** and requires **data schema 2**. These numbers are independent of the app version and the service’s `/v1/` HTTP routes. Host API 2 added the account and sync bridge. Host API 3 adds emailed codes and crash-safe imports. Schema 2 adds the food diary and new preferences. The [publish workflow](../.github/workflows/ota.yml) reads both numbers from the source it publishes. A version 1 host needs a store upgrade to migrate its data and gain the new commands.
+The current app embeds **host API 4** and requires **data schema 2**. These numbers are independent of the app version and the service’s `/v1/` HTTP routes. Host API 2 added the account and sync bridge. Host API 3 adds emailed codes and crash-safe imports. Host API 4 adds the rough location and step readings. Schema 2 adds the food diary and new preferences. The [publish workflow](../.github/workflows/ota.yml) reads both numbers from the source it publishes. A version 1 host needs a store upgrade to migrate its data and gain the new commands.
 
 The account origin `BURNOUT_API_URL` is compiled into each native host. An OTA bundle cannot add an origin to an offline build or change the trusted service. Keep the service compatible with supported hosts. A server maintenance deployment with unchanged client behavior goes through the [backend rollout](BACKEND.md#production) and needs no UI bundle.
 
@@ -47,7 +47,7 @@ To package locally without uploading, first build the release UI as in the READM
 
 ```sh
 cargo run --locked -p burnout-ota-tool -- pack "$HOME/burnout-signing/ota.key" \
-  crates/ui/dist artifacts/ota 1.0.1 3 2 \
+  crates/ui/dist artifacts/ota 1.0.1 4 2 \
   https://api.example.org/updates/bundle-1.0.1.zip "Clearer calendar labels"
 ```
 

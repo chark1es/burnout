@@ -98,7 +98,7 @@ pub async fn push(
     let mut results = Vec::with_capacity(checked.len());
     let mut conflict_bytes = 0;
     for (kind, id, base, data) in checked {
-        let data = match data {
+        let mut data = match data {
             Ok(value) => value,
             Err(reason) => {
                 results.push(PushResult::Rejected { kind, id, reason });
@@ -119,6 +119,9 @@ pub async fn push(
         let mut old_bytes = 0;
         if let Some((rev, previous, bytes)) = old {
             old_bytes = i64::from(bytes);
+            if let (Kind::Settings, Some(data), Some(previous)) = (kind, &mut data, &previous) {
+                burnout_core::sync::keep_details(data, previous);
+            }
             // An identical replay (including deletion) is a successful no-op,
             // even when the previous response was lost.
             if data == previous {

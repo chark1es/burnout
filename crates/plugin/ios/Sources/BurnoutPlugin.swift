@@ -8,6 +8,7 @@ import WebKit
 private struct Credential: Codable { let token: String? }
 
 private struct Snapshot: Decodable { let snapshot: String }
+private struct PlaceRequest: Decodable { let ask: Bool? }
 private struct Feedback: Decodable { let kind: String }
 private struct Reminder: Decodable {
     let atMs: Int64
@@ -39,6 +40,8 @@ final class BurnoutPlugin: Plugin {
     lazy var health = HKHealthStore.isHealthDataAvailable() ? HKHealthStore() : nil
     private let credentials = DispatchQueue(label: "dev.spwnd.burnout.keychain", qos: .userInitiated)
     @MainActor lazy var sheets = FileSheets()
+    // Main queue only, like the sheets.
+    lazy var place = Place()
     private let notifications = UNUserNotificationCenter.current()
     private let restID = "dev.spwnd.burnout.rest"
     private var revision = UUID()
@@ -169,6 +172,11 @@ final class BurnoutPlugin: Plugin {
                 if opened { invoke.resolve() } else { invoke.reject("Could not open Settings.") }
             }
         }
+    }
+
+    @objc func locationRead(_ invoke: Invoke) {
+        let ask = (try? invoke.parseArgs(PlaceRequest.self))?.ask ?? false
+        DispatchQueue.main.async { self.place.read(invoke, ask: ask) }
     }
 
     @objc func widgetUpdate(_ invoke: Invoke) throws {

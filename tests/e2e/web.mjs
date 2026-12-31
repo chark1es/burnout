@@ -30,11 +30,48 @@ export async function layout(page, name) {
       .map(a => a.finished));
     const failures = [];
     for (const el of [document.documentElement, root, ...root.querySelectorAll(scrollers)]) {
-      if (el.scrollWidth > el.clientWidth + 1) failures.push([el.className, el.scrollWidth, el.clientWidth]);
+      if (el.scrollWidth > el.clientWidth + 1) failures.push(['wider than the screen', el.className, el.scrollWidth, el.clientWidth]);
     }
+    const shown = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    const called = el => `${el.className || el.tagName} "${(el.ariaLabel || el.innerText || '').replace(/\s+/g, ' ').slice(0, 30)}"`;
+
+    // Rounded surfaces need air between them. Bars that float over the page
+    // are compared among themselves only.
+    const floating = '.stick,.composer,.finder,.tabs';
+    const cards = [...root.querySelectorAll('*')].filter(el => {
+      const style = getComputedStyle(el), box = el.getBoundingClientRect();
+      return parseFloat(style.borderTopLeftRadius) >= 12 && !/^rgba\(.*, 0\)$/.test(style.backgroundColor)
+        && box.width > 40 && box.height > 30 && shown(el) && !el.closest('.seg button,.chips,.graph,.boxes,.scrim');
+    });
+    for (const a of cards) for (const b of cards) {
+      if (a.contains(b) || b.contains(a) || a.closest(floating) !== b.closest(floating)) continue;
+      const [p, q] = [a.getBoundingClientRect(), b.getBoundingClientRect()];
+      const beside = Math.min(p.right, q.right) - Math.max(p.left, q.left) > 20;
+      const gap = q.top - p.bottom;
+      if (beside && gap > -2 && gap < 9.5) failures.push(['stuck together', called(a), called(b), gap]);
+    }
+
+    // Controls stay clear of the clock and the home indicator, however far
+    // the page is scrolled.
+    const inset = side => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-' + side)) || 0;
+    const [ceiling, floor] = [inset('top'), innerHeight - inset('bottom')];
+    const scroller = root.querySelector(scrollers);
+    const controls = [...root.querySelectorAll('button,input,textarea,summary')].filter(el => shown(el) && !el.matches('.scrim,.file input'));
+    const before = scroller?.scrollTop ?? 0;
+    const open = document.documentElement.classList.contains('kb');
+    for (const [edge, to] of [['clock', 0], ['home indicator', 1e6]]) {
+      if (scroller) scroller.scrollTop = to;
+      for (const el of controls) {
+        const box = el.getBoundingClientRect();
+        if (edge === 'clock' ? box.top < ceiling - 1 && box.bottom > 0 : !open && box.bottom > floor + 1 && box.top < innerHeight) {
+          failures.push(['under the ' + edge, called(el)]);
+        }
+      }
+    }
+    if (scroller) scroller.scrollTop = before;
     return failures;
   }, ui.scrollers);
-  assert.deepEqual(failures, [], name + ' horizontal overflow');
+  assert.deepEqual(failures, [], name);
 }
 
 export async function checkKeyboard(page) {
@@ -61,9 +98,22 @@ export async function addFood(page, name, calories) {
   await visible(food(page, name));
 }
 
+// Everyone new is asked for their body and goal. Most tests are not about that.
+export async function skipPlan(page) {
+  await see(page, 'What’s your goal?');
+  await tap(page, 'Skip for now');
+  await visible(button(page, 'Pick another move'));
+}
+
 export async function guest(page) {
   await tap(page, 'Continue without an account');
-  await visible(button(page, 'Pick another move'));
+  await skipPlan(page);
+}
+
+// Builds without an account service open with this button instead.
+export async function begin(page) {
+  await tap(page, 'Get started');
+  await skipPlan(page);
 }
 
 // A first sign-in asks for a name. Everyone else goes straight to their diary.
@@ -100,6 +150,13 @@ export async function suite(cases, origin = null, audit = null) {
         });
         pages.push(page);
         page.setDefaultTimeout(10000);
+        // Headless Chromium has no notch. Give every page the insets of a phone,
+        // so nothing can pass by sitting under the clock.
+        await page.addInitScript(([top, bottom]) => addEventListener('DOMContentLoaded', () => {
+          const style = document.createElement('style');
+          style.textContent = `:root { --safe-top: ${top}px; --safe-bottom: ${bottom}px; }`;
+          document.head.append(style);
+        }), height === 568 ? [20, 0] : [59, 34]);
         page.on('pageerror', e => errors.push(e.stack || e.message));
         page.on('crash', () => errors.push('Renderer crashed'));
         page.on('console', m => {

@@ -26,6 +26,9 @@ impl Local {
 pub struct SyncState {
     pub user_id: String,
     pub cursor: i64,
+    /// Which record fields the app understood when it pulled `known`.
+    #[serde(default)]
+    pub fields: u32,
     #[serde(default)]
     pub generation: String,
     #[serde(default)]
@@ -44,6 +47,9 @@ pub struct SyncState {
 }
 
 choices!(Prefer, Phone, Account);
+
+/// Raise when records gain fields, so an updated app reads them once more.
+const FIELDS: u32 = 1;
 
 impl SyncState {
     pub fn reset(&mut self, prefer: Prefer) {
@@ -81,6 +87,22 @@ impl SyncState {
     /// Run before choosing the first cursor. Forget only the missing rows,
     /// so unrelated unsent edits still have their three-way merge baselines.
     pub fn prepare(&mut self, state: &AppState) {
+        // The version before this one skipped fields it did not know, yet
+        // counted those revisions as seen. Hashes still tell edits apart.
+        if self.fields < FIELDS {
+            self.fields = FIELDS;
+            self.cursor = 0;
+            for known in self.known.values_mut() {
+                known.rev = 0;
+                known.pending = None;
+            }
+            // Someone may have gone back to that version, which drops these.
+            for known in self.known.values_mut().chain(self.sent.values_mut()) {
+                known
+                    .sets
+                    .retain(|path, _| path != "height_unit" && !path.starts_with("body/"));
+            }
+        }
         if state.local.checkpoint < self.checkpoint {
             // A failed request can leave time for new edits before retry.
             if self.rebuild.is_none() {
@@ -158,7 +180,7 @@ pub struct Known {
     pub rev: i64,
     /// An empty hash represents a deletion.
     pub hash: String,
-    // The baseline for a three-way set merge and a durable inbox for dependencies
+    // The baseline for a three-way merge, by set or by preference, and a durable inbox for dependencies
     // split across pages. Neither is transmitted to the server.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sets: BTreeMap<String, String>,
@@ -176,6 +198,69 @@ fn settings(data: &Value, device: &Settings) -> Result<Settings, String> {
     let value = decode(&value)?;
     check_settings(&value)?;
     Ok(value)
+}
+
+/// Every preference by its path. Body details count one by one.
+fn preferences(data: &Value) -> Vec<(String, &Value)> {
+    let mut all = Vec::new();
+    for (name, value) in data.as_object().into_iter().flatten() {
+        match value.as_object().filter(|_| name == "body") {
+            Some(body) => all.extend(body.iter().map(|(k, v)| (format!("body/{k}"), v))),
+            None => all.push((name.clone(), value)),
+        }
+    }
+    all
+}
+
+/// Take each preference that only the other side changed. Weigh-ins are a log:
+/// if both sides touched them, keep the ones only the other side has.
+fn settle(
+    local: &Value,
+    remote: &Value,
+    base: &Known,
+    sent: Option<&Known>,
+) -> Result<Value, String> {
+    // Logging a weight alone creates the other details, but answers nothing.
+    // A rebuild has no baseline to tell, and means the winner as it is.
+    let rebuilt = base.hash.is_empty() && sent.is_none();
+    let unset = json!({"body": Body::default()});
+    let mut next = local.clone();
+    let mut both = false;
+    for (path, theirs) in preferences(remote) {
+        let pointer = format!("/{path}");
+        let unset = unset.pointer(&pointer).filter(|_| !rebuilt).map(hash);
+        let old = base.sets.get(&path).or(unset.as_ref());
+        let sent = sent.map(|s| s.sets.get(&path).or(unset.as_ref()));
+        let ours = local.pointer(&pointer).map(hash).or(unset.clone());
+        // Missing never means removed.
+        let missing = local.pointer(&pointer).is_none();
+        if missing || ours.as_ref() == old && sent.is_none_or(|sent| sent == old) {
+            match path.split_once('/') {
+                Some((body, field)) => next[body][field] = theirs.clone(),
+                None => next[path] = theirs.clone(),
+            }
+        } else if path == "body/weights" {
+            let theirs = hash(theirs);
+            both = old != Some(&theirs) && sent.flatten() != Some(&theirs);
+        }
+    }
+    let device = Settings::default();
+    let mut next = settings(&next, &device)?;
+    if both {
+        next.include_body(&settings(remote, &device)?);
+    }
+    Ok(shared(&next))
+}
+
+/// Older versions leave these out of the settings. Missing never means removed.
+pub fn keep_details(data: &mut Value, previous: &Value) {
+    for field in ["body", "height_unit"] {
+        if data.get(field).is_none()
+            && let Some(value) = previous.get(field)
+        {
+            data[field] = value.clone();
+        }
+    }
 }
 
 /// Check one wire record independently of other records or page order.
@@ -229,6 +314,11 @@ fn baseline(kind: Kind, rev: i64, data: Option<&Value>) -> Known {
     };
     if let Some(value) = data {
         known.hash = hash(value);
+        if kind == Kind::Settings {
+            for (path, value) in preferences(value) {
+                known.sets.insert(path, hash(value));
+            }
+        }
         if kind == Kind::Workout {
             for set in value["sets"].as_array().into_iter().flatten() {
                 if let Some(id) = set["id"].as_str() {
@@ -447,7 +537,10 @@ fn apply_one(
     match kind {
         Kind::Settings => {
             if let Some(data) = data {
-                state.settings = settings(data, &state.settings)?;
+                // Kept details are dirty against this record. That puts them back.
+                let mut data = data.clone();
+                keep_details(&mut data, &shared(&state.settings));
+                state.settings = settings(&data, &state.settings)?;
             }
         }
         Kind::Food => {
@@ -590,20 +683,23 @@ pub fn apply_page(
         let theirs = record.data.as_ref();
         let key = key(kind, id);
         let sent = next.sent.get(&key);
-        let pristine = next.rebuild.is_none()
-            && sent.is_none()
-            && known.rev == 0
-            && theirs.is_some()
-            && ours.is_some()
-            && matches!(kind, Kind::Settings | Kind::Exercise | Kind::Animation)
-            && defaults
+        let first =
+            next.rebuild.is_none() && sent.is_none() && known.rev == 0 && known.hash.is_empty();
+        let default = || {
+            defaults
                 .get_or_init(|| {
                     let mut defaults = AppState::default();
                     defaults.settings.unit = local.settings.unit;
+                    defaults.settings.height_unit = local.settings.height_unit;
                     rows(&defaults)
                 })
                 .get(&row)
-                == ours;
+        };
+        let pristine = first
+            && theirs.is_some()
+            && ours.is_some()
+            && matches!(kind, Kind::Settings | Kind::Exercise | Kind::Animation)
+            && default() == ours;
         let ours_hash = ours.map(hash);
         let dirty = !pristine
             && ours_hash
@@ -643,6 +739,13 @@ pub fn apply_page(
             }
             _ => theirs,
         };
+        // A phone that takes the account's unit takes its height unit too.
+        let units = first
+            && kind == Kind::Settings
+            && matches!((ours, theirs), (Some(a), Some(b)) if a["unit"] != b["unit"]);
+        if units {
+            state.settings.height_unit = None;
+        }
         let merged;
         let candidate = match (ours, theirs) {
             (Some(a), Some(b)) if dirty && kind == Kind::Workout && a != b => {
@@ -650,6 +753,20 @@ pub fn apply_page(
                     merge(b, a, known, None)?
                 } else {
                     merge(a, b, known, sent)?
+                };
+                Some(&merged)
+            }
+            (Some(a), Some(b)) if dirty && kind == Kind::Settings && a != b => {
+                merged = if account {
+                    settle(b, a, &Known::default(), None)?
+                } else if first {
+                    let mut a = a.clone();
+                    if units && let Some(a) = a.as_object_mut() {
+                        a.remove("height_unit");
+                    }
+                    settle(&a, b, &baseline(kind, 0, default()), None)?
+                } else {
+                    settle(a, b, known, sent)?
                 };
                 Some(&merged)
             }

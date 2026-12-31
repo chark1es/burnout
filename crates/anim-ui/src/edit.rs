@@ -145,6 +145,7 @@ fn strip(e: Editor) -> impl IntoView {
                         keyframes: vec![d.animation.keyframes[0], shown],
                         figure: d.animation.figure,
                         prop: d.animation.prop,
+                        rig: d.animation.rig,
                         ..Animation::default()
                     }
                 }));
@@ -237,6 +238,7 @@ pub fn editor(
                 <button type="button" on:click=move |_| e.change(None, |d| d.frame_mut().pose = Pose::default())>"Reset pose"</button>
             </div>
             {stage::keyboard(e)}
+            {controls::turnout(e)}
             {controls::timing(e)}
             <label class="anim-field">"Name"
                 <input type="text" maxlength=MAX_NAME prop:value=move || e.draft.with(|d| d.animation.name.clone())

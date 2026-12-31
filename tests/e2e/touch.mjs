@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { day, graph, sheet, streak, ui } from './selectors.mjs';
-import { button, see, state, tap, top, visible } from './web.mjs';
+import { begin, button, see, state, tap, top, visible } from './web.mjs';
 
 async function finger(page) {
   const cdp = await page.context().newCDPSession(page);
@@ -108,7 +108,7 @@ export async function editor(page) {
     await tap(page, 'Adjust the figure');
     await visible(button(page, 'Save'));
   };
-  await tap(page, 'Get started');
+  await begin(page);
   await open();
   await tap(page, 'Pose 2');
   await tap(page, '+ Add pose');

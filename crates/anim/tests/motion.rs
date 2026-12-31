@@ -33,17 +33,58 @@ fn starters_round_trip_and_keep_feet_planted() {
         let json = serde_json::to_string(motion).unwrap();
         assert_eq!(serde_json::from_str::<Animation>(&json).unwrap(), *motion);
         let rest = motion.keyframes[0].pose.skeleton(motion.figure);
+        let steps = [
+            "leg-press",
+            "leg-extension",
+            "leg-curl",
+            "calf-raise",
+            "treadmill",
+            "bike",
+        ];
+        let planted = !steps.contains(&motion.id.trim_start_matches("starter-"));
         for step in 0..64 {
             let pose = sample(motion, f64::from(duration_ms(motion) * step) / 64.);
             let rig = pose.skeleton(motion.figure);
             lengths(pose, motion.figure);
             for i in 0..2 {
-                close(rest.legs[i][2].distance(rig.legs[i][2]), 0.);
+                if planted {
+                    let moved = rest.legs[i][2].distance(rig.legs[i][2]);
+                    assert!(moved < 0.01, "{} {moved}", motion.id);
+                }
                 if motion.id == "starter-push-up" {
                     close(rest.arms[i][2].distance(rig.arms[i][2]), 0.);
                 }
             }
         }
+    }
+}
+
+/// Phones update at different times. What one saves, the other must read.
+#[test]
+fn machines_never_stop_another_version_from_reading() {
+    let press = starter("starter-leg-press").unwrap();
+    let mut json = serde_json::to_value(press).unwrap();
+    assert_eq!(
+        (&json["prop"], &json["rig"]),
+        (&"none".into(), &"leg_press".into())
+    );
+    json["rig"] = "from_a_newer_app".into();
+    let read: Animation = serde_json::from_value(json).unwrap();
+    assert_eq!((read.rig, &read.keyframes), (None, &press.keyframes));
+    // Without the new fields a record is what it always was.
+    let plain = serde_json::to_value(starter("starter-squat").unwrap()).unwrap();
+    assert!(plain.get("rig").is_none());
+    let pose = &plain["keyframes"][0]["pose"];
+    assert!(pose.get("open").is_none() && pose.get("toes").is_none());
+}
+
+#[test]
+fn an_even_pace_never_stalls() {
+    let walk = starter("starter-treadmill").unwrap();
+    let foot = |t: f64| sample(walk, t).skeleton(walk.figure).legs[1][2];
+    for step in 0..100 {
+        let t = f64::from(duration_ms(walk)) * f64::from(step) / 100.;
+        assert!(foot(t).distance(foot(t + 40.)) > 0.8, "{t}");
     }
 }
 
@@ -134,6 +175,8 @@ fn rejects_invalid_imports() {
     reject(|a| a.figure.head = f32::NEG_INFINITY);
     reject(|a| a.figure.limbs = 0.);
     reject(|a| a.figure.thickness = 50.);
+    reject(|a| a.keyframes[0].pose.open[0] = 120.);
+    reject(|a| a.keyframes[0].pose.toes[1] = f32::NAN);
     reject(|a| a.id = "a".repeat(129));
     reject(|a| a.name = "x".repeat(MAX_NAME + 1));
     reject(|a| a.name = "  ".into());

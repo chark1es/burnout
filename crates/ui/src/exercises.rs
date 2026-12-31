@@ -29,6 +29,7 @@ pub(super) fn Pick(app: App) -> impl IntoView {
 #[component]
 fn List(app: App, picking: bool) -> impl IntoView {
     let query = RwSignal::new(String::new());
+    let filter = filter::Moves::new();
     let search = NodeRef::<leptos::html::Input>::new();
     let clear = move |_| {
         query.set(String::new());
@@ -68,6 +69,7 @@ fn List(app: App, picking: bool) -> impl IntoView {
                     let all = !term.is_empty();
                     list.with(|l| l.iter()
                         .filter(|(_, recent)| if all { !used } else { *recent == used })
+                        .filter(|(x, _)| filter.fits(x))
                         .filter(|(x, _)| x.name.to_lowercase().contains(&term) || x.muscles.to_lowercase().contains(&term))
                         .map(|(x, _)| x.clone()).collect::<Vec<_>>())
                 } key=|x| (x.id.clone(), x.name.clone(), x.animation_id.clone()) let:x>
@@ -75,8 +77,10 @@ fn List(app: App, picking: bool) -> impl IntoView {
             </For>
         }
     };
-    let recent =
-        move || query.with(|q| q.trim().is_empty()) && list.with(|l| l.iter().any(|(_, r)| *r));
+    let recent = move || {
+        query.with(|q| q.trim().is_empty())
+            && list.with(|l| l.iter().any(|(x, r)| *r && filter.fits(x)))
+    };
     let missing = move || {
         let term = query.get().trim().to_owned();
         let lower = term.to_lowercase();
@@ -84,17 +88,9 @@ fn List(app: App, picking: bool) -> impl IntoView {
             .then_some(term)
     };
     view! {
-        <div class="search">
-            <label>{icon("search")}
-                <input node_ref=search type="search" autocomplete="off" maxlength="100" enterkeyhint="search"
-                    placeholder="Find or add a move" aria-label="Find or add a move"
-                    on:input=move |ev| query.set(event_target_value(&ev))/></label>
-            <button type="button" class="icon" aria-label="Clear search" hidden=move || query.with(String::is_empty)
-                on:click=clear>{icon("close")}</button>
-        </div>
         <Show when=recent><h2 class="label">"Recent"</h2></Show>
         {rows(true)}
-        <Show when=move || recent() && list.with(|l| l.iter().any(|(_, used)| !used))>
+        <Show when=move || recent() && list.with(|l| l.iter().any(|(x, used)| !used && filter.fits(x)))>
             <h2 class="label">"All moves"</h2>
         </Show>
         {rows(false)}
@@ -105,7 +101,21 @@ fn List(app: App, picking: bool) -> impl IntoView {
                     <span style="font-weight:600;color:var(--accent)">{format!("Add “{term}”")}</span>{icon("plus")}</button>
             }
         })}
-        <div style="height:16px;flex:none"></div>
+        <Show when=move || filter.count() != 0 && list.with(|l| !l.iter().any(|(x, _)| filter.fits(x)))>
+            <div class="empty"><h2>"No moves match"</h2><button class="link" style="justify-self:start" on:click=move |_| filter.clear()>"Clear the filter"</button></div>
+        </Show>
+        // At the bottom, where a thumb and the keyboard already are.
+        <div class="finder">
+            <div class="search">
+                <label>{icon("search")}
+                    <input node_ref=search type="search" autocomplete="off" maxlength="100" enterkeyhint="search"
+                        placeholder="Find or add a move" aria-label="Find or add a move"
+                        on:input=move |ev| query.set(event_target_value(&ev))/></label>
+                <button type="button" class="icon" aria-label="Clear search" hidden=move || query.with(String::is_empty)
+                    on:click=clear>{icon("close")}</button>
+            </div>
+            {filter::fab("Filter moves", move || Some(filter.count()).filter(|n| *n > 0).map(|n| n.to_string()), move || app.push(Route::FilterMoves(filter)))}
+        </div>
     }
 }
 #[component]
@@ -156,10 +166,7 @@ pub(super) fn New(app: App, name: String, picking: bool) -> impl IntoView {
     }
 }
 pub(super) fn movement(s: &AppState, x: &Exercise) -> Option<anim::Animation> {
-    s.animations
-        .iter()
-        .find(|a| Some(&a.id) == x.animation_id.as_ref())
-        .cloned()
+    s.movement(x).cloned()
 }
 /// A looping figure that rests while its screen is covered.
 pub(super) fn figure(a: anim::Animation) -> impl IntoView {
@@ -306,13 +313,7 @@ pub(super) fn Editor(app: App, exercise: String) -> impl IntoView {
     let existing = movement(&s, x);
     let initial = RwSignal::new(existing);
     let name = x.name.chars().take(anim::MAX_NAME).collect::<String>();
-    let templates = s
-        .animations
-        .iter()
-        .filter(|a| a.starter)
-        .cloned()
-        .collect::<Vec<_>>();
-    let (name, templates) = (StoredValue::new(name), StoredValue::new(templates));
+    let (name, templates) = (StoredValue::new(name), StoredValue::new(anim::starters()));
     let xid = StoredValue::new(exercise);
     view! {
         {move || if let Some(mut a) = initial.get() {

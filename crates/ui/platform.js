@@ -101,9 +101,22 @@
       if (/^\s*(stuff|snack|leftovers)\s*$/.test(text)) return reply(200, {status: "unclear", question: "What was in it, and roughly how much?"});
       const n = (kcal, p, c, f) => ({kcal, protein_mg: p * 1000, carbs_mg: c * 1000, fat_mg: f * 1000, fiber_mg: 3000, sugar_mg: 4000, sat_fat_mg: 2000, sodium_mg: 380});
       const items = [{name: "Grilled chicken", amount: "120 g", nutrition: n(198, 37, 0, 4)}, {name: "Wholemeal wrap", amount: "1 large", nutrition: n(210, 7, 34, 5)}, {name: "Yoghurt sauce", amount: "2 tbsp", nutrition: n(63, 2, 3, 5)}];
-      return reply(200, {status: "ok", estimate: {name: body.text || "Chicken wrap", items, total: {...n(471, 46, 37, 14), fiber_mg: 9000, sugar_mg: 12000, sat_fat_mg: 6000, sodium_mg: 1140}, confidence: "medium", assumptions: ["One large wrap", "Grilled, not fried"]}});
+      const tidy = body.text.trim().replace(/^i (just )?(had|ate) (like )?/i, "").replace(/ n /g, " and ").replace(/ lol$/i, "");
+      return reply(200, {status: "ok", estimate: {name: tidy ? tidy[0].toUpperCase() + tidy.slice(1) : "Chicken wrap", items, total: {...n(471, 46, 37, 14), fiber_mg: 9000, sugar_mg: 12000, sat_fat_mg: 6000, sodium_mg: 1140}, confidence: "medium", assumptions: ["One large wrap", "Grilled, not fried"]}});
     }
     return reply(404, {error: {code: "not_found", message: "Not found."}});
+  };
+
+  // Hundredths of a degree, about a kilometre. The exact position stays here.
+  const locate = async ask => {
+    if (!navigator.geolocation) return {status: "unavailable"};
+    // Only the switch in the app may bring up the browser's own question.
+    const allowed = await navigator.permissions?.query({name: "geolocation"}).catch(() => null);
+    if (!ask && allowed && allowed.state !== "granted") return {status: "denied"};
+    return new Promise(done => navigator.geolocation.getCurrentPosition(
+      ({coords}) => done({status: "ok", lat: Math.round(coords.latitude * 100), lon: Math.round(coords.longitude * 100)}),
+      error => done({status: error.code === 1 ? "denied" : "unavailable"}),
+      {enableHighAccuracy: false, maximumAge: 900000, timeout: ask ? 15000 : 4000}));
   };
 
   // Offline is not the same as "no service": remember what was true last time
@@ -373,6 +386,7 @@
         }
         case "app_info": return '{"platform":"browser","ota_configured":false}';
         case "ota_check": return '{"status":"disabled"}';
+        case "plugin:burnout|location_read": return JSON.stringify(demo ? {status: "ok", lat: 4552, lon: -12268} : await locate(data.ask));
         case "plugin:burnout|health_status": return '{"status":"unavailable"}';
       }
       return "null";
@@ -409,6 +423,38 @@
         const target = focusTarget(layer);
         if (!layer?.contains(document.activeElement) || document.activeElement === document.body) target?.focus({preventScroll: true});
       });
+    },
+    // Tabs lie side by side in the order of the dock, and the page moves along
+    // with its highlight. The tab being left is already hidden for everyone
+    // but the eye. A tap halfway carries on from wherever both pages are.
+    slide(from, to) {
+      const pane = tab => document.querySelector(`.pane[data-tab="${tab}"]`);
+      const [out, into] = [pane(from), pane(to)];
+      if (!out || !into || reduced.matches) return;
+      const width = out.clientWidth || into.clientWidth;
+      const at = el => new DOMMatrix(getComputedStyle(el).transform).m41;
+      const way = Math.sign(to - from);
+      const starts = [[out, at(out), -way * width]];
+      starts.push([into, into.classList.contains("sliding") ? at(into) : starts[0][1] + way * width, 0]);
+      for (const [el, x] of starts) {
+        clearTimeout(el.sliding);
+        el.classList.add("sliding");
+        el.style.transition = "none";
+        el.style.transform = `translate3d(${x}px,0,0)`;
+      }
+      // Still in sight, but already gone for a screen reader.
+      out.setAttribute("aria-hidden", "true");
+      into.removeAttribute("aria-hidden");
+      void into.offsetWidth;
+      for (const [el, , x] of starts) {
+        el.style.transition = "";
+        el.style.transform = `translate3d(${x}px,0,0)`;
+        el.sliding = setTimeout(() => {
+          el.classList.remove("sliding");
+          el.style.transform = "";
+          el.removeAttribute("aria-hidden");
+        }, 480);
+      }
     },
     scrollTop() {
       document.querySelector(".pane:not([hidden])")?.scrollTo({top: 0, behavior: reduced.matches ? "auto" : "smooth"});

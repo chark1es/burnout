@@ -1,13 +1,16 @@
 //! Burnout's client. Screens consume snapshots of the pure domain in `core`.
 mod account;
+mod activity;
 mod backend;
 mod exercises;
+mod filter;
 mod food;
 mod logging;
 mod motion;
 mod nav;
 mod notice;
 mod parts;
+mod plan;
 mod settings;
 mod sync;
 mod train;
@@ -33,8 +36,6 @@ struct App {
     state: RwSignal<AppState>,
     stack: RwSignal<Vec<Entry>>,
     tab: RwSignal<Tab>,
-    /// How far down the ember panel reached on the tab just left.
-    panel: StoredValue<i32>,
     next: StoredValue<u32>,
     /// Ignore the popstate caused by closing several screens at once.
     quiet: StoredValue<bool>,
@@ -215,7 +216,17 @@ impl App {
     fn onboard(self) {
         self.preferences(|s| s.onboarded = true);
         self.home();
-        self.replace(Route::Home);
+        self.begin();
+    }
+    /// Leave the welcome screens, by way of the body questions unless the
+    /// account or an earlier visit has answered them.
+    fn begin(self) {
+        let known = self.state.with_untracked(|s| s.settings.body.is_some());
+        self.replace(if known {
+            Route::Home
+        } else {
+            Route::Plan { welcome: true }
+        });
     }
 }
 pub fn mount() {
@@ -257,7 +268,6 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         state: RwSignal::new(state),
         stack: RwSignal::new(stack),
         tab: RwSignal::new(Tab::Train),
-        panel: StoredValue::new(0),
         next: StoredValue::new(1),
         quiet: StoredValue::new(false),
         date: RwSignal::new(backend::today()),
@@ -447,6 +457,14 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         Route::Editor(exercise) => view! { <exercises::Editor app exercise/> }.into_any(),
         Route::SignIn => view! { <account::SignIn app/> }.into_any(),
         Route::Name { welcome } => view! { <account::NameScreen app welcome/> }.into_any(),
+        Route::Plan { welcome } => view! { <plan::PlanScreen app welcome/> }.into_any(),
+        Route::PlanStep(flow) => view! { <plan::Question app flow/> }.into_any(),
+        Route::Numbers(days) => view! { <activity::Numbers app days/> }.into_any(),
+        Route::FilterMoves(filter) => view! { <filter::MoveSheet app filter/> }.into_any(),
+        Route::FilterPage(page) => view! { <filter::PageSheet app page/> }.into_any(),
+        Route::PickDay(chosen) => view! { <food::PickDay app chosen/> }.into_any(),
+        Route::Weigh => view! { <plan::Weigh app/> }.into_any(),
+        Route::Location => view! { <food::LocationSheet app/> }.into_any(),
         Route::Account => view! { <account::Account app/> }.into_any(),
         Route::DeleteAccount => view! { <account::Delete app/> }.into_any(),
         Route::Health => view! { <settings::HealthScreen app/> }.into_any(),
@@ -501,12 +519,6 @@ fn Home(app: App) -> impl IntoView {
             seen.update(|s| s.push(tab))
         }
     });
-    // Where the last change came from, and whether it is still playing.
-    let change = Memo::new(move |last: Option<&(Tab, Tab)>| {
-        let to = app.tab.get();
-        (last.map_or(to, |(_, from)| *from), to)
-    });
-    let moving = RwSignal::new(false);
     let intro = RwSignal::new(true);
     set_timeout(
         move || {
@@ -515,45 +527,30 @@ fn Home(app: App) -> impl IntoView {
         Duration::from_millis(1100),
     );
     Effect::new(move |before: Option<Tab>| {
-        let (_, to) = change.get();
-        if before.is_some_and(|b| b != to) {
-            moving.set(true);
+        let to = app.tab.get();
+        if let Some(from) = before.filter(|from| *from != to) {
             intro.set(false);
-            if let Ok(timer) = set_timeout_with_handle(
-                move || {
-                    moving.try_set(false);
-                },
-                Duration::from_millis(520),
-            ) {
-                on_cleanup(move || timer.clear());
-            }
+            // By the next frame a tab opened for the first time exists.
+            request_animation_frame(move || backend::slide(from as u8, to as u8));
         }
         to
     });
     let Active(top) = expect_context::<Active>();
     let pane = move |tab: Tab| {
         let shown = move || app.tab.get() == tab;
-        let from = move || change.get().0;
-        let behind = move || (from() as u8) > (tab as u8);
-        let panel = matches!(tab, Tab::Train | Tab::Food);
-        let had_panel = move || matches!(from(), Tab::Train | Tab::Food);
         // Scoped to this tab. Provided side by side, the last tab would win.
         let active = Active(Signal::derive(move || top.get() && shown()));
         let built = move || seen.with(|s| s.contains(&tab));
         view! {
             <Show when=built>
-                <div class="pane" tabindex="-1" hidden=move || !shown() class:moving=moving
-                    class:intro=move || intro.get() && tab == Tab::Train
-                    class:behind=behind
-                    class:plain=!panel class:drop=move || panel && !had_panel()>
-                    {move || (!panel && had_panel() && moving.get() && !backend::calm()).then(|| view! {
-                        <i class="curtain" aria-hidden="true" style=format!("height:{}px", app.panel.get_value())></i>
-                    })}
+                <div class="pane" tabindex="-1" data-tab=(tab as u8).to_string() hidden=move || !shown()
+                    class:intro=move || intro.get() && tab == Tab::Train>
                     <div class="col">
                         <Provider value=active>
                         {match tab {
                             Tab::Train => view! { <train::Today app/> }.into_any(),
                             Tab::Food => view! { <food::Food app/> }.into_any(),
+                            Tab::Activity => view! { <activity::ActivityTab app/> }.into_any(),
                             Tab::Moves => view! { <exercises::Library app/> }.into_any(),
                             Tab::You => view! { <settings::You app/> }.into_any(),
                         }}
@@ -566,17 +563,20 @@ fn Home(app: App) -> impl IntoView {
     let tab = move |tab: Tab, name: &'static str, art: &'static str| {
         view! {
             <button aria-current=move || (app.tab.get() == tab).then_some("page")
-                on:click=move |_| app.go(tab)><span class=format!("art art-{art}")>{icon(art)}</span>{name}</button>
+                on:click=move |_| app.go(tab)><span class=format!("art art-{art}")>{icon(art)}</span><span class="heard">{name}</span></button>
         }
     };
     view! {
-        {[Tab::Train, Tab::Food, Tab::Moves, Tab::You].map(pane)}
+        {[Tab::Train, Tab::Food, Tab::Activity, Tab::Moves, Tab::You].map(pane)}
         <nav class="tabs" aria-label="Main" style=("--at", move || (app.tab.get() as u8).to_string())>
+            <div class="dock">
             <i class="pill" aria-hidden="true"></i>
             {tab(Tab::Train, "Train", "train")}
             {tab(Tab::Food, "Food", "food")}
+            {tab(Tab::Activity, "Activity", "activity")}
             {tab(Tab::Moves, "Moves", "moves")}
             {tab(Tab::You, "You", "you")}
+            </div>
         </nav>
     }
 }

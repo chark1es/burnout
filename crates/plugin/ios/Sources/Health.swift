@@ -18,13 +18,14 @@ private struct Reading: Encodable {
     var activeCalories: Double?
     var workoutMinutes: Double?
     var restingHeartRate: Double?
+    var steps: Double?
     var samples: [Point] = []
 }
 
 extension BurnoutPlugin {
     private var readTypes: Set<HKObjectType> {
         var types: Set<HKObjectType> = [HKObjectType.workoutType()]
-        for id: HKQuantityTypeIdentifier in [.heartRate, .restingHeartRate, .activeEnergyBurned] {
+        for id: HKQuantityTypeIdentifier in [.heartRate, .restingHeartRate, .activeEnergyBurned, .stepCount] {
             if let type = HKObjectType.quantityType(forIdentifier: id) { types.insert(type) }
         }
         return types
@@ -137,6 +138,14 @@ private final class HealthQueries {
                     if error == nil {
                         $0.activeCalories = stats?.sumQuantity()?.doubleValue(for: .kilocalorie())
                     }
+                }
+            })
+        }
+        if let steps = HKObjectType.quantityType(forIdentifier: .stepCount) {
+            queries.append(HKStatisticsQuery(quantityType: steps, quantitySamplePredicate: predicate,
+                options: .cumulativeSum) { [weak self] _, stats, error in
+                self?.receive {
+                    if error == nil { $0.steps = stats?.sumQuantity()?.doubleValue(for: .count()) }
                 }
             })
         }

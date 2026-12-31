@@ -46,9 +46,18 @@ pub(super) fn You(app: App) -> impl IntoView {
             view! { <button class="btn" on:click=move |_| app.push(Route::SignIn)>"Sign in or create an account"</button>
                 <p class="quiet gap-2">"Keeps your data safe and the same on every device."</p> }.into_any()
         })}
+        <h2 class="label">"Units"</h2>
+        <div class="rows">
+            <div class="row"><span>"Weight"</span>{segments("Weight unit", vec![(Unit::Kg, "kg".into()), (Unit::Lb, "lb".into())],
+                move || app.state.with(|s| s.settings.unit),
+                // Height stays as it was, even if it only followed until now.
+                move |u| app.preferences(|s| { s.height_unit = Some(s.height_unit()); s.unit = u }))}</div>
+            <div class="row"><span>"Height"</span>{segments("Height unit", vec![(HeightUnit::Cm, "cm".into()), (HeightUnit::Ft, "ft".into())],
+                move || app.state.with(|s| s.settings.height_unit()), move |u| app.preferences(|s| s.height_unit = Some(u)))}</div>
+        </div>
+        <p class="quiet gap-2">"Used everywhere in Burnout. Changing them never changes what you logged."</p>
         <h2 class="label">"Training"</h2>
         <div class="rows">
-            <div class="row"><span>"Weights in"</span>{account::units(app)}</div>
             <div class="row">{stepper(app)}</div>
             {link_row(app, "Rest days in a streak", move || app.state.with(|s| s.settings.streak_rest_days), Route::Streak)}
             {switch(app, "Sound when rest ends", |s| s.sound, |s, v| s.sound = v)}
@@ -59,6 +68,7 @@ pub(super) fn You(app: App) -> impl IntoView {
         <h2 class="label">"Food"</h2>
         <div class="rows"><button class="row" on:click=move |_| app.push(Route::Targets(app.date.get_untracked()))>
             <span>"Daily targets"</span><span class="end">{kcal}</span>{icon("next")}</button>
+            {link_row(app, "Body and goal", "", Route::Plan { welcome: false })}
             {move || app.session.with(Session::may_estimate).then(|| view! {
                 <button class="row" role="switch" aria-checked=move || app.state.with(|s| s.settings.journal_consent).to_string()
                     on:click=move |_| {
@@ -69,6 +79,10 @@ pub(super) fn You(app: App) -> impl IntoView {
                         }
                     }>
                     <span>"Automatic estimates and web search"</span><i class="toggle" aria-hidden="true"></i>
+                </button>
+                <button class="row" role="switch" aria-checked=move || app.state.with(|s| s.settings.share_location).to_string()
+                    on:click=move |_| food::toggle_location(app)>
+                    <span>"Rough location with estimates"</span><i class="toggle" aria-hidden="true"></i>
                 </button>
             })}</div>
         <h2 class="label">"App"</h2>
@@ -233,7 +247,7 @@ pub(super) fn HealthScreen(app: App) -> impl IntoView {
     view! {
         <Screen app>
             <h1 class="gap-2">{service}</h1>
-            <p class="gap-3">"See your heart rate, active calories and workout time next to your sets. Burnout only reads these numbers to show them on a workout day. It never stores or sends them, and never writes to your health app."</p>
+            <p class="gap-3">"See your heart rate, active calories and workout time next to your sets, and your steps under Activity. Burnout only reads these numbers to show them to you. It never stores or sends them, and never writes to your health app."</p>
             <p class="quiet" role="status" style="margin:16px 0">{move || match status.get().as_str() {
                 "" => "Checking…",
                 "error" => backend::user_message("plugin:burnout|health_status"),
@@ -248,10 +262,12 @@ pub(super) fn HealthScreen(app: App) -> impl IntoView {
             {move || {
                 let value = status.get();
                 let allowed = matches!(value.as_str(), "asked" | "granted" | "partial");
+                // iOS asks again once Burnout reads something new. What was on can still be turned off.
+                let on = value == "not_asked" && app.state.with_untracked(|s| s.settings.health_enabled);
                 view! {
                     {(value == "not_asked").then(|| view! { <button class="btn" on:click=move |_| check(true)>"Choose what to share"</button> })}
                     <div class="rows">
-                        {allowed.then(|| switch(app, "Show on workout days", |s| s.health_enabled, |s, v| s.health_enabled = v))}
+                        {(allowed || on).then(|| switch(app, "Show in Burnout", |s| s.health_enabled, |s, v| s.health_enabled = v))}
                         {(allowed || matches!(value.as_str(), "denied" | "needs_install")).then(|| view! {
                             <button class="row" on:click=manage><span>{if value == "needs_install" { "Get Health Connect" } else { "Manage access" }}</span>{icon("next")}</button>
                             <button class="row" on:click=move |_| check(false)><span>"Check again"</span></button> })}

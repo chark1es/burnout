@@ -235,6 +235,38 @@ fn every_starter_is_linked() {
 }
 
 #[test]
+fn every_built_in_move_is_shown() {
+    let mut state = AppState::default();
+    // An older diary keeps its own copies. The app shows the current ones.
+    state
+        .animations
+        .iter_mut()
+        .for_each(|a| a.keyframes.truncate(1));
+    let mut seen = std::collections::HashSet::new();
+    for x in &state.exercises {
+        let motion = state.movement(x).unwrap_or_else(|| panic!("{}", x.id));
+        assert!(motion.keyframes.len() > 1 || x.id == "plank", "{}", x.id);
+        assert!(seen.insert(&motion.id), "{}", x.id);
+    }
+    assert_eq!(seen.len(), anim::starters().len());
+    let mut own = state.exercises[0].clone();
+    (own.id, own.custom, own.animation_id) = ("squat".into(), true, None);
+    assert!(state.movement(&own).is_none());
+    // Adjusted once, the adjusted one is shown.
+    let mut mine = state
+        .movement(state.exercise("leg-press").unwrap())
+        .unwrap()
+        .clone();
+    (mine.id, mine.starter) = ("mine".into(), false);
+    state.attach("leg-press", mine.clone()).unwrap();
+    assert_eq!(
+        state.movement(state.exercise("leg-press").unwrap()),
+        Some(&mine)
+    );
+    state.validate().unwrap();
+}
+
+#[test]
 fn skipping_a_break_keeps_the_set_and_next_rest_duration() {
     let mut s = AppState::default();
     assert_eq!(s.rest_status(100), RestStatus::Idle);

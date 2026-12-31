@@ -102,11 +102,11 @@ async fn call(app: &App, id: Uuid, input: EstimateRequest) -> Result<EstimateRes
             .locale
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        || input.area.is_some_and(|a| !a.valid())
     {
         return Err(Error::invalid());
     }
-    let data = json!({"text":input.text,"detail":input.detail,"locale":input.locale});
-    let mut content = vec![json!({"type":"text","text":data.to_string()})];
+    let mut content = vec![json!({"type":"text","text":model::fields(&input).to_string()})];
     if let Some(image) = input.image {
         let permit = app
             .cpu

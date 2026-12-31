@@ -25,7 +25,8 @@ IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Each collec
 
 | Settings key | Allowed values |
 | --- | --- |
-| `unit` | `kg` or `lb` |
+| `unit` | `kg` or `lb` for every weight shown |
+| `height_unit` | Optional `cm` or `ft`. Missing means `cm` with `kg` and `ft` with `lb` |
 | `streak_rest_days` | 0–3 |
 | `default_rest_secs` | 1–3,600 |
 | `week_start` | `sunday` or `monday` |
@@ -34,16 +35,19 @@ IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Each collec
 | `kcal_target` | null or 1–10,000 kilocalories |
 | `protein_target_mg` | null or 1–1,000,000 milligrams |
 | `haptics`, `sound` | Booleans |
-| `onboarded`, `health_enabled`, `auto_update`, `journal_consent` | Booleans that belong to one device. Exports omit them and imports ignore them. |
+| `body` | Optional object, described below |
+| `onboarded`, `health_enabled`, `auto_update`, `journal_consent`, `share_location` | Booleans that belong to one device. Exports omit them and imports ignore them. |
 
-The health preference conveys no system permission. Health readings, operating system permissions, photos, account credentials and sync metadata stay out of exports.
+`body` holds nullable `height_mm` (1,000–2,500), nullable `birth_year` (1900–2100), nullable `sex` (`female` or `male`), `activity` (`low`, `light`, `medium` or `high`), `goal` (`lose`, `keep` or `gain`) and `weights`, an object of up to 5,000 local YYYY-MM-DD days with body weight in grams (25,000–400,000). A missing `body` means nobody has answered yet, or that an older version wrote the record. It never deletes the details another copy has.
+
+The health and location preferences convey no system permission. Health readings, operating system permissions, photos, account credentials and sync metadata stay out of exports.
 
 ### Workouts and movements
 
 - `exercises` holds up to 5,000 items. Each has `id`, nonblank `name` (100 characters), `kind` (`machine`, `free_weight`, `bodyweight`, `cardio`), `measure` (`reps` or `seconds`), `muscles` (120 characters), `tip` (1,000 characters), nullable `rest_secs` (1–3,600), nullable `animation_id` referencing an included animation, and flags `custom` and `archived`.
 - `workouts` holds completed workouts. The limit is 50,000 including an active workout. Each has `id`, `day` (YYYY-MM-DD), `tz_offset_min` (−720 through +840, east positive), `started_at_ms`, `ended_at_ms`, `note` (4,000 characters) and `sets`. The day must match the start timestamp adjusted by the saved offset. All sets count toward that day, even across midnight.
 - `sets` contains 1–1,000 entries per completed workout, in chronological order within the workout interval. Each has `id`, `exercise_id` referencing an included exercise, `at_ms`, `reps` (1–86,400, measured in seconds for timed exercises) and `weight_g` (0–2,000,000 grams, zero for no added weight). Unit changes never rewrite grams.
-- `animations` holds up to 2,000 complete movements including starters. Each has `id`, `name`, `figure`, `prop`, `starter` and 1–12 `keyframes`. The figure stores height, limb, torso and head scales, stroke thickness and colour. Each frame stores a 2D `pose`, `hold_ms` and `move_ms` to the next pose, wrapping to the first. Hip coordinates use a 320 × 320 stage with positive y down. Limb, neck and torso angles are absolute degrees clockwise from the right. [burnout-anim](../crates/anim/src/lib.rs) defines the figure, joints, timing, props and validation.
+- `animations` holds up to 2,000 complete movements including starters. Each has `id`, `name`, `figure`, `prop`, `starter` and 1–12 `keyframes`. The figure stores height, limb, torso and head scales, stroke thickness and colour. Each frame stores a 2D `pose`, `hold_ms` and `move_ms` to the next pose, wrapping to the first. Hip coordinates use a 320 × 320 stage with positive y down. Limb, neck and torso angles are absolute degrees clockwise from the right. A pose may add `open` (degrees arms and legs swing out to the side, -30 to 100) and `toes` (degrees each foot points down, -120 to 120), both left out when zero. A movement may add `rig`, the machine to draw instead of `prop`. Older apps ignore all three and draw `prop`; an unknown `rig` reads as none. A new diary stores the first twelve built-in movements. The app shows every built-in movement from its own copy, so no diary needs the others. [burnout-anim](../crates/anim/src/lib.rs) defines the figure, joints, timing, props and validation.
 - Local state can hold an unfinished workout under `active.workout`, with null `ended_at_ms`, zero or more sets, an optional `active.current_exercise_id` and an optional `active.timer` containing `exercise_id`, `started_at_ms` and `duration_secs`. Finish before exporting or syncing to include those sets.
 
 ### Food diary
@@ -65,7 +69,7 @@ A nutrition object requires `kcal` (0–10,000), `protein_mg`, `carbs_mg` and `f
 
 Burnout checks the envelope and checksum, migrates the data, validates records and references, then shows counts. Versions 1 and 2 are supported and the envelope and schema must agree. Version 1 gains an empty food diary, system theme, manual food entry and unset targets. The 2D animation format is unchanged, so imported poses and timing carry over directly. Loading a saved v1 state preserves unfinished workouts and timers. Native upgrades validate the converted copy, save the original bytes as `state.v1.json`, then atomically replace `state.json`. A failed conversion leaves the original file in place.
 
-**Merge** keeps local preferences and matching IDs, then appends missing exercises, animations, workouts and foods. Repeating a merge adds nothing. **Replace** takes the full imported state including preferences. Both sort workouts by start time. Import requires finishing any active workout. The combined candidate must pass the same validation, including set ID uniqueness and size limits. Failure leaves live state intact.
+**Merge** keeps local preferences and matching IDs, adds weigh-ins for days without one, then appends missing exercises, animations, workouts and foods. Repeating a merge adds nothing. **Replace** takes the full imported state including preferences. Both sort workouts by start time. Import requires finishing any active workout. The combined candidate must pass the same validation, including set ID uniqueness and size limits. Failure leaves live state intact.
 
 The app stages a copy of the previous state for Undo. The diary write commits the import and selects that restore point. A failed write leaves the prior diary, restore point and sync baselines in place. Browser storage is separate from native app storage.
 
@@ -73,7 +77,7 @@ Replace and Undo record the request in the new diary. Only after it is saved doe
 
 ## Account sync
 
-The wire kinds are `settings` (ID `settings`), `exercise`, `animation`, `workout` and `food`. Preferences omit the four device flags. Only finished workouts sync. Each record uses the saved-state shape for that item. A null change payload deletes a record.
+The wire kinds are `settings` (ID `settings`), `exercise`, `animation`, `workout` and `food`. Preferences omit the five device flags. If both sides changed them, each preference keeps the side that changed it. If both changed the same one, the later sync wins. Each field of `body` counts as a preference. If both sides changed `weights`, the result has the days of both, so a weigh-in one of them removed can return. A push without `body` or `height_unit` comes from an older version, so the server keeps the stored ones. Only finished workouts sync. Each record uses the saved-state shape for that item. A null change payload deletes a record.
 
 The diary’s optional `local` object holds a `checkpoint`, a one-time `replace` flag and hashes of explicitly deleted foods (`foods`, by ID) and sets (`sets`, by workout ID then set ID). Removing the last set deletes the workout. Adding a record back cancels its deletion. Push acknowledgements and completed pulls retire resolved deletions. Exports omit `local` and imports ignore it.
 

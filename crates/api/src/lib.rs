@@ -251,6 +251,19 @@ pub struct PushResponse {
     pub cursor: i64,
 }
 
+/// Roughly where a meal was eaten, in hundredths of a degree. The unit itself
+/// rules out anything finer than about a kilometre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Area {
+    pub lat: i16,
+    pub lon: i16,
+}
+impl Area {
+    pub fn valid(self) -> bool {
+        (-9_000..=9_000).contains(&self.lat) && (-18_000..=18_000).contains(&self.lon)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EstimateRequest {
     pub text: String,
@@ -260,6 +273,9 @@ pub struct EstimateRequest {
     /// Older clients only asked for permission to send meals to the model.
     #[serde(default)]
     pub web_search: bool,
+    /// Only with permission, and only for a meal logged on the day itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<Area>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

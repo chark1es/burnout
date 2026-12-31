@@ -31,6 +31,12 @@ export async function contrast(page, screen) {
       ctx.clearRect(0, 0, 1, 1);
       ctx.fillStyle = background;
       ctx.fillRect(0, 0, 1, 1);
+      // The chosen segment sits on the part that slides, not on the panel.
+      const chosen = el.closest('[aria-pressed=true]')?.closest('.seg');
+      if (chosen) {
+        ctx.fillStyle = getComputedStyle(chosen, '::before').backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+      }
       const base = luminance();
       for (let ancestor = el; ancestor !== panel; ancestor = ancestor.parentElement) {
         ctx.globalAlpha *= Number(getComputedStyle(ancestor).opacity);

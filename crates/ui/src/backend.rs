@@ -29,6 +29,9 @@ extern "C" {
     pub fn scroll_top();
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=showLatest)]
     pub fn show_latest();
+    /// Carry the page from one tab to another.
+    #[wasm_bindgen(js_namespace=BurnoutPlatform)]
+    pub fn slide(from: u8, to: u8);
     /// True once after a finger already moved the screen away.
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
     pub fn swiped() -> bool;
@@ -137,6 +140,7 @@ pub(super) fn user_message(command: &str) -> &'static str {
             "Couldn’t open health settings. Manage access in your device settings."
         }
         "plugin:burnout|health_read" => "Couldn’t read health data. Check access in Settings.",
+        "plugin:burnout|location_read" => "Couldn’t find your location. Try again in a moment.",
         "plugin:burnout|share_file" => "Couldn’t share the backup. Try exporting it again.",
         "plugin:burnout|pick_file" => {
             "Couldn’t open the backup. Choose a readable Burnout file up to 20 MB."
@@ -351,7 +355,41 @@ fn preview_data() -> AppState {
             FoodSource::Manual,
         ),
     ];
-    for (i, (back, hour, name, kcal, p, c, f, source)) in meals.into_iter().enumerate() {
+    // Earlier days repeat these meals, with a day missed now and then.
+    let earlier = (3..90)
+        .filter(|back| back % 11 != 0)
+        .flat_map(|back| (0..4).map(move |i| (back, i)))
+        .map(|(back, i)| {
+            let (_, hour, name, kcal, p, c, f, source) = meals[(back as usize * 3 + i) % 8];
+            let more = 100 + ((back * 13 + i as u64 * 7) % 40) as u32;
+            (
+                back,
+                hour,
+                name,
+                kcal * more / 100,
+                p * more / 100,
+                c * more / 100,
+                f * more / 100,
+                source,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut body = Body {
+        height_mm: Some(1_780),
+        birth_year: Some(1992),
+        activity: Activity::Medium,
+        goal: Goal::Lose,
+        ..Body::default()
+    };
+    for back in (2..170).step_by(6) {
+        let grams = 78_400 + back as u32 * 28 + (back * 37 % 9) as u32 * 90;
+        body.weigh(&(day - Days::new(back)).to_string(), grams)
+            .unwrap();
+    }
+    s.settings.body = Some(body);
+    for (i, (back, hour, name, kcal, p, c, f, source)) in
+        meals.into_iter().chain(earlier).enumerate()
+    {
         let date = day - Days::new(back);
         let at_ms = date
             .and_hms_opt(hour, 20, 0)

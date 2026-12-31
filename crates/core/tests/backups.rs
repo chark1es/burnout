@@ -97,12 +97,14 @@ fn merge_detects_conflicting_set_ids_on_copy() {
 fn device_permissions_never_travel_with_a_backup_or_an_undo() {
     let fields = [
         "journal_consent",
+        "share_location",
         "health_enabled",
         "onboarded",
         "auto_update",
     ];
     let mut source = sample();
     source.settings.journal_consent = true;
+    source.settings.share_location = true;
     source.settings.health_enabled = true;
     source.settings.onboarded = true;
     source.settings.auto_update = false;
@@ -114,6 +116,7 @@ fn device_permissions_never_travel_with_a_backup_or_an_undo() {
     for allow in [true, false] {
         let mut local = AppState::default();
         local.settings.journal_consent = allow;
+        local.settings.share_location = allow;
         local.settings.health_enabled = allow;
         local.settings.onboarded = allow;
         local.settings.auto_update = allow;

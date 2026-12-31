@@ -6,6 +6,7 @@ use super::*;
 pub(crate) enum Tab {
     Train,
     Food,
+    Activity,
     Moves,
     You,
 }
@@ -26,6 +27,11 @@ pub(crate) enum Route {
     Name {
         welcome: bool,
     },
+    /// Body, goal and suggested targets. Asked once on a new phone.
+    Plan {
+        welcome: bool,
+    },
+    PlanStep(plan::Flow),
     Account,
     DeleteAccount,
     Health,
@@ -42,6 +48,13 @@ pub(crate) enum Route {
     Targets(String),
     Estimates,
     Consent(Option<food::Prepare>),
+    Location,
+    Weigh,
+    /// Everything logged in this many days, as text.
+    Numbers(u64),
+    FilterMoves(filter::Moves),
+    FilterPage(filter::Page),
+    PickDay(food::Chosen),
     SignOut,
 }
 
@@ -56,13 +69,21 @@ impl Route {
                 | Route::Targets(_)
                 | Route::Estimates
                 | Route::Consent(_)
+                | Route::Location
+                | Route::Weigh
+                | Route::Numbers(_)
+                | Route::FilterMoves(_)
+                | Route::FilterPage(_)
+                | Route::PickDay(_)
                 | Route::SignOut
         )
     }
     /// Screens that open with the ember panel, under light status bar icons.
     pub(crate) fn panel(&self, tab: Tab) -> bool {
         match self {
-            Route::Home => matches!(tab, Tab::Train | Tab::Food),
+            Route::Home => matches!(tab, Tab::Train | Tab::Food | Tab::Activity),
+            Route::Plan { welcome } => !welcome,
+            Route::PlanStep(flow) => flow.panel(),
             Route::Welcome | Route::Log | Route::Finish(_) => true,
             _ => false,
         }
@@ -256,7 +277,7 @@ impl App {
             }
             focus_screen();
         } else if self.tab.get_untracked() != Tab::Train {
-            self.switch(Tab::Train);
+            self.tab.set(Tab::Train);
             focus_screen();
         }
     }
@@ -294,20 +315,6 @@ impl App {
         let _ = history().go_with_delta(-(steps as i32));
         focus_screen();
     }
-    fn switch(self, tab: Tab) {
-        // The next tab may lift this panel away, from exactly where it ended.
-        let bottom = document()
-            .query_selector(".pane:not([hidden])")
-            .ok()
-            .flatten()
-            .and_then(|pane| {
-                let hero = pane.query_selector(".hero").ok()??;
-                let hero = hero.dyn_into::<web_sys::HtmlElement>().ok()?;
-                Some(hero.offset_height() - pane.scroll_top())
-            });
-        self.panel.set_value(bottom.unwrap_or(0).max(0));
-        self.tab.set(tab);
-    }
     pub(crate) fn go(self, tab: Tab) {
         if self.busy.get_untracked() {
             return;
@@ -322,12 +329,12 @@ impl App {
         match (from, tab) {
             (Tab::Train, _) => {
                 let _ = history().push_state_with_url(&JsValue::NULL, "", None);
-                self.switch(tab);
+                self.tab.set(tab);
             }
             (_, Tab::Train) => {
                 let _ = history().back();
             }
-            _ => self.switch(tab),
+            _ => self.tab.set(tab),
         }
         self.tap("tap");
         focus_screen();

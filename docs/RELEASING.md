@@ -4,7 +4,7 @@ The Android package and Apple app ID are `dev.spwnd.burnout`. The iOS extension 
 
 ## Set up automatic test builds
 
-Do this once. Afterwards a `v1.1.0` tag sends the app to Google Play internal testing and TestFlight, and a `ui-v1.1.1` tag sends an over-the-air update. No Mac is needed. Everything secret stays in `~/burnout-signing` on your computer and in GitHub's secrets.
+Do this once. Afterwards a `v1.1.0` tag sends the app to Google Play internal and closed testing and to TestFlight, and a `ui-v1.1.1` tag sends an over-the-air update. No Mac is needed. Everything secret stays in `~/burnout-signing` on your computer and in GitHub's secrets.
 
 ### 1. Before any store work
 
@@ -27,7 +27,7 @@ The address and public key are built into the app, so set them **before the firs
 3. Run `scripts/signing.sh android`.
 4. Let GitHub upload builds. In [Google Cloud](https://console.cloud.google.com/) create a project and enable the [Google Play Android Developer API](https://console.cloud.google.com/apis/library/androidpublisher.googleapis.com). Under **IAM & Admin > Service Accounts** create an account with no roles. Open it, then **Keys > Add key > Create new key > JSON**. Save the file as `~/burnout-signing/play.json`.
 5. In Play Console open **Users and permissions > Invite new users**. Enter the service account's email address. Under **App permissions** add Burnout with **View app information** and **Release apps to testing tracks**.
-6. In **Testing > Internal testing > Testers** create an email list with yourself on it.
+6. In **Testing > Internal testing > Testers** create an email list with yourself on it. In **Testing > Closed testing > Alpha > Manage track** choose the countries and testers. Every build goes to both. Google reviews closed releases, so they arrive later. Someone in both tests gets the internal one.
 
 ### 4. Apple
 
@@ -63,7 +63,7 @@ Raise the **last** number for over-the-air updates and the **middle** one for st
 
 ## Deploy the account service first
 
-Skip deployment for an edition without accounts. For a connected build, keep the API compatible with already installed clients. The [backend guide](BACKEND.md) has the deployment commands and recovery procedure. One server with Docker Compose is enough to start. The steps below describe the larger Kubernetes setup.
+Skip deployment for an edition without accounts. For a connected build, keep the API compatible with already installed clients. The server drops fields it does not know. Until it runs a version that knows `body`, phones keep body details and weigh-ins to themselves and send them again on every sync. Rolling it back to 1.2.0 has the same effect. The [backend guide](BACKEND.md) has the deployment commands and recovery procedure. One server with Docker Compose is enough to start. The steps below describe the larger Kubernetes setup.
 
 1. Choose the hosting region and backup lifetime. Provision a dedicated PostgreSQL 17 database with encrypted storage and backups. Use verified TLS (`sslmode=verify-full`). Create an owner for migrations and an unprivileged `burnout_app` login for the service. Rehearse a restore that invalidates sessions and reapplies deletions.
 2. Build [the server image](../server/Dockerfile). Pin an immutable version in the [production overlay](../deploy/overlays/production). Configure the ingress hostname, TLS certificate (`burnout-tls`), private network rules and exact `TRUSTED_PROXIES` count. Expose the API over HTTPS only. Keep metrics private. Disable logging of bodies, headers, query strings and SQL parameters at every layer.
@@ -138,6 +138,7 @@ Leave repository variables `BURNOUT_OTA_URL` and `BURNOUT_OTA_PUBKEY` unset to d
 | `READ_RESTING_HEART_RATE` | Show a resting value for comparison when present |
 | `READ_ACTIVE_CALORIES_BURNED` | Show active energy over the logged interval |
 | `READ_EXERCISE` | Show exercise time recorded by a connected source |
+| `READ_STEPS` | Show today’s steps and the usual number under Activity |
 
 ### Native libraries and 16 KB pages
 
@@ -171,18 +172,19 @@ Use [Apple’s App Privacy definitions](https://developer.apple.com/app-store/ap
 | --- | --- | --- |
 | Email, account ID, login and recovery | Email Address and User ID | Personal info → Email address and User IDs. Account management and security. Select **Other** for account creation: an emailed code, no password. |
 | First and last name, optional | Name | Personal info → Name. Optional. App functionality and account management. |
-| Workouts, food diary, nutrients and goals | Fitness and Health | Health and fitness → Fitness info and Health info. App functionality. |
+| Workouts, food diary, nutrients, goals, height, weight, birth year and sex | Fitness and Health | Health and fitness → Fitness info and Health info. App functionality. |
 | Notes, custom moves, figures, saved meal descriptions and preferences | Other User Content | App activity → Other user-generated content. App functionality. |
 | Account-linked daily estimate use to enforce limits | Product Interaction | App activity → App interactions. App functionality and abuse prevention. |
+| Rough location, optional, sent with an estimate | Coarse Location, not linked, unless every processor uses it solely to answer the live request and retains no copy | Location → Approximate location. Optional. Mark ephemeral only if every hop processes in memory for this request alone. App functionality. |
 | Optional photo sent for an estimate | Omit Photos or Videos only if every processor uses it solely to answer the live request and retains no copy | Declare Photos under Photos and videos. Mark ephemeral only if every hop processes in memory for this request alone. App functionality. |
 
 - **Apple** — Mark retained account data linked to the user for App Functionality. No tracking. The app [privacy manifest](../src-tauri/gen/apple/burnout-app_iOS/PrivacyInfo.xcprivacy) reflects those categories. The widget declares no collection. The offline store job removes the account categories. Verify Xcode’s report against the final configuration.
 - **Google** — Declare collection, optional when the user can stay a guest, and encryption in transit after verifying every endpoint. Include ephemeral transmissions. Saved food text and results persist through sync. Treat transfers to hosting, mail, OpenRouter and model providers as exempt from sharing only where contracts and practice meet the service provider definition or another stated exception. Otherwise disclose sharing. Never assume that zero retention establishes this exemption.
 - **Both** — HealthKit and Health Connect readings are processed locally. The health and fitness declarations above cover user-entered and synced data. Audit infrastructure logs, IP-derived abuse counters, support channels, API diagnostics and any OTA host separately. Update the answers and manifests for any further retained data or independent processor use.
 
-### Camera, photos and health
+### Camera, photos, location and health
 
-On iOS, verify the [camera and HealthKit prompts](../src-tauri/gen/apple/burnout-app_iOS/Info.plist). The camera is for a meal estimate. The file chooser grants the selected image. No full library or write access is needed. On Android the [manifest](../src-tauri/gen/android/app/src/main/AndroidManifest.xml) queries the system camera intent. Check the merged manifest has no direct camera, broad media or storage permission. The [Health Connect rationale](../crates/plugin/android/src/main/java/dev/spwnd/burnout/plugin/Health.kt) explains four optional reads. Check capture, selection, cancellation and refusal on both platforms. Verify manual entry works after refusal.
+On iOS, verify the [camera and HealthKit prompts](../src-tauri/gen/apple/burnout-app_iOS/Info.plist). The camera is for a meal estimate. The file chooser grants the selected image. No full library or write access is needed. On Android the [manifest](../src-tauri/gen/android/app/src/main/AndroidManifest.xml) queries the system camera intent. Check the merged manifest has no direct camera, broad media or storage permission. The [Health Connect rationale](../crates/plugin/android/src/main/java/dev/spwnd/burnout/plugin/Health.kt) explains five optional reads. Location uses only `ACCESS_COARSE_LOCATION` on Android and reduced accuracy while in use on iOS. The prompt follows the in-app explanation. Check refusal, and that a meal is still estimated after access is revoked in system settings. Check capture, selection, cancellation and refusal on both platforms. Verify manual entry works after refusal.
 
 Review the iOS backup policy against [Apple guideline 5.1.3(ii)](https://developer.apple.com/app-store/review/guidelines/#health-and-health-research). Apple restricts storing personal health information in iCloud. The app saves no HealthKit readings. Its user-entered diaries are eligible for system backup. Check whether those files need exclusion before submission.
 
