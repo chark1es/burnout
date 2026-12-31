@@ -130,15 +130,6 @@ pub(super) fn Welcome(app: App) -> impl IntoView {
     }
 }
 
-pub(crate) fn units(app: App) -> impl IntoView {
-    segments(
-        "Weight unit",
-        vec![(Unit::Kg, "kg".into()), (Unit::Lb, "lb".into())],
-        move || app.state.with(|s| s.settings.unit),
-        move |u| app.preferences(|s| s.unit = u),
-    )
-}
-
 /// A code on its way, kept so that reading the email can’t lose the place.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Pending {
@@ -423,9 +414,12 @@ impl App {
         self.home();
         // On a new phone the welcome screen, or the name after it, is the root.
         if self.route() != Route::Home {
-            self.replace(Route::Home)
+            self.begin()
         }
-        self.success("You’re signed in.");
+        // The next question says as much, and a notice would cover its top.
+        if self.route() == Route::Home {
+            self.success("You’re signed in.");
+        }
     }
 }
 

@@ -2,5 +2,5 @@
 description = "Allow the local UI to use device features. Only the host writes widget snapshots."
 permissions = [
   "allow-health-status", "allow-health-request", "allow-health-read", "allow-health-open-settings",
-  "allow-timer-schedule", "allow-timer-cancel", "allow-share-file", "allow-pick-file", "allow-photo-read", "allow-haptic"
+  "allow-timer-schedule", "allow-timer-cancel", "allow-share-file", "allow-pick-file", "allow-photo-read", "allow-location-read", "allow-haptic"
 ]

@@ -353,7 +353,7 @@ pub(super) fn EditSet(app: App, set: String) -> impl IntoView {
         <Screen app title="Edit set">
             <h1 style="margin:8px 0 12px">{name}</h1>
             {dials(app, e)}
-            <button class="btn gap-2" on:click=move |_| match e.values() {
+            <button class="btn gap-4" on:click=move |_| match e.values() {
                 Ok((n, g)) => if app.change(|s| edit.save(s, n, g)) { app.done() },
                 Err(err) => app.error(err),
             }>"Save"</button>

@@ -61,6 +61,41 @@ pub(super) fn timing(e: Editor) -> impl IntoView {
     view! { <div class="anim-timing">{speed}{hold}</div> }
 }
 
+/// What a drag in a side view cannot reach.
+pub(super) fn turnout(e: Editor) -> impl IntoView {
+    let side = move |label, i: usize| {
+        let low = *OPEN_RANGE.start();
+        slider(
+            e,
+            label,
+            (*OPEN_RANGE.end() - low) as u32,
+            move |d| (d.frame().pose.open[i] - low).round() as u32,
+            move |d| format!("{:.0}°", d.frame().pose.open[i]),
+            move |d, v| d.frame_mut().pose.open[i] = v as f32 + low,
+        )
+    };
+    let foot = move |label, i: usize| {
+        let low = *TOES_RANGE.start();
+        slider(
+            e,
+            label,
+            (*TOES_RANGE.end() - low) as u32,
+            move |d| (d.frame().pose.toes[i] - low).round() as u32,
+            move |d| format!("{:.0}°", d.frame().pose.toes[i]),
+            move |d, v| d.frame_mut().pose.toes[i] = v as f32 + low,
+        )
+    };
+    view! {
+        <details>
+            <summary>"Sideways and feet"</summary>
+            {side("Arms out to the side", 0)}
+            {side("Legs out to the side", 1)}
+            {foot("Near toes down", 1)}
+            {foot("Far toes down", 0)}
+        </details>
+    }
+}
+
 fn proportion(
     e: Editor,
     label: &'static str,
@@ -80,14 +115,34 @@ fn proportion(
     )
 }
 
-const PROPS: [(Prop, &str); 7] = [
-    (Prop::None, "None"),
-    (Prop::Barbell, "Barbell"),
-    (Prop::Dumbbells, "Dumbbells"),
-    (Prop::Cable, "Cable and handle"),
-    (Prop::Bench, "Bench"),
-    (Prop::BenchDumbbells, "Bench and dumbbells"),
-    (Prop::Seat, "Machine seat"),
+/// What people see around the figure, and what older apps draw instead.
+type Gear = (Prop, Option<Rig>);
+const GEAR: [(Gear, &str); 22] = [
+    ((Prop::None, None), "None"),
+    ((Prop::Barbell, None), "Barbell"),
+    ((Prop::Dumbbells, None), "Dumbbells"),
+    (
+        (Prop::Dumbbells, Some(Rig::Goblet)),
+        "One dumbbell in both hands",
+    ),
+    ((Prop::Cable, None), "Cable and handle"),
+    ((Prop::Bench, None), "Bench"),
+    ((Prop::BenchDumbbells, None), "Bench and dumbbells"),
+    ((Prop::Seat, None), "Machine seat"),
+    ((Prop::Seat, Some(Rig::ChestPress)), "Chest press"),
+    ((Prop::Seat, Some(Rig::ChestFly)), "Chest fly"),
+    ((Prop::Cable, Some(Rig::Pulldown)), "Lat pulldown"),
+    ((Prop::Cable, Some(Rig::Row)), "Seated row"),
+    ((Prop::Cable, Some(Rig::CableRow)), "Cable row"),
+    ((Prop::Cable, Some(Rig::Pushdown)), "High cable"),
+    ((Prop::None, Some(Rig::LegPress)), "Leg press"),
+    ((Prop::Seat, Some(Rig::LegExtension)), "Leg extension"),
+    ((Prop::Seat, Some(Rig::LegCurl)), "Leg curl"),
+    ((Prop::Seat, Some(Rig::Abductor)), "Hip abduction"),
+    ((Prop::None, Some(Rig::Rail)), "Rail to hold"),
+    ((Prop::None, Some(Rig::Treadmill)), "Treadmill"),
+    ((Prop::Seat, Some(Rig::Bike)), "Exercise bike"),
+    ((Prop::Cable, Some(Rig::Rower)), "Rowing machine"),
 ];
 const INKS: [(Ink, &str); 5] = [
     (Ink::Inherit, "Match the screen"),
@@ -126,7 +181,7 @@ pub(super) fn figure(e: Editor) -> impl IntoView {
     view! {
         <details class="anim-figure">
             <summary>"Figure"</summary>
-            {choice(e, "Equipment", &PROPS, |a| a.prop, |a,v| a.prop = v)}
+            {choice(e, "Equipment", &GEAR, |a| (a.prop, a.rig), |a,v| (a.prop, a.rig) = v)}
             {choice(e, "Colour", &INKS, |a| a.figure.colour, |a,v| a.figure.colour = v)}
             {proportion(e, "Height", |s| &mut s.height)}
             {proportion(e, "Arms and legs", |s| &mut s.limbs)}

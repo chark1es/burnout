@@ -1,47 +1,36 @@
 /* --------------------------------------------------------------- figure */
-/* A figure has a far side, a core and a near side, each with a base and a lit
-   tone. The gap keeps limbs apart where they cross. Panels swap the set. */
+/* One flat body. Whatever is on the far side takes a softer tone, equipment is
+   quiet, and what is being moved carries the accent. Panels swap the set. */
 :root {
-    --f-far: #A79C92; --f-far-lit: #BDB3AA;
-    --f-core: #4A423B; --f-core-lit: #635950;
-    --f-near: #2B2622; --f-near-lit: #554B43;
+    --f-near: #2E2925; --f-far: #A3978B;
     --f-band: var(--accent);
-    --f-iron: #B93404; --f-iron-lit: #E8541C;
-    --f-frame: #C9C1B8; --f-frame-lit: #DAD3CC;
-    --f-gap: var(--well); --f-shadow: rgb(38 28 20 / .07);
+    --f-iron: #C93A08; --f-iron-lit: #EC5B22;
+    --f-frame: #D9D2CA; --f-frame-lit: #E6E1DB;
+    --f-gap: var(--well); --f-shadow: rgb(38 28 20 / .06);
 }
 :root[data-theme="dark"] {
-    --f-far: #6F665E; --f-far-lit: #857B72;
-    --f-core: #BDB3A9; --f-core-lit: #D6CEC5;
-    --f-near: #DDD5CC; --f-near-lit: #FFFFFF;
-    --f-iron: #C9450F; --f-iron-lit: #FF7A45;
-    --f-frame: #4B443D; --f-frame-lit: #5E564E;
-    --f-shadow: rgb(0 0 0 / .26);
+    --f-near: #F2ECE5; --f-far: #8B8178;
+    --f-iron: #D94E14; --f-iron-lit: #FF7F4C;
+    --f-frame: #463F39; --f-frame-lit: #59514A;
+    --f-shadow: rgb(0 0 0 / .24);
 }
 .hero {
-    --f-far: #F0936C; --f-far-lit: #F6AA88;
-    --f-core: #FBC9B2; --f-core-lit: #FFE0D2;
-    --f-near: #FFD9C8; --f-near-lit: #FFFFFF;
+    --f-near: #FFF1EA; --f-far: #F0956F;
     --f-band: #8A2903;
     --f-iron: #7E2303; --f-iron-lit: #A33208;
-    --f-frame: #F2A586; --f-frame-lit: #F9BDA3;
+    --f-frame: #E8703F; --f-frame-lit: #F08A60;
     --f-gap: var(--panel); --f-shadow: rgb(90 22 0 / .17);
 }
-.f-solid { stroke: var(--f-gap); stroke-width: 2.6; stroke-linejoin: round; paint-order: stroke; }
-.f-shadow { fill: var(--f-shadow); }
+.f-shadow { fill: var(--f-shadow); } .f-gap { fill: var(--f-gap); }
 .f-frame { fill: var(--f-frame); } .f-frame-lit { fill: var(--f-frame-lit); }
 .f-iron { fill: var(--f-iron); } .f-iron-lit { fill: var(--f-iron-lit); }
-.f-far { fill: var(--f-far); } .f-far-lit { fill: var(--f-far-lit); }
-.f-core { fill: var(--f-core); } .f-core-lit { fill: var(--f-core-lit); }
-.f-near { fill: var(--f-near); } .f-near-lit { fill: var(--f-near-lit); }
+.f-far { fill: var(--f-far); } .f-near { fill: var(--f-near); }
 .f-band { fill: var(--f-band); }
-/* A chosen colour covers the body. The outline keeps pale ones legible. */
+/* A chosen colour covers the body, with the far side fading towards the page. */
 .ink.a1 { --f-ink: var(--a1); } .ink.a2 { --f-ink: var(--a2); }
 .ink.a3 { --f-ink: var(--a3); } .ink.a4 { --f-ink: var(--a4); }
-.ink { --f-band: currentColor; }
-.ink :is(.f-far, .f-core, .f-near) { fill: var(--f-ink); stroke: currentColor; stroke-width: 2; }
-.ink :is(.f-core-lit, .f-near-lit) { fill: #fff; fill-opacity: .2; }
-.ink .f-far-lit { fill: #000; fill-opacity: .16; }
+.ink { --f-band: var(--f-gap); --f-near: var(--f-ink); --f-far: var(--f-ink); }
+.ink .f-far { opacity: .5; }
 
 .anim-player {
     display: grid;

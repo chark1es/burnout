@@ -21,6 +21,18 @@ for (const colorScheme of ['light', 'dark']) {
     const page = await open('?demo=empty', options);
     await visible(button(page, 'Email me a code'));
     await shot(page, 'welcome');
+    await tap(page, 'Continue without an account');
+    await top(page).getByRole('radio', { name: /^Lose weight/ }).click();
+    await shot(page, 'goal');
+    await tap(page, 'Continue');
+    for (const [name, value] of [['Height', '178'], ['Birth year', '1994'], ['Weight', '78.5']]) await top(page).getByLabel(name, { exact: true }).fill(value);
+    await shot(page, 'about-you');
+    await tap(page, 'Continue');
+    await see(page, 'How active are you?');
+    await tap(page, 'Continue');
+    await see(page, 'Your plan');
+    await shot(page, 'targets');
+    await page.reload();
     await guest(page);
     await shot(page, 'train-new');
     await tap(page, 'Food');
@@ -77,6 +89,12 @@ for (const colorScheme of ['light', 'dark']) {
     await tap(page, /Daily total and targets$/);
     await see(page, 'Your day');
     await shot(page, 'your-day');
+  };
+  cases['activity-' + colorScheme] = async open => {
+    const page = await open('?demo=1', options);
+    await tap(page, 'Activity');
+    await visible(button(page, 'See all numbers'));
+    await shot(page, 'activity');
   };
   cases['account-' + colorScheme] = async open => {
     const page = await open('?demo=1', options);

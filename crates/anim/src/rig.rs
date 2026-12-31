@@ -1,5 +1,5 @@
 use crate::{FigureStyle, Limb, Point, Pose};
-use std::ops::{Add, Sub};
+use std::ops::{Add, Mul, Sub};
 
 impl Add for Point {
     type Output = Point;
@@ -11,6 +11,13 @@ impl Sub for Point {
     type Output = Point;
     fn sub(self, rhs: Point) -> Self::Output {
         Point::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
+impl Mul<f32> for Point {
+    type Output = Point;
+    fn mul(self, k: f32) -> Self::Output {
+        Point::new(self.x * k, self.y * k)
     }
 }
 
@@ -157,7 +164,10 @@ impl Pose {
             std::array::from_fn(|i| self.arms[i].points(roots(shoulders, i), style.lengths(true)));
         let legs =
             std::array::from_fn(|i| self.legs[i].points(roots(self.hips, i), style.lengths(false)));
-        let toes = legs.map(|leg| leg[2] + Point::new(self.facing * 17. * style.height, 0.));
+        let toes = std::array::from_fn(|i| {
+            let (sin, cos) = self.toes[i].to_radians().sin_cos();
+            legs[i][2] + Point::new(self.facing * cos, sin) * (17. * style.height)
+        });
         Skeleton {
             hips: self.hips,
             shoulders,
@@ -225,6 +235,9 @@ impl Pose {
             facing: self.facing + t * (next.facing - self.facing),
             arms: std::array::from_fn(|i| self.arms[i].mix(next.arms[i], arms)),
             legs: std::array::from_fn(|i| self.legs[i].mix(next.legs[i], t)),
+            open: [(0, arms), (1, t)]
+                .map(|(i, t)| self.open[i] + t * (next.open[i] - self.open[i])),
+            toes: std::array::from_fn(|i| self.toes[i] + t * (next.toes[i] - self.toes[i])),
         };
         // A shared endpoint signals a planted limb. Re-solve the joint as
         // the root moves, unless the two poses deliberately reverse the bend.

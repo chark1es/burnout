@@ -20,7 +20,7 @@ awk '$1 ~ /^0x/ && $NF == "_init_plugin_burnout" { live = 1 } END { exit !live }
 # anywhere in the binary would not prove this class implements the command.
 methods=$(xcrun dyld_info -objc "$binary") || fail "Cannot inspect Objective-C metadata."
 selectors=(
-  healthStatus: healthRequest: healthRead: healthOpenSettings:
+  healthStatus: healthRequest: healthRead: healthOpenSettings: locationRead:
   widgetUpdate:error: timerSchedule:error: timerCancel:
   shareFile:error: pickFile: haptic:error:
 )

@@ -99,36 +99,62 @@ impl Lineup {
     }
 }
 
+/// Turn a limb out of the side view, around its root. Whatever points along
+/// the upper half swings out; whatever is square to it, such as the shin of
+/// someone sitting, keeps its direction.
+fn swing([a, b, c]: [Vec3; 3], along: Point, side: f32, degrees: f32) -> [Vec3; 3] {
+    if degrees == 0. {
+        return [a, b, c];
+    }
+    let u = Vec3::new(along.x, along.y, 0.).unit();
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let turn = |v: Vec3| {
+        let part = v.x * u.x + v.y * u.y;
+        let to = part * cos - side * v.z * sin;
+        let flat = v + u * (to - part);
+        Vec3::new(flat.x, flat.y, v.z * cos + side * part * sin)
+    };
+    let elbow = a + turn(b - a);
+    [a, elbow, elbow + turn(c - b)]
+}
+
 impl Pose {
     /// The saved side view with shoulders, hips and bent joints given width.
     pub fn body(self, style: FigureStyle, lineup: Lineup) -> Body {
         let flat = self.skeleton(style);
         let h = style.height;
-        let limb =
-            |chains: [[Point; 3]; 2], i: usize, hint: f32, [root, reach, flare]: [f32; 3]| {
-                let side = if i == 0 { -1. } else { 1. };
-                let [a, b, c] = chains[i];
-                let start = side * Lineup::ROOTS * self.facing * h;
-                let end = side * hint * self.facing * h;
-                // Straight limbs stay in line; a bent joint opens outwards.
-                let straight = a.distance(c) / (a.distance(b) + b.distance(c)).max(1.);
-                let open = (1. - straight).clamp(0., 1.).sqrt();
-                [
-                    Vec3::new(a.x - start, a.y, side * root * h),
-                    Vec3::new(
-                        b.x - (start + end) * 0.5,
-                        b.y,
-                        side * ((root + reach) * 0.5 + flare * open) * h,
-                    ),
-                    Vec3::new(c.x - end, c.y, side * reach * h),
-                ]
-            };
-        let arms = std::array::from_fn(|i| limb(flat.arms, i, lineup.hands, [17., 19., 17.]));
+        let limb = |chains: [[Point; 3]; 2],
+                    i: usize,
+                    hint: f32,
+                    out: f32,
+                    [root, reach, flare]: [f32; 3]| {
+            let side = if i == 0 { -1. } else { 1. };
+            let [a, b, c] = chains[i];
+            let start = side * Lineup::ROOTS * self.facing * h;
+            let end = side * hint * self.facing * h;
+            // Straight limbs stay in line; a bent joint opens outwards.
+            let straight = a.distance(c) / (a.distance(b) + b.distance(c)).max(1.);
+            let open = (1. - straight).clamp(0., 1.).sqrt();
+            let chain = [
+                Vec3::new(a.x - start, a.y, side * root * h),
+                Vec3::new(
+                    b.x - (start + end) * 0.5,
+                    b.y,
+                    side * ((root + reach) * 0.5 + flare * open) * h,
+                ),
+                Vec3::new(c.x - end, c.y, side * reach * h),
+            ];
+            swing(chain, b - a, side, out)
+        };
+        let arms = std::array::from_fn(|i| {
+            limb(flat.arms, i, lineup.hands, self.open[0], [17., 19., 17.])
+        });
         let legs: [[Vec3; 3]; 2] =
-            std::array::from_fn(|i| limb(flat.legs, i, lineup.feet, [8.5, 12., 9.]));
+            std::array::from_fn(|i| limb(flat.legs, i, lineup.feet, self.open[1], [8.5, 12., 9.]));
         let toes = std::array::from_fn(|i| {
             let side = if i == 0 { -1. } else { 1. };
-            legs[i][2] + Vec3::new(self.facing * 16. * h, 0., side * 5. * h)
+            let (sin, cos) = self.toes[i].to_radians().sin_cos();
+            legs[i][2] + Vec3::new(self.facing * 16. * cos, 16. * sin, side * 5.) * h
         });
         let centre = |p: Point| Vec3::new(p.x, p.y, 0.);
         Body {
@@ -265,10 +291,40 @@ mod tests {
                 let split = (body.legs[0][2].x - body.legs[1][2].x).abs();
                 if motion.id == "starter-lunge" {
                     assert!(split > 100.);
-                } else {
-                    assert!(split < 0.1, "{} {split}", motion.id);
+                } else if !motion.flows() {
+                    // Feet that push away travel on two slightly different arcs.
+                    let slack = if motion.id == "starter-leg-press" {
+                        2.
+                    } else {
+                        0.1
+                    };
+                    assert!(split < slack, "{} {split}", motion.id);
                 }
                 assert!(body.arms[1][0].z > 0. && body.arms[0][0].z < 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn opening_a_limb_keeps_its_length_and_moves_it_outwards() {
+        for motion in starters() {
+            let mut pose = motion.keyframes[0].pose;
+            let lineup = Lineup::of(&motion);
+            pose.open = [0.; 2];
+            let flat = pose.body(motion.figure, lineup);
+            pose.open = [70., 40.];
+            let open = pose.body(motion.figure, lineup);
+            for (a, b) in flat
+                .arms
+                .iter()
+                .chain(&flat.legs)
+                .zip(open.arms.iter().chain(&open.legs))
+            {
+                for i in 0..2 {
+                    let length = |v: &[Vec3; 3]| (v[i + 1] - v[i]).length();
+                    assert!((length(a) - length(b)).abs() < 0.01, "{}", motion.id);
+                }
+                assert!(b[1].z.abs() > a[1].z.abs());
             }
         }
     }

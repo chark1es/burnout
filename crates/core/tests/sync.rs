@@ -390,6 +390,7 @@ fn record_validation_normalises_and_hashes_are_stable() {
             for key in [
                 "health_enabled",
                 "journal_consent",
+                "share_location",
                 "auto_update",
                 "onboarded",
             ] {
@@ -688,8 +689,12 @@ fn guessed_unit_is_not_a_first_sign_in_edit_but_a_changed_preference_is() {
         assert!(next.settings.journal_consent);
         assert!(changes(&next, &meta).is_empty());
         local.settings.default_rest_secs = 45;
-        let next = apply(&local, &mut SyncState::default(), records(&other, 1)).unwrap();
-        assert_eq!(next.settings, local.settings);
+        let mut meta = SyncState::default();
+        let next = apply(&local, &mut meta, records(&other, 1)).unwrap();
+        assert_eq!(next.settings.default_rest_secs, 45);
+        assert_eq!(next.settings.theme, Theme::Dark);
+        assert_eq!(next.settings.unit, Unit::Kg);
+        assert_eq!(changes(&next, &meta).len(), 1);
     }
 }
 
@@ -1018,4 +1023,240 @@ fn open_forms_patch_the_latest_values_and_can_restore_a_removed_record() {
     assert_eq!(state.workouts[0].sets.len(), 1);
     assert_eq!(state.workouts[0].sets[0].reps, 9);
     state.validate().unwrap();
+}
+
+#[test]
+fn weigh_ins_from_two_phones_both_survive() {
+    let mut phone = empty();
+    let mut body = Body {
+        height_mm: Some(1800),
+        ..Default::default()
+    };
+    body.weigh("2026-01-01", 80_000).unwrap();
+    phone.settings.body = Some(body);
+    let mut meta = synced(&phone);
+    let mut other = phone.clone();
+    let weigh = |s: &mut AppState, day: &str, grams| {
+        s.settings.body.as_mut().unwrap().weigh(day, grams).unwrap()
+    };
+    weigh(&mut phone, "2026-01-02", 79_000);
+    weigh(&mut phone, "2026-01-03", 78_000);
+    weigh(&mut other, "2026-01-03", 70_000);
+    weigh(&mut other, "2026-01-04", 77_000);
+    let next = apply(&phone, &mut meta, vec![record(&other, K::Settings, 90)]).unwrap();
+    let weights = next.settings.body.as_ref().unwrap().weights.clone();
+    assert_eq!(
+        weights.into_values().collect::<Vec<_>>(),
+        [80_000, 79_000, 78_000, 77_000]
+    );
+    assert_eq!(changes(&next, &meta).len(), 1);
+    // Without local edits the account decides, including what was removed.
+    let mut meta = synced(&next);
+    other.settings.body.as_mut().unwrap().weights.clear();
+    let next = apply(&next, &mut meta, vec![record(&other, K::Settings, 90)]).unwrap();
+    assert!(next.settings.body.as_ref().unwrap().weights.is_empty());
+    assert!(changes(&next, &meta).is_empty());
+}
+
+#[test]
+fn an_older_version_cannot_erase_body_details() {
+    let mut phone = empty();
+    phone.settings.body = Some(Body::default());
+    let mut meta = synced(&phone);
+    let mut old = empty();
+    old.settings.theme = Theme::Dark;
+    let sent = record(&old, K::Settings, 90);
+    assert!(sent.data.as_ref().unwrap().get("body").is_none());
+    let next = apply(&phone, &mut meta, vec![sent]).unwrap();
+    assert_eq!(next.settings.theme, Theme::Dark);
+    assert_eq!(next.settings.body, phone.settings.body);
+    // Now differs from the account, so the details are sent again.
+    assert_eq!(changes(&next, &meta).len(), 1);
+}
+
+fn weighed(s: &AppState, days: &[(&str, u32)]) -> AppState {
+    let mut s = s.clone();
+    let body = s.settings.body.get_or_insert_default();
+    for (day, grams) in days {
+        body.weigh(day, *grams).unwrap();
+    }
+    s
+}
+
+#[test]
+fn an_updated_app_reads_what_its_older_version_skipped() {
+    let account = weighed(&empty(), &[("2026-01-01", 80_000), ("2026-01-02", 79_000)]);
+    // The older version kept neither the details nor a note of their absence.
+    let mut phone = empty();
+    let mut meta = synced(&phone);
+    assert_eq!(meta.fields, 0);
+    meta.cursor = 90;
+    for known in meta.known.values_mut() {
+        known.rev = 90;
+        known.sets.clear();
+    }
+    let page = || vec![record(&account, K::Settings, 90)];
+    meta.prepare(&phone);
+    assert_eq!(meta.cursor, 0);
+    let mut edited = meta.clone();
+    let next = apply(&phone, &mut meta, page()).unwrap();
+    assert_eq!(next.settings, account.settings);
+    assert!(changes(&next, &meta).is_empty());
+    // Only once, and an edit made before the update survives it.
+    meta.prepare(&next);
+    assert_eq!(meta.cursor, 90);
+    phone.settings.theme = Theme::Dark;
+    let next = apply(&phone, &mut edited, page()).unwrap();
+    assert_eq!(next.settings.theme, Theme::Dark);
+    assert_eq!(next.settings.body, account.settings.body);
+}
+
+#[test]
+fn each_preference_keeps_the_side_that_changed_it() {
+    let start = weighed(&empty(), &[("2026-01-01", 80_000), ("2026-01-02", 90_000)]);
+    let mut meta = synced(&start);
+    // The other phone sets a target, corrects one weight and removes one.
+    let mut other = weighed(&start, &[("2026-01-01", 81_000)]);
+    other.settings.kcal_target = Some(2_300);
+    let body = other.settings.body.as_mut().unwrap();
+    body.weights.remove("2026-01-02");
+    let mut phone = start.clone();
+    phone.settings.theme = Theme::Dark;
+    let page = vec![record(&other, K::Settings, 90)];
+    let next = apply(&phone, &mut meta.clone(), page.clone()).unwrap();
+    assert_eq!(next.settings.theme, Theme::Dark);
+    assert_eq!(next.settings.kcal_target, Some(2_300));
+    assert_eq!(next.settings.body, other.settings.body);
+    // A weigh-in here does not undo the target set there.
+    let phone = weighed(&start, &[("2026-01-03", 79_000)]);
+    let next = apply(&phone, &mut meta, page).unwrap();
+    assert_eq!(next.settings.kcal_target, Some(2_300));
+    assert!(
+        next.settings
+            .body
+            .unwrap()
+            .weights
+            .contains_key("2026-01-03")
+    );
+}
+
+#[test]
+fn a_weigh_in_log_and_the_goal_merge_apart() {
+    let start = weighed(&empty(), &[("2026-01-01", 80_000), ("2026-01-02", 90_000)]);
+    let mut meta = synced(&start);
+    let remove = |s: &AppState, day: &str| {
+        let mut s = s.clone();
+        s.settings.body.as_mut().unwrap().weights.remove(day);
+        s
+    };
+    // Only this side touched the log, so what it removed stays removed.
+    let phone = remove(&start, "2026-01-02");
+    let mut other = start.clone();
+    other.settings.sound = !other.settings.sound;
+    let page = vec![record(&other, K::Settings, 90)];
+    let next = apply(&phone, &mut meta.clone(), page).unwrap();
+    assert_eq!(next.settings.body, phone.settings.body);
+    assert_eq!(next.settings.sound, other.settings.sound);
+    // Also when the removed weigh-in was sent, but the reply never came.
+    let sent = weighed(&start, &[("2026-01-03", 70_000)]);
+    let mut unsure = meta.clone();
+    unsure.begin_push(&changes(&sent, &unsure));
+    let page = vec![record(&sent, K::Settings, 90)];
+    let next = apply(&start, &mut unsure, page).unwrap();
+    assert_eq!(next.settings.body, start.settings.body);
+    // A weigh-in here leaves the goal chosen there alone.
+    let phone = weighed(&start, &[("2026-01-03", 79_000)]);
+    let mut other = weighed(&start, &[("2026-01-04", 78_000)]);
+    other.settings.body.as_mut().unwrap().goal = Goal::Gain;
+    let page = vec![record(&other, K::Settings, 90)];
+    let next = apply(&phone, &mut meta, page).unwrap();
+    let body = next.settings.body.unwrap();
+    assert_eq!((body.goal, body.weights.len()), (Goal::Gain, 4));
+}
+
+#[test]
+fn the_account_brings_both_of_its_units() {
+    let account = empty();
+    let mut local = empty();
+    local.settings.unit = Unit::Lb;
+    local.settings.height_unit = Some(HeightUnit::Ft);
+    for rest in [90, 45] {
+        local.settings.default_rest_secs = rest;
+        let mut meta = SyncState::default();
+        let next = apply(&local, &mut meta, records(&account, 1)).unwrap();
+        assert_eq!(next.settings.unit, Unit::Kg);
+        assert_eq!(next.settings.height_unit(), HeightUnit::Cm);
+        // Also when the account's two units differ from each other.
+        let mut mixed = account.clone();
+        mixed.settings.height_unit = Some(HeightUnit::Ft);
+        local.settings.height_unit = Some(HeightUnit::Cm);
+        let next = apply(&local, &mut SyncState::default(), records(&mixed, 1)).unwrap();
+        assert_eq!(next.settings.height_unit, Some(HeightUnit::Ft));
+    }
+}
+
+#[test]
+fn a_first_weigh_in_does_not_answer_the_other_questions() {
+    let mut account = weighed(&empty(), &[("2026-01-01", 80_000)]);
+    let body = account.settings.body.as_mut().unwrap();
+    body.height_mm = Some(1_800);
+    body.birth_year = Some(1990);
+    body.goal = Goal::Lose;
+    body.activity = Activity::High;
+    let phone = weighed(&empty(), &[("2026-01-02", 79_000)]);
+    let page = vec![record(&account, K::Settings, 90)];
+    // Before the first sign-in, and on a phone that already syncs.
+    for mut meta in [SyncState::default(), synced(&empty())] {
+        let next = apply(&phone, &mut meta, page.clone()).unwrap();
+        let mut body = next.settings.body.unwrap();
+        assert_eq!(body.weights.len(), 2);
+        body.weights.remove("2026-01-02");
+        assert_eq!(Some(body), account.settings.body);
+    }
+}
+
+#[test]
+fn a_replaced_diary_brings_its_own_answers_even_the_usual_ones() {
+    let mut old = weighed(&empty(), &[("2026-01-01", 80_000)]);
+    let mut current = old.clone();
+    let body = current.settings.body.as_mut().unwrap();
+    (body.goal, body.activity, body.sex) = (Goal::Lose, Activity::High, Some(Sex::Male));
+    let page = vec![record(&current, K::Settings, 90)];
+    // The person asked for the old diary here.
+    let mut meta = synced(&current);
+    old.local.replace = true;
+    meta.prepare(&old);
+    let next = apply(&old, &mut meta, page).unwrap();
+    assert_eq!(next.settings.body, old.settings.body);
+    // Here the phone fell back to an older copy, so the account is right.
+    old.local.replace = false;
+    let mut meta = synced(&old);
+    meta.recover(&current);
+    let page = vec![record(&old, K::Settings, 90)];
+    let next = apply(&current, &mut meta, page).unwrap();
+    assert_eq!(next.settings.body, old.settings.body);
+}
+
+#[test]
+fn details_dropped_by_going_back_to_an_older_app_are_not_edits() {
+    let mut account = weighed(&empty(), &[("2026-01-01", 80_000)]);
+    account.settings.height_unit = Some(HeightUnit::Ft);
+    account.settings.body.as_mut().unwrap().height_mm = Some(1_800);
+    let mut meta = synced(&account);
+    // The older app forgets the details and which fields it was told about.
+    meta.fields = 0;
+    let page = vec![record(&account, K::Settings, 90)];
+    for (phone, days) in [
+        (empty(), 1),
+        (weighed(&empty(), &[("2026-01-02", 79_000)]), 2),
+    ] {
+        let mut meta = meta.clone();
+        // The reply to the last push may be missing too.
+        meta.begin_push(&wire(&account));
+        meta.prepare(&phone);
+        let next = apply(&phone, &mut meta, page.clone()).unwrap();
+        let body = next.settings.body.unwrap();
+        assert_eq!((body.height_mm, body.weights.len()), (Some(1_800), days));
+        assert_eq!(next.settings.height_unit, Some(HeightUnit::Ft));
+    }
 }

@@ -39,7 +39,7 @@ impl Nutrition {
         Ok(())
     }
 
-    fn include(&mut self, other: Self) {
+    pub(crate) fn include(&mut self, other: Self) {
         fn sum(a: Option<u32>, b: Option<u32>) -> Option<u32> {
             match (a, b) {
                 (Some(a), Some(b)) => Some(a.saturating_add(b)),

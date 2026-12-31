@@ -18,14 +18,12 @@ pub fn FigurePlayer(
 ) -> impl IntoView {
     let node = NodeRef::new();
     let playback::Playback { moment, spin } = playback::playback(node, animation, playing);
-    let camera = Memo::new(move |_| {
-        animation.with(|a| Camera::fit(a, if turnable { playback::REACH } else { 7. }))
-    });
+    let camera = Memo::new(move |_| animation.with(|a| Camera::fit(a, 7.)));
     let scene = move || {
         let now = moment.get();
         animation.with(|a| {
             let mut scene = Scene::framed(a, now.pose, camera.get());
-            scene.view.turn += now.turn;
+            scene.turn(now.turn);
             scene.breath = now.breath;
             scene
         })
@@ -50,7 +48,7 @@ pub fn FigureStill(animation: Animation, #[prop(optional)] pose: usize) -> impl 
     let picture = stills::request(animation, pose);
     view! {
         <div class="anim-player">
-            <svg aria-hidden="true" viewBox=move || picture.with(|p| p.0.clone())
+            <svg aria-hidden="true" viewBox=move || picture.with(|p| (!p.0.is_empty()).then(|| p.0.clone()))
                 inner_html=move || picture.with(|p| p.1.clone())></svg>
         </div>
     }

@@ -72,7 +72,8 @@ pub(crate) fn check_settings(settings: &Settings) -> Result<(), String> {
                 .protein_target_mg
                 .is_none_or(|n| (1..=MAX_NUTRIENT_MG).contains(&n)),
         "Check your daily targets.",
-    )
+    )?;
+    settings.body.as_ref().map_or(Ok(()), Body::validate)
 }
 
 pub(crate) fn check_workout<'a>(
@@ -181,9 +182,10 @@ pub(crate) fn checksum(data: &mut Value) -> Result<String, String> {
         Sha256::digest(serde_json::to_vec(data).map_err(|e| e.to_string())?)
     ))
 }
-const DEVICE_SETTINGS: [&str; 4] = [
+const DEVICE_SETTINGS: [&str; 5] = [
     "health_enabled",
     "journal_consent",
+    "share_location",
     "auto_update",
     "onboarded",
 ];
@@ -206,10 +208,20 @@ impl Settings {
         Ok(())
     }
 
+    /// Take body details this copy lacks, and any weigh-ins it has not seen.
+    pub(crate) fn include_body(&mut self, other: &Self) {
+        match (&mut self.body, &other.body) {
+            (Some(ours), Some(theirs)) => ours.include_weights(theirs),
+            (None, theirs) => self.body.clone_from(theirs),
+            _ => {}
+        }
+    }
+
     /// Device permissions and first-run choices never travel with a diary.
     pub fn keep_device(&mut self, device: &Self) {
         self.health_enabled = device.health_enabled;
         self.journal_consent = device.journal_consent;
+        self.share_location = device.share_location;
         self.auto_update = device.auto_update;
         self.onboarded = device.onboarded;
     }
@@ -371,6 +383,7 @@ impl ImportPreview {
                 let exercises: HashSet<_> = local.exercises.iter().map(|x| &x.id).collect();
                 let motions: HashSet<_> = local.animations.iter().map(|a| &a.id).collect();
                 let foods: HashSet<_> = local.foods.iter().map(|f| &f.id).collect();
+                next.settings.include_body(&self.data.settings);
                 next.foods.extend(
                     self.data
                         .foods

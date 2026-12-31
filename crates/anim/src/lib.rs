@@ -10,6 +10,36 @@ pub struct Animation {
     pub keyframes: Vec<Keyframe>,
     pub starter: bool,
     pub prop: Prop,
+    /// The machine around the figure. It takes the place of `prop`, which
+    /// stays as what older apps draw. They skip a field they do not know, but
+    /// would refuse the whole record over an unknown `prop`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known"
+    )]
+    pub rig: Option<Rig>,
+}
+
+impl Animation {
+    /// Walking and pedalling never pause, so they keep an even pace.
+    pub fn flows(&self) -> bool {
+        matches!(self.rig, Some(Rig::Treadmill | Rig::Bike))
+    }
+}
+
+/// A machine from a newer app reads as none.
+fn known<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Rig>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Any {
+        Known(Rig),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Option::<Any>::deserialize(from)? {
+        Some(Any::Known(rig)) => Some(rig),
+        _ => None,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,6 +72,26 @@ pub enum Prop {
     Bench,
     BenchDumbbells,
     Seat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rig {
+    ChestPress,
+    ChestFly,
+    Pulldown,
+    Row,
+    CableRow,
+    Pushdown,
+    LegPress,
+    LegExtension,
+    LegCurl,
+    Abductor,
+    Goblet,
+    Rail,
+    Treadmill,
+    Bike,
+    Rower,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -99,6 +149,16 @@ pub struct Pose {
     /// Far side, then near side.
     pub arms: [Limb; 2],
     pub legs: [Limb; 2],
+    /// Degrees that arms and legs open to the side, out of the saved plane.
+    #[serde(default, skip_serializing_if = "level")]
+    pub open: [f32; 2],
+    /// Degrees that the toes point below level, far then near.
+    #[serde(default, skip_serializing_if = "level")]
+    pub toes: [f32; 2],
+}
+
+fn level(pair: &[f32; 2]) -> bool {
+    *pair == [0.; 2]
 }
 
 impl Default for Pose {
@@ -128,6 +188,8 @@ impl Default for Pose {
                     lower: 86.,
                 },
             ],
+            open: [0.; 2],
+            toes: [0.; 2],
         }
     }
 }
@@ -143,7 +205,7 @@ mod space;
 mod starters;
 pub use rig::{Joint, Skeleton};
 pub use space::{Body, Lineup, Spot, Vec3, View};
-pub use starters::{starters, warm_up};
+pub use starters::{starter, starters, warm_up};
 
 /// Starts and lands without a jolt: speed and acceleration are zero at both ends.
 fn ease(t: f32) -> f32 {
@@ -169,6 +231,9 @@ pub fn sample(animation: &Animation, t_ms: f64) -> Pose {
         if time < k.move_ms as f64 {
             let t = (time / k.move_ms as f64) as f32;
             let next = frames[(i + 1) % frames.len()].pose;
+            if animation.flows() {
+                return k.pose.mix(next, t, t, animation.figure);
+            }
             let arms = ((t - LAG) / (1. - LAG)).max(0.);
             return k.pose.mix(next, ease(t), ease(arms), animation.figure);
         }
@@ -200,6 +265,8 @@ pub const MAX_NAME: usize = 80;
 pub const MAX_HOLD_MS: u32 = 10_000;
 pub const MOVE_RANGE: std::ops::RangeInclusive<u32> = 100..=10_000;
 pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.75..=1.25;
+pub const OPEN_RANGE: std::ops::RangeInclusive<f32> = -30.0..=100.0;
+pub const TOES_RANGE: std::ops::RangeInclusive<f32> = -120.0..=120.0;
 pub const STROKE_RANGE: std::ops::RangeInclusive<f32> = 5.0..=14.0;
 
 pub fn validate(animation: &Animation) -> Result<(), String> {
@@ -246,6 +313,8 @@ pub fn validate(animation: &Animation) -> Result<(), String> {
                         .flat_map(|l| [l.upper, l.lower]),
                 )
                 .all(|angle| (-180.0..=180.).contains(&angle))
+            || !p.open.iter().all(|angle| OPEN_RANGE.contains(angle))
+            || !p.toes.iter().all(|angle| TOES_RANGE.contains(angle))
         {
             return Err("A joint is out of range.".into());
         }

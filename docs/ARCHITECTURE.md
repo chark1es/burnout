@@ -81,8 +81,9 @@ Plugin commands (`plugin:burnout\|name`), camelCase JSON keys on the wire, times
 |---|---|---|
 | `health_status` | | `{ status: "unavailable"\|"not_asked"\|"asked"\|"granted"\|"partial"\|"denied"\|"needs_install" }`. iOS never reveals read denial, so it reports `asked` |
 | `health_request` | | same as `health_status` |
-| `health_read` | `startMs,endMs` | `{ avgHeartRate?, minHeartRate?, maxHeartRate?, activeCalories?, workoutMinutes?, restingHeartRate?, samples: [{t,bpm}] (<=120) }`, every field optional |
+| `health_read` | `startMs,endMs` | `{ avgHeartRate?, minHeartRate?, maxHeartRate?, activeCalories?, workoutMinutes?, restingHeartRate?, steps?, samples: [{t,bpm}] (<=120) }`, every field optional |
 | `health_open_settings` | | `()` |
+| `location_read` | `ask` | `{ status: "ok"\|"denied"\|"unavailable", lat?, lon? }` in whole hundredths of a degree. Shows the system prompt only when `ask` is true |
 | `widget_update` | `snapshot` (string) | `()` (called by the host, not by the UI) |
 | `timer_schedule` | `atMs,title,body` | `{ scheduled: bool }` asks for notification permission on first use |
 | `timer_cancel` | | `()` |
@@ -90,7 +91,7 @@ Plugin commands (`plugin:burnout\|name`), camelCase JSON keys on the wire, times
 | `pick_file` | | `{ contents?: string }` max 20 MB |
 | `haptic` | `kind: "tap"\|"success"\|"warning"` | `()` |
 
-Read-only health access: heart rate, active energy, workouts, resting heart rate. Nothing is written, stored, or exported.
+Read-only health access: heart rate, active energy, workouts, resting heart rate, steps. Nothing is written, stored, or exported.
 
 ## Widget snapshot (core `widget_snapshot(state, today) -> WidgetSnapshot`)
 
@@ -110,10 +111,11 @@ The UI bundle (HTML, CSS, fonts, WASM) is interpreted inside the WebView. A sign
 ## Animation contract (crates/anim)
 
 ```rust
-pub struct Animation { id, name, figure: FigureStyle, keyframes: Vec<Keyframe> /*1..=12*/, starter: bool, prop: Prop }
+pub struct Animation { id, name, figure: FigureStyle, keyframes: Vec<Keyframe> /*1..=12*/, starter: bool, prop: Prop, rig: Option<Rig> /*the machine, replaces prop in newer apps*/ }
 pub struct Keyframe { pose: Pose, move_ms: u32 /*time to travel to the NEXT keyframe, wraps*/, hold_ms: u32 }
 pub fn sample(&Animation, t_ms: f64) -> Pose; pub fn duration_ms(&Animation) -> u32; pub fn validate(&Animation) -> Result<(), String>;
 pub fn starters() -> Vec<Animation>; // ids "starter-squat", ...
+pub fn starter(id: &str) -> Option<&'static Animation>;
 ```
 `anim-ui`:
 ```rust

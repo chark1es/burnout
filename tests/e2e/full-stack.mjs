@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { day, meal, ui } from './selectors.mjs';
 import { latestCode } from './email.mjs';
 import { proxy } from './proxy.mjs';
-import { addFood, button, food, guest, introduce, see, start, state, suite, tap, top, visible } from './web.mjs';
+import { addFood, button, food, guest, introduce, see, skipPlan, start, state, suite, tap, top, visible } from './web.mjs';
 
 const signIn = 'Sign in or create an account';
 const endpoint = '/v1/nutrition/estimate';
@@ -47,6 +47,7 @@ async function enter(page, email, known = false) {
   await requestCode(page, email);
   await top(page).locator(ui.code).fill(await sentCode(page, email));
   if (!known) await introduce(page, 'Test', 'Person');
+  await skipPlan(page);
   await signedIn(page);
 }
 
@@ -233,7 +234,7 @@ async function auth(open) {
     field.fill(code),
   ]);
   await introduce(a, 'Test', 'Person');
-  await visible(button(a, 'Pick another move'));
+  await skipPlan(a);
   await signedIn(a);
   const id = (await api(a, '/v1/me')).data.user.id;
   const b = await open();
@@ -255,6 +256,36 @@ async function auth(open) {
   assert.equal((await api(b, '/v1/me')).status, 401);
   await enter(a, email);
   assert.notEqual((await api(a, '/v1/me')).data.user.id, id);
+}
+
+// Answered once, known on every device.
+async function targets(open) {
+  const email = 'targets@example.org';
+  const a = await open();
+  await requestCode(a, email);
+  await top(a).locator(ui.code).fill(await sentCode(a, email));
+  await introduce(a, 'Test', 'Person');
+  await see(a, 'What’s your goal?');
+  await tap(a, 'Continue');
+  await see(a, 'About you');
+  for (const [name, value] of [['Height', '180'], ['Weight', '80'], ['Birth year', '1996']]) await top(a).getByLabel(name, { exact: true }).fill(value);
+  await tap(a, 'Continue');
+  await see(a, 'How active are you?');
+  await tap(a, 'Continue');
+  await tap(a, 'Use targets');
+  await signedIn(a);
+  await account(a, email);
+  await sync(a);
+  const { settings } = await state(a);
+  assert.ok(settings.kcal_target > 0);
+  const b = await open();
+  await requestCode(b, email);
+  await top(b).locator(ui.code).fill(await sentCode(b, email));
+  await visible(button(b, 'Pick another move'));
+  await signedIn(b);
+  const other = (await state(b)).settings;
+  assert.deepEqual(other.body, settings.body);
+  assert.equal(other.kcal_target, settings.kcal_target);
 }
 
 async function estimates(open) {
@@ -304,7 +335,9 @@ async function estimates(open) {
   await visible(button(page, 'Allow'));
   assert.equal(sent.length, 0);
   await tap(page, 'Allow');
-  await visible(button(page, /^Two slices of toast, about 200 kilocalories, 6 grams protein/));
+  // The stand-in service answers with its own tidied name.
+  await visible(button(page, /^Toast, about 200 kilocalories, 6 grams protein/));
+  assert.ok((await state(page)).foods[0].detail.startsWith('You wrote: Two slices of toast'));
   assert.deepEqual(sent.map(r => r.web_search), [true]);
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 429),
@@ -347,7 +380,7 @@ const server = await proxy((cookies, headers, body) => {
   inspect(body, 'API response body');
 });
 try {
-  await suite({ convergence, isolation, auth, estimates, outage }, server.origin, clean);
+  await suite({ convergence, isolation, auth, targets, estimates, outage }, server.origin, clean);
 } finally {
   server.close();
 }

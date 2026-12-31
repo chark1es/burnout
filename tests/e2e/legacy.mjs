@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 export const backup = readFileSync(new URL('./v1.json', import.meta.url));
 export const legacy = JSON.parse(backup).data;
 
-export const deviceSettings = ['health_enabled', 'journal_consent', 'auto_update', 'onboarded'];
+export const deviceSettings = ['health_enabled', 'journal_consent', 'share_location', 'auto_update', 'onboarded'];
 export function migrated(data, device = {}) {
   assert.equal(data.schema_version, 2);
   assert.deepEqual(data.workouts, legacy.workouts);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { backup, deviceSettings, legacy, migrated } from './legacy.mjs';
-import { addFood, button, checkKeyboard, compose, field, food, guest, introduce, layout, see, start, state, suite, tap, top, visible } from './web.mjs';
+import { addFood, begin, button, checkKeyboard, compose, field, food, guest, introduce, layout, see, skipPlan, start, state, suite, tap, top, visible } from './web.mjs';
 import { day, meal, send, streak, theme, ui } from './selectors.mjs';
 import { gestures, editor } from './touch.mjs';
 import { checkGraph, contrast, logLayout } from './layout.mjs';
@@ -40,20 +40,13 @@ async function shortcuts(page, colorScheme) {
 }
 
 async function workout(page) {
-  // Include the space taken by the status bar and home indicator in the
-  // available height. Headless Chromium reports zero for all safe-area insets.
-  const compact = page.viewportSize().height === 568;
-  await page.addStyleTag({ content: `:root {
-    --safe-top: ${compact ? 20 : 47}px;
-    --safe-bottom: ${compact ? 0 : 34}px;
-  }` });
   await visible(button(page, 'Get started'));
   await layout(page, 'welcome');
-  await tap(page, 'Get started');
+  await begin(page);
   await visible(button(page, 'Pick another move'));
   await layout(page, 'empty Train');
   await tap(page, 'You');
-  await tap(page, 'kg');
+  await top(page).getByRole('group', { name: 'Weight unit' }).getByRole('button', { name: 'kg' }).click();
   await tap(page, 'Train');
   await start(page);
   const timer = text => visible(top(page).getByRole('timer').filter({ hasText: text }));
@@ -118,7 +111,7 @@ async function workout(page) {
 }
 
 async function restDays(page) {
-  await tap(page, 'Get started');
+  await begin(page);
   await see(page, 'Start today');
   assert.equal((await state(page)).settings.streak_rest_days, 2);
   const today = await page.evaluate(() => Date.now());
@@ -177,6 +170,7 @@ async function signIn(page) {
   await tap(page, 'Continue');
   await see(page, 'Enter your first name.');
   await introduce(page, '  Sam ', 'Rivera');
+  await skipPlan(page);
   await visible(button(page, 'Pick another move'));
   await tap(page, 'You');
   await tap(page, /^Sam Rivera\s*sam@example\.com/);
@@ -194,6 +188,7 @@ async function skipName(page) {
   await tap(page, 'Email me a code');
   await top(page).locator(ui.code).fill('01234567');
   await tap(page, 'Skip for now');
+  await skipPlan(page);
   await visible(button(page, 'Pick another move'));
   await tap(page, 'You');
   await tap(page, /^sam@example\.com/);
@@ -260,7 +255,7 @@ async function diary(page) {
   await tap(page, 'Save');
   await visible(button(page, '1,822 left'));
   assert.match(await button(page, '278 kilocalories. Daily total and targets').innerText(), /of 2,100 kcal/);
-  assert.match(await top(page).innerText(), /of 110 protein/);
+  assert.match(await top(page).innerText(), /of 110 g protein/);
   await layout(page, 'diary with targets');
   await tap(page, '1,822 left');
   assert.equal(await field(page, 'Protein').inputValue(), '110');
@@ -295,9 +290,9 @@ async function journal(page) {
   assert.equal(await input.inputValue(), 'Two wraps');
   assert.ok(await input.evaluate(el => el === document.activeElement));
   assert.equal(await total(), initial + 471);
-  assert.deepEqual(await result.locator('span').allTextContents(), ['46', '37', '14']);
+  assert.deepEqual(await result.locator('.grams span').allTextContents(), ['46 g protein', '37 g carbs', '14 g fat']);
   const [editor, values] = await Promise.all([input.boundingBox(), result.boundingBox()]);
-  assert.ok(editor.x + editor.width <= values.x && editor.y < values.y + values.height);
+  assert.ok(values.y >= editor.y + editor.height - 1, 'The answer covers the words it is about');
   await layout(page, 'inline nutrition');
   await ime.send('Input.insertText', { text: 'Two wraps' });
   await page.waitForTimeout(1000);
@@ -370,11 +365,12 @@ async function estimates(page) {
   await tap(page, 'Send');
   await working();
   // Updating an optional nutrient must also refresh the row and its edit form.
-  await tap(page, /^stuff, about 471/);
+  // The diary shows a tidied name.
+  await tap(page, /^Stuff, about 471/);
   await tap(page, 'Fibre, sugar, salt…');
   await field(page, 'Sodium').fill('900');
   await tap(page, 'Save');
-  await tap(page, /^stuff, 471 kilocalories/);
+  await tap(page, /^Stuff, 471 kilocalories/);
   await tap(page, 'Fibre, sugar, salt…');
   assert.equal(await field(page, 'Sodium').inputValue(), '900');
   await tap(page, 'Close');
@@ -441,7 +437,7 @@ async function motion(page) {
   await visible(button(page, /^Log set 3/));
   await tap(page, 'Finish');
   await tap(page, 'Done');
-  for (const tab of ['Food', 'You', 'Moves', 'Train']) await button(page, tab).click();
+  for (const tab of ['Food', 'Activity', 'You', 'Moves', 'Train']) await button(page, tab).click();
   await visible(button(page, '1 day streak'));
 }
 
@@ -479,13 +475,54 @@ async function moments(page) {
   assert.equal(await running('pop'), 0, 'Today’s square fills once, not on every visit');
 }
 
+// Tabs move as one strip, whichever way they lie and however fast people tap.
+async function slides(page) {
+  const track = (name, frames) => page.evaluate(async ([name, frames]) => {
+    const tab = [...document.querySelectorAll('nav.tabs button')].find(b => b.innerText.trim() === name || b.textContent.trim() === name);
+    const from = document.querySelector('.pane:not([hidden])');
+    tab.click();
+    const seen = [];
+    for (let i = 0; i < frames; i++) {
+      await new Promise(requestAnimationFrame);
+      const into = document.querySelector('.pane:not([hidden])');
+      const left = el => el.getBoundingClientRect().x;
+      const moving = from !== into && from.classList.contains('sliding');
+      if (i && moving && from.ariaHidden !== 'true') throw Error('A screen reader still finds the tab being left');
+      seen.push({ into: left(into), out: moving ? left(from) : null });
+    }
+    return seen;
+  }, [name, frames]);
+  const together = (seen, way, name) => {
+    const both = seen.filter(f => f.out !== null);
+    assert.ok(both.length > 2, name + ' did not slide');
+    for (const f of both) assert.ok(Math.abs(f.into - f.out - way * 390) < 1.5, name + ' came apart: ' + JSON.stringify(f));
+    for (const [i, f] of both.entries()) if (i) assert.ok(way * (both[i - 1].into - f.into) > -0.5, name + ' went back and forth');
+  };
+  for (const [name, way] of [['Food', 1], ['You', 1], ['Activity', -1], ['Train', -1]]) {
+    together(await track(name, 14), way, name);
+    await page.waitForTimeout(600);
+    assert.equal(await page.locator('.pane.sliding').count(), 0, name + ' never settled');
+    assert.equal(await top(page).locator(ui.pane).evaluate(el => el.style.transform), '');
+  }
+  // Changing one's mind halfway turns around from where the pages are.
+  const there = await track('Moves', 8);
+  const last = there.at(-1);
+  assert.ok(last.into > 2 && last.into < 388, 'Not halfway: ' + last.into);
+  const back = await track('Food', 8);
+  const turned = back.find(f => f.out !== null);
+  assert.ok(Math.abs(turned.out - last.into) < 120, 'Jumped from ' + last.into + ' to ' + turned.out);
+  await page.waitForTimeout(600);
+  assert.equal(await page.locator('.pane.sliding').count(), 0);
+  await visible(meal(page));
+}
+
 // Nothing may be parked over the page when animations are off.
 async function calm(page) {
-  for (const tab of ['Moves', 'Train', 'You', 'Food', 'Moves']) {
+  for (const tab of ['Moves', 'Train', 'Activity', 'Food', 'You', 'Food', 'Moves']) {
     await button(page, tab).click();
     for (let i = 0; i < 4; i++) {
       const cover = await page.evaluate(() => {
-        const e = document.querySelector('.pane:not([hidden]) .curtain');
+        const e = document.querySelector('.pane.sliding');
         return !!e || getComputedStyle(document.querySelector('.pane:not([hidden])'), '::before').content !== 'none';
       });
       assert.ok(!cover, 'Panel left over ' + tab);
@@ -523,7 +560,7 @@ async function data(page) {
 }
 
 async function backups(page) {
-  await tap(page, 'Get started');
+  await begin(page);
   await tap(page, 'Food');
   await addFood(page, 'Oats', 250);
   await data(page);
@@ -586,7 +623,297 @@ async function upgrade(page) {
   await visible(theme(page, 'light'));
 }
 
+const label = (page, name) => top(page).getByLabel(name, { exact: true });
+const choice = (page, name) => top(page).getByRole('radio', { name }).click();
+
+// New people answer three questions and get targets they can take or leave.
+async function plan(page) {
+  await tap(page, 'Get started');
+  await see(page, 'What’s your goal?');
+  await layout(page, 'goal');
+  await choice(page, /^Lose weight/);
+  await tap(page, 'Continue');
+  await see(page, 'About you');
+  await layout(page, 'about you');
+  await tap(page, 'Continue');
+  await see(page, 'Check your height.');
+  // An untouched ruler is not an answer. A moved one is.
+  assert.equal(await label(page, 'Height').inputValue(), '');
+  const tape = top(page).locator('.tape').first();
+  await tape.hover();
+  await page.mouse.wheel(80, 0);
+  await page.waitForFunction(() => document.querySelector('.layer:not(.covered):not(.leaving) [aria-label=Height]').value === '180');
+  await label(page, 'Weight').fill('80.2');
+  await page.waitForTimeout(200);
+  assert.equal(await label(page, 'Weight').inputValue(), '80.2', 'The ruler must not round a typed weight');
+  await label(page, 'Weight').fill('80');
+  await label(page, 'Birth year').fill('2015');
+  await tap(page, 'Continue');
+  await see(page, 'Enter the year you were born, like 1995.');
+  await label(page, 'Birth year').fill('1996');
+  await tap(page, 'Male');
+  // Other units show the same body and must not move it.
+  await tap(page, 'lb, ft');
+  assert.deepEqual(await Promise.all(['Weight', 'Height', 'Inches'].map(n => label(page, n).inputValue())), ['176.4', '5', '11']);
+  await layout(page, 'about you in pounds');
+  await tap(page, 'kg, cm');
+  await tap(page, 'Continue');
+  await see(page, 'How active are you?');
+  await layout(page, 'activity question');
+  await choice(page, /^Active/);
+  await tap(page, 'Continue');
+  const shown = kcal => visible(top(page).locator(ui.calories).filter({ hasText: new RegExp('^' + kcal + '$') }));
+  await shown('2,250');
+  await see(page, 'At this pace you’d lose about 0.5 kg a week.');
+  await contrast(page, 'Plan');
+  await layout(page, 'plan');
+  // Going back keeps the answers.
+  await tap(page, 'Back');
+  await see(page, 'How active are you?');
+  assert.equal(await top(page).getByRole('radio', { name: /^Active/ }).getAttribute('aria-checked'), 'true');
+  await tap(page, 'Continue');
+  await tap(page, 'Use targets');
+  await visible(button(page, 'Pick another move'));
+  let saved = await state(page);
+  assert.equal(saved.settings.kcal_target, 2250);
+  assert.equal(saved.settings.protein_target_mg, 160000);
+  assert.equal(saved.settings.body.goal, 'lose');
+  assert.deepEqual(saved.settings.body.weights, { '2026-12-29': 80000 });
+  await tap(page, 'Food');
+  await visible(button(page, '2,250 left'));
+  await tap(page, 'Activity');
+  await see(page, 'Log a set on Train to fill this in');
+  await contrast(page, 'Empty activity');
+  await layout(page, 'empty activity');
+  // A new weight offers new targets, and only changes them when asked.
+  await page.clock.setFixedTime(await page.evaluate(() => Date.now() + 86400000));
+  // The app notices a new day on its next tick.
+  await page.waitForTimeout(700);
+  await tap(page, 'Log weight');
+  await field(page, 'Weight today').fill('70');
+  await tap(page, 'Save');
+  await visible(page.getByText(/^Your suggested target is now/));
+  assert.equal((await state(page)).settings.kcal_target, 2250);
+  await page.getByRole('button', { name: 'Use it' }).click();
+  await page.waitForFunction(() => JSON.parse(localStorage.burnout).settings.kcal_target < 2250);
+  await visible(top(page).getByRole('slider', { name: 'Weight over time' }));
+  // Later the same answers open as a summary, one question at a time.
+  await tap(page, 'You');
+  await tap(page, 'Body and goal');
+  await visible(button(page, /^Body\s*180 cm, 70 kg$/));
+  await layout(page, 'plan summary');
+  // Every screen takes its units from You.
+  await page.goBack();
+  const units = name => top(page).getByRole('group', { name });
+  await units('Weight unit').getByRole('button', { name: 'lb' }).click();
+  assert.equal(await units('Height unit').getByRole('button', { name: 'cm' }).getAttribute('aria-pressed'), 'true', 'Height has its own unit');
+  await units('Height unit').getByRole('button', { name: 'ft' }).click();
+  await tap(page, 'Body and goal');
+  await tap(page, /^Body\s*5′ 11″, 154\.3 lb$/);
+  assert.equal(await label(page, 'Inches').inputValue(), '11');
+  assert.equal(await top(page).getByRole('group', { name: 'Units' }).count(), 0, 'Units are set under You');
+  await layout(page, 'body in feet and pounds');
+  await tap(page, 'Done');
+  await tap(page, /^Goal\s*Lose weight$/);
+  await choice(page, /^Build muscle/);
+  await tap(page, 'Done');
+  await visible(button(page, /^Goal\s*Build muscle$/));
+  await page.goBack();
+  await see(page, 'Discard your changes?');
+  await tap(page, 'Keep editing');
+  const target = (await state(page)).settings.kcal_target;
+  await tap(page, 'Save without changing targets');
+  await visible(button(page, /^Body and goal/));
+  saved = await state(page);
+  assert.equal(saved.settings.body.goal, 'gain');
+  assert.equal(saved.settings.kcal_target, target);
+}
+
+async function activity(page) {
+  await tap(page, 'Activity');
+  const headline = top(page).locator('.headline').first();
+  const period = async name => {
+    await tap(page, /^Choose what to show, /);
+    await see(page, 'On this page');
+    await layout(page, 'activity filter');
+    await tap(page, name);
+    await tap(page, 'Done');
+    await visible(button(page, 'Choose what to show, ' + name));
+  };
+  for (const [name, bars] of [['Week', 7], ['3 months', 13], ['Month', 30]]) {
+    await period(name);
+    await page.waitForFunction(n => document.querySelector('.pane:not([hidden]) .bars')?.children.length === n, bars);
+    await layout(page, 'activity over ' + name);
+    // Dates under a chart may never run into each other.
+    const overlaps = await top(page).locator('.when').evaluateAll(axes => axes.flatMap(axis => {
+      const boxes = [...axis.children].map(c => c.getBoundingClientRect());
+      return boxes.slice(1).filter((b, i) => b.left < boxes[i].right + 2).map(b => b.left);
+    }));
+    assert.deepEqual(overlaps, [], 'Crowded dates over ' + name);
+  }
+  await contrast(page, 'Activity');
+  // Every value can be reached by finger, by keyboard and as text.
+  const chart = top(page).getByRole('slider', { name: 'Sets over time' });
+  await see(page, /^sets on \d+ days$/);
+  assert.equal(await chart.getAttribute('aria-valuetext'), 'Sets over time');
+  await chart.focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await chart.getAttribute('aria-valuetext'), 'Today so far: nothing logged, 90 in total');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await chart.getAttribute('aria-valuetext'), 'Mon, 28 Dec: 11 sets, 90 in total');
+  assert.match(await headline.innerText(), /^90\s*sets · Mon, 28 Dec \(\+11\)$/);
+  const box = await chart.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.99, box.y + 40);
+  assert.equal(await chart.getAttribute('aria-valuetext'), 'Today so far: nothing logged, 90 in total');
+  await page.mouse.move(box.x + 20, box.y - 60);
+  await see(page, /^sets on \d+ days$/);
+  // The line only climbs, and ends where the headline says.
+  const line = await top(page).locator('.climb .over').evaluate(el => {
+    const at = Array.from({ length: 200 }, (_, i) => el.getPointAtLength(el.getTotalLength() * i / 199).y);
+    return { climbs: at.every((y, i) => !i || y <= at[i - 1] + 0.01), end: at.at(-1) };
+  });
+  assert.ok(line.climbs && Math.abs(line.end - 10) < 0.2, 'Line ends at ' + line.end);
+  assert.match(await top(page).getByRole('region', { name: 'Highlights' }).innerText(), /^23,747\s*kg lifted \+30%\s*3 h 22\s*training\s*6\s*new bests\s*11\s*day streak$/);
+  const columns = await top(page).locator('.trio > *').evaluateAll(all => all.map(el => Math.round(el.getBoundingClientRect().width)));
+  assert.ok(columns.length === 3 && Math.max(...columns) - Math.min(...columns) <= 1, 'Uneven stats: ' + columns);
+  await visible(top(page).getByRole('slider', { name: 'Calories per day' }));
+  await visible(top(page).getByRole('slider', { name: 'Weight over time' }));
+  await tap(page, 'See all numbers');
+  await visible(top(page).getByRole('row', { name: /^Mon, 28 Dec 11 1,441 83/ }));
+  await layout(page, 'all numbers');
+  await tap(page, 'Close');
+  await tap(page, 'Log weight');
+  await layout(page, 'weight');
+  await tap(page, 'Remove Sun, 27 Dec');
+  await button(page, 'Remove Sun, 27 Dec').waitFor({ state: 'detached' });
+  await tap(page, 'Close');
+  // One weigh-in is not a trend.
+  await period('Week');
+  await top(page).getByRole('slider', { name: 'Weight over time' }).waitFor({ state: 'detached' });
+  // Put a part away, and bring it back.
+  await visible(top(page).getByRole('slider', { name: 'Calories per day' }));
+  for (const state of ['detached', 'visible']) {
+    await tap(page, /^Choose what to show, /);
+    await tap(page, 'Calories');
+    await tap(page, 'Done');
+    await top(page).getByRole('slider', { name: 'Calories per day' }).waitFor({ state });
+  }
+}
+
+// What people do most has to be near the thumb, whatever the scroll position.
+async function reach(page) {
+  const low = async (control, name) => {
+    await visible(control);
+    const y = await control.evaluate(el => { const r = el.getBoundingClientRect(); return (r.y + r.height / 2) / innerHeight; });
+    assert.ok(y > 0.5 && y < 1, name + ' sits at ' + Math.round(y * 100) + '% of the height');
+  };
+  await tap(page, 'Moves');
+  const filter = button(page, 'Filter moves');
+  await low(filter, 'Filter');
+  await low(top(page).getByRole('searchbox'), 'Search');
+  await layout(page, 'moves');
+  await filter.click();
+  await see(page, 'What you use');
+  await layout(page, 'moves filter');
+  assert.ok(await button(page, 'Clear').isDisabled());
+  await tap(page, 'Machine');
+  await tap(page, 'Back');
+  await low(button(page, 'Show 3 moves'), 'Apply');
+  await tap(page, 'Show 3 moves');
+  assert.equal(await top(page).locator(ui.pane).locator(ui.move).count(), 3);
+  await tap(page, 'Filter moves, 2');
+  await tap(page, 'Machine');
+  await tap(page, 'Cardio');
+  await tap(page, 'Show 0 moves');
+  await see(page, 'No moves match');
+  await tap(page, 'Clear the filter');
+  await visible(button(page, /^Squat\b/));
+  await tap(page, 'Activity');
+  await low(button(page, /^Choose what to show/), 'Period');
+  await tap(page, 'Food');
+  const day = top(page).locator('.chips .day');
+  await low(day, 'Day');
+  await low(meal(page), 'Meal box');
+  await day.click();
+  await see(page, 'Which day?');
+  await layout(page, 'days');
+  await tap(page, /^Yesterday/);
+  await visible(day.filter({ hasText: 'Yesterday' }));
+  await visible(food(page, 'Lentil soup, bread'));
+  // The same search and filter open from Train.
+  await tap(page, 'Train');
+  await tap(page, 'Pick another move');
+  await low(top(page).getByRole('searchbox'), 'Search while picking');
+  await low(button(page, 'Filter moves'), 'Filter while picking');
+  await layout(page, 'pick a move');
+  await page.goBack();
+  // The dock floats: clear of the edges, over the page, and named for readers.
+  const dock = await top(page).locator('.dock').boundingBox();
+  assert.ok(dock.x >= 12 && dock.y + dock.height <= page.viewportSize().height - 12, 'The dock touches an edge');
+  for (const name of ['Train', 'Food', 'Activity', 'Moves', 'You']) await visible(button(page, name));
+}
+
+// Requests as they leave the page, so nothing goes without permission.
+async function location(page) {
+  await page.evaluate(() => {
+    window.sent = []; window.places = [];
+    const browser = BurnoutPlatform.browser.bind(BurnoutPlatform);
+    BurnoutPlatform.browser = (command, args) => {
+      if (command === 'account_request' && args.includes('/nutrition/estimate')) sent.push(JSON.parse(args).body);
+      if (command === 'plugin:burnout|location_read') {
+        places.push(JSON.parse(args).ask);
+        if (window.refuse) return Promise.resolve('{"status":"denied"}');
+      }
+      return browser(command, args);
+    };
+  });
+  const sent = () => page.evaluate(() => window.sent);
+  const log = async (text, name) => {
+    await compose(page, text);
+    await visible(food(page, name));
+  };
+  await tap(page, 'Food');
+  await log('i just had 2 eggs n toast lol', '2 eggs and toast');
+  assert.ok(!('area' in (await sent())[0]));
+  assert.deepEqual(await page.evaluate(() => places), []);
+  // The original words stay in the entry.
+  await food(page, '2 eggs and toast').click();
+  await see(page, /You wrote: i just had 2 eggs n toast lol/);
+  await tap(page, 'Close');
+  const chip = button(page, 'Use my location');
+  await tap(page, 'Use my location');
+  await see(page, 'Use your location?');
+  await layout(page, 'location');
+  await tap(page, 'Not now');
+  assert.equal(await chip.getAttribute('aria-pressed'), 'false');
+  await tap(page, 'Use my location');
+  await see(page, 'Use your location?');
+  await tap(page, 'Use my location');
+  await visible(chip.and(page.locator('[aria-pressed=true]')));
+  await log('Ramen', 'Ramen');
+  assert.deepEqual((await sent())[1].area, { lat: 4552, lon: -12268 });
+  // Yesterday's dinner was probably eaten somewhere else.
+  await tap(page, 'Day before');
+  await log('Curry', 'Curry');
+  assert.ok(!('area' in (await sent())[2]));
+  await tap(page, 'Day after');
+  // Access taken away in the phone's settings never blocks a meal.
+  await page.clock.setFixedTime(await page.evaluate(() => { window.refuse = true; return Date.now() + 16 * 60000; }));
+  await log('Soup', 'Soup');
+  assert.ok(!('area' in (await sent())[3]));
+  await visible(chip.and(page.locator('[aria-pressed=false]')));
+  await tap(page, 'You');
+  assert.equal(await top(page).getByRole('switch', { name: 'Rough location with estimates' }).getAttribute('aria-checked'), 'false');
+}
+
 const cases = {
+  'plan-390': async open => plan(await open()),
+  'plan-320': async open => plan(await open('', { width: 320, height: 568, colorScheme: 'dark' })),
+  'activity-390': async open => activity(await open('?demo=1')),
+  'activity-320': async open => activity(await open('?demo=1', { width: 320, height: 568, colorScheme: 'dark' })),
+  location: async open => location(await open('?demo=1')),
+  'reach-390': async open => reach(await open('?demo=1')),
+  'reach-320': async open => reach(await open('?demo=1', { width: 320, height: 568 })),
   'sign-in': async open => signIn(await open('?demo=empty')),
   'skip-name': async open => skipName(await open('?demo=empty')),
   'rest-days': async open => restDays(await open()),
@@ -596,6 +923,7 @@ const cases = {
   estimates: async open => estimates(await open('?demo=1')),
   moments: async open => { const page = await open('?demo=empty', { motion: true }); await guest(page); await moments(page); },
   calm: async open => calm(await open('?demo=1')),
+  slides: async open => slides(await open('?demo=1', { motion: true })),
   'roomy-390': async open => roomy(await open('?demo=1')),
   'roomy-320': async open => roomy(await open('?demo=1', { width: 320, height: 568 })),
   patience: async open => patience(await open('?demo=1')),
@@ -617,9 +945,16 @@ for (const [width, height] of [[390, 844], [320, 568]]) {
     await checkGraph(page);
     await tap(page, 'You');
     await layout(page, 'You');
+    const rest = await top(page).locator('.rest').first().evaluate(el => [...el.children].map(c => c.getBoundingClientRect()).map(r => [r.top + r.height / 2, r.width]));
+    assert.ok(rest.every(([y]) => Math.abs(y - rest[0][0]) < 2) && rest[0][1] > rest[1][1], 'Rest control lost its row');
     await tap(page, 'Moves');
     await layout(page, 'Moves');
-    await visible(button(page, /^Leg extension\b/).locator(ui.tileIcon));
+    // Every built-in move is drawn. Only someone's own starts with an icon.
+    const rows = top(page).locator(ui.pane).locator(ui.move);
+    const drawn = rows.filter({ has: page.locator('.f-near') });
+    await page.waitForFunction(() => !document.querySelector('.pane:not([hidden]) .thumb svg:empty'));
+    assert.ok(await rows.count() >= 27 && await drawn.count() === await rows.count(), 'A move has no picture');
+    assert.equal(await rows.locator(ui.tileIcon).count(), 0);
     await tap(page, /^Squat\b/);
     await see(page, 'Adjust the figure');
     await layout(page, 'move detail');

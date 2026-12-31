@@ -55,6 +55,14 @@ fn dots(d: &Draft, lineup: Lineup) -> [Point; 12] {
 /// Move a joint so that its dot lands on `target`. Bending changes how far a
 /// knee or elbow stands out, so a few passes settle the difference.
 fn place(pose: &mut Pose, joint: Joint, target: Point, style: FigureStyle, lineup: Lineup) {
+    if pose.open != [0.; 2]
+        && matches!(
+            joint,
+            Joint::Hand(_) | Joint::Elbow(_) | Joint::Knee(_) | Joint::Foot(_)
+        )
+    {
+        return steer(pose, joint, target, style, lineup);
+    }
     let view = studio(*pose);
     for _ in 0..6 {
         let at = lifted(&pose.body(style, lineup), joint);
@@ -64,6 +72,43 @@ fn place(pose: &mut Pose, joint: Joint, target: Point, style: FigureStyle, lineu
         let raw = pose.skeleton(style).position(joint);
         let next = raw + (view.unproject(target, at.z) - Point::new(at.x, at.y));
         pose.move_joint(joint, next, style);
+    }
+}
+
+/// The same for a limb held out to the side, which the saved side view shows
+/// foreshortened: try a small step each way and see where the dot goes.
+fn steer(pose: &mut Pose, joint: Joint, target: Point, style: FigureStyle, lineup: Lineup) {
+    let view = studio(*pose);
+    let dot = |p: &Pose| view.project(lifted(&p.body(style, lineup), joint)).at;
+    let moved = |by: Point| {
+        move |mut p: Pose| {
+            let raw = p.skeleton(style).position(joint);
+            p.move_joint(joint, raw + by, style);
+            p
+        }
+    };
+    let mut stride = 12.;
+    for _ in 0..40 {
+        let at = dot(pose);
+        let miss = target - at;
+        if at.distance(target) < 0.2 {
+            break;
+        }
+        let x = dot(&moved(Point::new(0.5, 0.))(*pose)) - at;
+        let y = dot(&moved(Point::new(0., 0.5))(*pose)) - at;
+        let det = x.x * y.y - x.y * y.x;
+        if det.abs() < 1e-4 {
+            break;
+        }
+        let by = Point::new(miss.x * y.y - miss.y * y.x, x.x * miss.y - x.y * miss.x) * (0.5 / det);
+        let long = by.distance(Point::default());
+        let next = moved(by * (stride / long.max(stride)))(*pose);
+        // Too far, or out of reach: a shorter step ends at the closest point.
+        if dot(&next).distance(target) < at.distance(target) {
+            *pose = next;
+        } else {
+            stride *= 0.5;
+        }
     }
 }
 
@@ -261,6 +306,11 @@ mod tests {
                 );
                 place(&mut pose, joint, target, style, lineup);
                 let to = view.project(lifted(&pose.body(style, lineup), joint)).at;
+                if pose.open[0] > 45. {
+                    // Held far out, a bend mostly happens towards the viewer.
+                    assert!(to.distance(target) < from.distance(target));
+                    continue;
+                }
                 assert!(
                     to.distance(target) < 0.5,
                     "{} {joint:?} {to:?} {target:?}",

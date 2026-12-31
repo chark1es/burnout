@@ -29,6 +29,8 @@ async function firstSet() {
   const page = await attach();
   try {
     await page.tap(/^Continue without an account/);
+    await page.see(/What’s your goal/);
+    await page.tap(/^Skip for now$/);
     await page.tap(/^Log Squat,/);
     await page.tap(/^Log set/);
     await allowNotifications();
@@ -165,6 +167,8 @@ async function fresh(check) {
   const page = await attach();
   try {
     await page.tap(/^Continue without an account/);
+    await page.see(/What’s your goal/);
+    await page.tap(/^Skip for now$/);
     await check(page);
   } finally {
     page.close();
@@ -306,6 +310,8 @@ async function account() {
     await back();
     await until('keyboard hidden', async () => !await keyboard());
     await page.tap(/^Continue$/);
+    await page.see(/What’s your goal/);
+    await page.tap(/^Skip for now$/);
     await page.see(/Pick another move/);
     await until('keyboard hidden', async () => !await keyboard());
     for (let launchNumber = 1; launchNumber <= 2; launchNumber++) {
@@ -376,6 +382,7 @@ async function release() {
   await until('rendered welcome screen', () => inApp() && nativeFind(/^Get started$/i), 30000);
   checkPixels(screenshot('release-welcome'));
   await nativeTap(/^Get started$/i);
+  await nativeTap(/^Skip for now$/i);
   await nativeTap(/^Pick another move$/i);
   await nativeTap(/^Bent-over row\b/i);
   await nativeTap(/^Log set/i);

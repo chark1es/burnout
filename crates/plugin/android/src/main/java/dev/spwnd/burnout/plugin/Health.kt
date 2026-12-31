@@ -18,6 +18,7 @@ import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.request.AggregateGroupByDurationRequest
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -45,7 +46,7 @@ class HealthRationale : Activity() {
             })
         }
         paragraph("Burnout and Health Connect", 26f)
-        paragraph("When you open a workout, Burnout can show your heart rate, active calories, exercise time and resting heart rate for that period.", 18f)
+        paragraph("Burnout can show your heart rate, active calories and exercise time next to a workout, and your steps, active calories and resting heart rate under Activity.", 18f)
         paragraph("You choose which readings to allow. Burnout never writes to Health Connect or saves, shares or exports your readings. You can change access in Health Connect at any time. Logging works without it.", 18f)
         column.addView(Button(this).apply {
             text = "Done"
@@ -61,7 +62,8 @@ internal object Health {
     private val energy = HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)
     private val exercise = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
     private val resting = HealthPermission.getReadPermission(RestingHeartRateRecord::class)
-    private val reads = setOf(heart, energy, exercise, resting)
+    private val steps = HealthPermission.getReadPermission(StepsRecord::class)
+    private val reads = setOf(heart, energy, exercise, resting, steps)
 
     private fun availability(context: Context): String? {
         if (Build.VERSION.SDK_INT < 28) return "unavailable"
@@ -113,6 +115,7 @@ internal object Health {
                 if (resting in granted) metrics.add(RestingHeartRateRecord.BPM_AVG)
                 if (energy in granted) metrics.add(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
                 if (exercise in granted) metrics.add(ExerciseSessionRecord.EXERCISE_DURATION_TOTAL)
+                if (steps in granted) metrics.add(StepsRecord.COUNT_TOTAL)
                 if (metrics.isEmpty()) return@withTimeoutOrNull
                 val totals = client.aggregate(AggregateRequest(metrics, range))
                 totals[HeartRateRecord.BPM_AVG]?.let { result.put("avgHeartRate", it) }
@@ -121,6 +124,7 @@ internal object Health {
                 totals[RestingHeartRateRecord.BPM_AVG]?.let { result.put("restingHeartRate", it) }
                 totals[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.let { result.put("activeCalories", it.inKilocalories) }
                 totals[ExerciseSessionRecord.EXERCISE_DURATION_TOTAL]?.let { result.put("workoutMinutes", it.toMillis() / 60000.0) }
+                totals[StepsRecord.COUNT_TOTAL]?.let { result.put("steps", it) }
                 if (heart in granted) {
                     val width = Duration.ofMillis(maxOf(1000L, (end - start + 119) / 120))
                     val request = AggregateGroupByDurationRequest(setOf(HeartRateRecord.BPM_AVG), range, width)

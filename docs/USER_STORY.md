@@ -11,6 +11,27 @@ The first screen offers to email Sam a sign-in code. Sam wants to try the app fi
   <img src="screenshots/light/welcome.png" width="320" alt="Request an email code or continue as a guest">
 </picture>
 
+Burnout then asks three short questions. Sam picks **Lose weight**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/goal.png">
+  <img src="screenshots/light/goal.png" width="320" alt="Choosing between losing weight, staying and building muscle">
+</picture>
+
+Sam slides the rulers to their height and weight, or types the exact numbers, and enters a birth year.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/about-you.png">
+  <img src="screenshots/light/about-you.png" width="320" alt="Height and weight on rulers">
+</picture>
+
+After saying how active they are, Sam sees the plan: calories and protein for a day, energy used next to energy eaten, and the pace that follows. **Use targets** sets them. **Skip for now** leaves every question open. The answers stay under **You → Body and goal**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/targets.png">
+  <img src="screenshots/light/targets.png" width="320" alt="A daily plan with calories, protein and expected pace">
+</picture>
+
 ## Log two sets
 
 On **Train**, Sam taps **Squat** to open the log. **Pick another move** opens a searchable list instead. Sam can add a missing move there, too.
@@ -68,7 +89,7 @@ In **Food**, Sam types “Porridge” and taps the arrow. The packet lists 8 g o
   <img src="screenshots/light/add-food.png" width="320" alt="Adding porridge using the protein, carb and fat values">
 </picture>
 
-Sam can tap a meal to correct it, tap a recent food above the input to add it again, or use the arrows beside the date to log yesterday’s dinner.
+Sam can tap a meal to correct it, tap a recent food above the input to add it again, or tap **Today** beside the meal box to log yesterday’s dinner.
 
 ## Bring the diary to another device
 
@@ -111,14 +132,14 @@ Sam’s account includes estimates. In **Food**, Sam taps **Estimate for me**. T
   <img src="screenshots/light/food.png" width="320" alt="Food diary showing daily totals and recent foods">
 </picture>
 
-After allowing automatic estimates and web search, Sam types “Grilled chicken wrap”. After a short pause, squares fill the columns while Burnout works, then give way to calories and macros next to the text and updates the daily totals. Sam can revise the line, tap the numbers for details or press Enter to start another meal. **Add more detail** lets Sam specify a portion. The photo button offers **Take photo** and **Choose photo**. If Burnout asks a question, Sam can answer right in the diary.
+After allowing automatic estimates and web search, Sam types “Grilled chicken wrap”. After a short pause, squares fill up under the words while Burnout works, then give way to the calories and grams, and the daily totals follow. Sam can revise the line, tap the numbers for details or press Enter to start another meal. **Add more detail** lets Sam specify a portion. The camera in the box offers **Take photo** and **Choose photo**, and the meal then waits until Sam sends it. **Location** explains what it is for, asks once, and from then on sends the rough area with meals logged for today. If Burnout asks a question, Sam can answer right in the diary.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food-estimate.png">
   <img src="screenshots/light/food-estimate.png" width="320" alt="The new wrap entry marked with approximately 471 kcal">
 </picture>
 
-The **≈** marks an estimate. Sam can tap the wrap to see what was counted. Changing a value and saving removes the mark. If an estimate is slow, Sam can stop it or enter the numbers by hand. If it fails, Sam can also try again.
+The diary shows a tidied name: “i had 2 eggs n toast” becomes “2 eggs, toast”. The **≈** marks an estimate. Sam can tap the wrap to see what was counted and the words as typed. Changing a value and saving removes the mark. If an estimate is slow, Sam can stop it or enter the numbers by hand. If it fails, Sam can also try again.
 
 Tapping the calorie total opens **Your day**. Here Sam can check fibre, sugar, saturated fat and sodium when available, and set optional daily calorie and protein targets.
 
@@ -127,9 +148,18 @@ Tapping the calorie total opens **Your day**. Here Sam can check fibre, sugar, s
   <img src="screenshots/light/your-day.png" width="320" alt="Additional nutrients and daily targets">
 </picture>
 
+## See how it adds up
+
+**Activity** adds up the last week, month or three months. The round button above the dock changes the period and hides parts Sam doesn’t need. The panel shows sets adding up, over a dotted line for the period before. Dragging along any chart turns its headline into that day. Below, the weight lifted leads, followed by time in workouts, new bests and the streak, then calories against the target, where they came from, and Sam’s weight as a line. **Log** adds today’s weight, and if Sam uses the suggested targets, Burnout offers new ones. **See all numbers** lists every day as text. On a phone with Apple Health or Health Connect, Sam can also show today’s steps, active energy and resting heart rate.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/activity.png">
+  <img src="screenshots/light/activity.png" width="320" alt="A month of sets with time, weight lifted, new bests and the streak">
+</picture>
+
 ## Adjust a move and keep a backup
 
-In **Moves**, Sam finds Squat without starting another workout.
+In **Moves**, Sam finds Squat without starting another workout. Search sits at the bottom, next to a button that filters by equipment and by what a move trains.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/moves.png">
@@ -150,7 +180,7 @@ Sam selects the lowered pose, taps **+ Add pose** to duplicate it and drags a do
   <img src="screenshots/light/figure-editor.png" width="320" alt="Pose controls and draggable joints in the figure editor">
 </picture>
 
-In **You**, Sam can change **Weights in**, **Week starts** and **Theme**. To keep a separate copy of the workouts, diary and custom figure, Sam chooses **Export and import** and then **Export**. Anyone with that file can read it, so Sam saves it in a private folder.
+In **You**, Sam can change the **Units** for weight and height, **Week starts** and **Theme**. To keep a separate copy of the workouts, diary and custom figure, Sam chooses **Export and import** and then **Export**. Anyone with that file can read it, so Sam saves it in a private folder.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/you.png">

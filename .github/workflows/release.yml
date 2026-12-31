@@ -113,14 +113,15 @@ jobs:
         env:
           HAS_CREDENTIALS: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
         run: echo "enabled=$HAS_CREDENTIALS" >> "$GITHUB_OUTPUT"
-      - name: Upload to internal testing
+      - name: Upload to internal and closed testing
         if: steps.play.outputs.enabled == 'true'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: dev.spwnd.burnout
           releaseFiles: artifacts/Burnout.aab
-          tracks: internal
+          # Google calls the closed test alpha.
+          tracks: internal,alpha
           # Google accepts only drafts until the store setup is finished. Then
           # set the variable to completed and every build reaches the testers.
           status: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}

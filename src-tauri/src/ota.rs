@@ -19,7 +19,7 @@ use tauri::{
 use tauri_utils::html2::{normalize_script_for_csp, parse_doc};
 use tokio::sync::Mutex;
 
-pub(crate) const HOST_API: u32 = 3;
+pub(crate) const HOST_API: u32 = 4;
 const URL: &str = match option_env!("BURNOUT_OTA_URL") {
     Some(url) => url,
     None => "",

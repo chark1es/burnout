@@ -21,7 +21,10 @@ import kotlinx.coroutines.*
 
 private const val fileLimit = 20 * 1024 * 1024
 
-@TauriPlugin(permissions = [Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications")])
+@TauriPlugin(permissions = [
+    Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications"),
+    Permission(strings = [Manifest.permission.ACCESS_COARSE_LOCATION], alias = "location"),
+])
 class BurnoutPlugin(private val host: Activity) : Plugin(host) {
     private val context = host.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -47,6 +50,22 @@ class BurnoutPlugin(private val host: Activity) : Plugin(host) {
                 invoke.resolve()
             } catch (_: Exception) { invoke.reject("Could not remove the photo.") }
         }
+    }
+
+    @Command
+    fun locationRead(invoke: Invoke) {
+        scope.launch {
+            // Only the switch in the app may bring up the system prompt.
+            val ask = invoke.getArgs().optBoolean("ask", false)
+            if (ask && !Place.permitted(context)) {
+                requestPermissionForAlias("location", invoke, "afterLocation")
+            } else invoke.resolve(Place.read(context, ask))
+        }
+    }
+
+    @PermissionCallback
+    fun afterLocation(invoke: Invoke) {
+        scope.launch { invoke.resolve(Place.read(context, true)) }
     }
 
     // Host-only commands. No corresponding WebView permissions are declared.
