@@ -169,8 +169,9 @@
   // Losing the caret folds the pad and moves the page. A button must not slip
   // from under the finger that way, so it leaves the caret where it is.
   document.addEventListener("mousedown", event => {
-    if (!document.activeElement?.matches(".composer textarea,.composer input")) return;
     const {target} = event;
+    // Nor may a button beside the pad take the focus, which would unfold it.
+    if (!document.activeElement?.closest(".composer") && !target.closest(".composer")) return;
     if (target.closest(".pane") && target.closest("button,label,.composer") && !target.matches("textarea,input:not([type=file])")) event.preventDefault();
   });
   const reveal = () => {
@@ -497,7 +498,7 @@
       // A page scrolled to its end stays there while its content is higher up.
       const tall = [out, into].map(el => el.scrollHeight);
       const panel = into.querySelector(".hero") || out.querySelector(".hero");
-      const side = panel && panel.getBoundingClientRect().left - now(panel).x;
+      const side = panel && panel.getBoundingClientRect().left - now(panel.closest(".col")).x;
       // White words show on the panel alone, never on the page below its foot.
       const cuts = [out, into].map(el => el.querySelector(".hero")).filter(Boolean).map(el => [el, foot(el)]);
 

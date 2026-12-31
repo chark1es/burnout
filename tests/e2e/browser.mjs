@@ -440,6 +440,12 @@ async function estimates(page) {
   await field(page, 'Calories').fill('620');
   await tap(page, 'Add to diary');
   await visible(button(page, /^fail, 620 kilocalories/));
+  // Too long for a name: say so and keep every word.
+  await meal(page).fill('a'.repeat(236));
+  await tap(page, 'Enter myself');
+  await send(page).click();
+  await visible(page.getByRole('alert').filter({ hasText: 'Shorten this to 200 characters' }));
+  assert.equal((await meal(page).inputValue()).length, 236);
 }
 
 // Nobody should be stuck behind a slow reply, and stopping must not add a meal.
@@ -556,7 +562,7 @@ async function slides(page) {
       if (!tide.classList.contains('on')) continue;
       if (out.ariaHidden !== 'true') throw Error('A screen reader still finds the tab being left');
       seen.push({
-        foot: tide.getBoundingClientRect().bottom, to: foot(into),
+        foot: tide.getBoundingClientRect().bottom, to: foot(into), left: tide.getBoundingClientRect().left,
         gap: below(into).getBoundingClientRect().top - tide.getBoundingClientRect().bottom,
       });
     }
@@ -571,6 +577,7 @@ async function slides(page) {
       // One panel, going one way, and never past where it is headed.
       if (i) assert.ok(way * (f.foot - seen[i - 1].foot) > -0.5, name + ' went back and forth');
       assert.ok(way * (to - f.foot) > -1.5 && way * (f.foot - before) > -1.5, name + ' jumped: ' + JSON.stringify([before, f]));
+      assert.ok(Math.abs(f.left) < 0.5, name + ' moved sideways: ' + f.left);
       // What lies below never comes apart from the foot of the panel.
       assert.ok(Math.abs(f.gap - seen[0].gap) < 1.5, name + ' came apart: ' + JSON.stringify([seen[0], f]));
     }
@@ -638,6 +645,13 @@ async function firstTap(page) {
   await tap(page, 'Food');
   const pad = meal(page), form = pad.locator('xpath=ancestor::form');
   const bar = await form.evaluate(el => el.offsetHeight);
+  // From the bar, the camera button neither unfolds the pad nor moves the rest.
+  await button(page, 'Add a photo').click({ delay: 100 });
+  assert.equal(await form.evaluate(el => el.offsetHeight), bar);
+  const first = page.waitForEvent('filechooser');
+  await top(page).locator('label.file').filter({ hasText: 'Choose photo' }).click({ delay: 100 });
+  await first;
+  await button(page, 'Add a photo').click();
   await pad.click();
   await food(page, 'Greek yoghurt, honey').click({ delay: 100 });
   await see(page, 'Edit food');

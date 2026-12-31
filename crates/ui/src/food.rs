@@ -837,6 +837,10 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
         if !untrack(ready) {
             return;
         }
+        // Written for an estimate, then entered by hand: a name is shorter.
+        if text.with_untracked(|t| t.encode_utf16().count()) > most(ai.get_untracked()) {
+            return app.error("Shorten this to 200 characters to use it as a name.");
+        }
         if ai.get_untracked() {
             estimate(app, prepare);
         } else {
@@ -957,7 +961,7 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
                     <label class="btn soft file">"Choose photo"<input type="file" accept="image/*" aria-label="Choose photo" on:change=choose/></label>
                 </div>
             </Show>
-            <form on:submit=move |ev| { ev.prevent_default(); send() }>
+            <form novalidate on:submit=move |ev| { ev.prevent_default(); send() }>
                 <Show when=move || ai.get()>
                     <button type="button" class="icon snap" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()
                         on:click=move |_| choosing.update(|c| *c = !*c)>{icon("camera")}</button>
