@@ -279,6 +279,11 @@ async function watchMeals(page) {
         places.push(JSON.parse(args).ask);
         if (window.refuse) return Promise.resolve('{"status":"denied"}');
       }
+      if (command === 'account_request' && window.title) return browser(command, args).then(text => {
+        const reply = JSON.parse(text);
+        reply.body.estimate.name = window.title;
+        return JSON.stringify(reply);
+      });
       return browser(command, args);
     };
   });
@@ -362,6 +367,28 @@ async function journal(page) {
   assert.equal((await sent()).length, 5);
 }
 
+// The words with a photo often say how much, and only the photo says of what.
+async function photos(page) {
+  const sent = await watchMeals(page);
+  await tap(page, 'Food');
+  await tap(page, 'Add a photo');
+  await top(page).getByLabel('Choose photo').setInputFiles({
+    name: 'meal.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+  });
+  await visible(button(page, 'Remove photo'));
+  assert.deepEqual(await sent(), []);
+  await page.evaluate(() => { window.title = 'Pepperoni pizza'; });
+  await compose(page, 'half of it');
+  await visible(food(page, 'Pepperoni pizza'));
+  const [body, ...more] = await sent();
+  assert.equal(more.length, 0);
+  assert.match(body.image, /^data:image\/jpeg;base64,/);
+  assert.equal(await button(page, 'Remove photo').count(), 0);
+  await food(page, 'Pepperoni pizza').click();
+  await see(page, /You wrote: half of it/);
+}
+
 async function estimates(page) {
   await tap(page, 'Food');
   await visible(button(page, 'Enter myself'));
@@ -431,7 +458,19 @@ async function patience(page) {
   await layout(page, 'slow estimate');
   await visible(button(page, 'Enter it myself'));
   await tap(page, 'Stop');
+  // The words return to the pad, ready to change and send again.
   await top(page).getByText('slow roast').waitFor({ state: 'detached' });
+  assert.equal(await meal(page).inputValue(), 'slow roast');
+  assert.equal(await total(), before);
+  await send(page).click();
+  await see(page, 'Working it out…');
+  await meal(page).fill('Next meal');
+  await page.clock.setFixedTime(now + 42000);
+  // The pad is taken this time, so the meal waits where it is.
+  await tap(page, 'Stop');
+  await see(page, 'Stopped.');
+  await visible(button(page, 'Try again'));
+  assert.equal(await meal(page).inputValue(), 'Next meal');
   assert.equal(await total(), before);
 }
 
@@ -959,6 +998,7 @@ const cases = {
   upgrade: async open => upgrade(await open()),
   journal: async open => journal(await open('?demo=1', {width: 320, height: 568})),
   estimates: async open => estimates(await open('?demo=1')),
+  photos: async open => photos(await open('?demo=1')),
   moments: async open => { const page = await open('?demo=empty', { motion: true }); await guest(page); await moments(page); },
   calm: async open => calm(await open('?demo=1')),
   slides: async open => slides(await open('?demo=1', { motion: true })),

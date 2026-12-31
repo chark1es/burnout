@@ -38,6 +38,7 @@ pub(crate) struct Meals {
     landed: RwSignal<Option<String>>,
     /// The last rough location and when it was read. Forgotten on exit.
     place: StoredValue<Option<(i64, api::Area)>>,
+    pad: Line,
 }
 impl Meals {
     pub(crate) fn new() -> Self {
@@ -45,11 +46,37 @@ impl Meals {
             list: RwSignal::new(vec![]),
             landed: RwSignal::new(None),
             place: StoredValue::new(None),
+            pad: Line::new(),
         }
     }
     pub(crate) fn clear(self) {
         self.place.set_value(None);
+        self.pad.clear();
         self.list.set(vec![])
+    }
+    /// Nothing written is lost. It returns to the pad, or waits in the diary if
+    /// the pad is taken. Under a new key, a late reply finds nothing to fill in.
+    fn stop(self, key: &str, estimating: bool) {
+        let Some(meal) = self
+            .list
+            .with_untracked(|l| l.iter().find(|m| m.key == key).cloned())
+        else {
+            return;
+        };
+        if estimating && meal.draft.new && self.pad.blank() {
+            self.remove(key);
+            self.pad.text.set(meal.text);
+            self.pad.detailed.set(!meal.detail.is_empty());
+            self.pad.detail.set(meal.detail);
+            self.pad.photo.set(meal.photo);
+        } else {
+            self.list.update(|l| {
+                if let Some(m) = l.iter_mut().find(|m| m.key == key) {
+                    m.key = id();
+                    m.stage = Stage::Failed("Stopped.".into(), api::ErrorCode::Unknown);
+                }
+            })
+        }
     }
     // Check both before spending quota and after a reply. A retry cannot
     // resolve a conflict with a newer edit or a deleted meal.
@@ -263,12 +290,13 @@ pub(super) fn toggle_location(app: App) {
 
 /// The diary shows the shortened name. The person's own words stay underneath
 /// whenever that changed them. A longer name is not a shorter one, so it is
-/// ignored.
-fn wording(typed: &str, detail: &str, short: &str) -> (String, Option<String>) {
+/// ignored, apart from a letter or two that a typo left out. A photo can name
+/// what the words do not, as in “half of it”.
+fn wording(typed: &str, detail: &str, photo: bool, short: &str) -> (String, Option<String>) {
     let typed = typed.trim();
     let (plain, short) = (one_line(typed), one_line(short));
     let length = |s: &str| s.chars().count();
-    let longer = length(&short) > length(&plain) + length(detail.trim());
+    let longer = !photo && length(&short) > length(&plain) + length(detail.trim()) + 3;
     let name = if short.is_empty() || (longer && !plain.is_empty()) {
         &plain
     } else {
@@ -310,7 +338,8 @@ fn lookup(app: App, key: String) {
         match reply {
             Ok(api::EstimateResponse::Ok { estimate: e }) => {
                 let mut entry = meal.draft.entry.clone();
-                let (name, original) = wording(&meal.text, &meal.detail, &e.name);
+                let (name, original) =
+                    wording(&meal.text, &meal.detail, meal.photo.is_some(), &e.name);
                 entry.name = name;
                 entry.detail = [
                     original.unwrap_or_default(),
@@ -650,7 +679,7 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
                 <Show when=move || slow.get()>
                     <div class="ask"><div class="acts">
                         <button class="link" on:click=by_hand.clone()>"Enter it myself"</button>
-                        <button class="link" on:click=move |_| app.meals.remove(&key.get_value())>"Stop"</button>
+                        <button class="link" on:click=move |_| app.meals.stop(&key.get_value(), app.state.with_untracked(|s| s.settings.food_mode == FoodMode::Estimate))>"Stop"</button>
                     </div></div>
                 </Show>
             }.into_any()
@@ -673,12 +702,11 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
         }.into_any(),
         Stage::Failed(message, code) => {
             let locked = code == api::ErrorCode::EntitlementRequired;
-            let retry = !matches!(code, api::ErrorCode::EntitlementRequired | api::ErrorCode::QuotaReached | api::ErrorCode::SignedOut);
             view! {
                 <div class="ask" role="alert">
                     <p>{message}</p>
                     <div class="acts">
-                        {retry.then(|| view! { <button class="link" on:click=move |_| estimate(app, prepare)>"Try again"</button> })}
+                        {(!locked).then(|| view! { <button class="link" on:click=move |_| estimate(app, prepare)>"Try again"</button> })}
                         {locked.then(|| view! { <button class="link" on:click=move |_| app.push(Route::Estimates)>"About estimates"</button> })}
                         {(code == api::ErrorCode::SignedOut).then(|| view! { <button class="link" on:click=move |_| app.push(Route::SignIn)>"Sign in"</button> })}
                         <button class="link" on:click=by_hand>"Enter it myself"</button>
@@ -690,8 +718,11 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
     view! { {row}{rest} }
 }
 
-/// How much fits on the pad, counted as the text box does.
-const MOST: usize = 400;
+/// How much fits on the pad, counted as the text box does. Entered by hand, it
+/// is only the name.
+fn most(ai: bool) -> usize {
+    if ai { 400 } else { 200 }
+}
 
 /// The meal being written. Nothing leaves the phone until it is sent.
 #[derive(Clone, Copy)]
@@ -722,6 +753,13 @@ impl Line {
         self.photo.set(None);
     }
 
+    fn blank(self) -> bool {
+        self.text.with_untracked(|t| t.trim().is_empty())
+            && self.detail.with_untracked(|t| t.trim().is_empty())
+            && self.photo.with_untracked(Option::is_none)
+            && self.decoding.with_untracked(Option::is_none)
+    }
+
     fn enqueue(self, app: App, day: &str) -> String {
         let key = id();
         let text = self.text.get_untracked().trim().to_owned();
@@ -748,7 +786,7 @@ impl Line {
 
 #[component]
 fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl IntoView {
-    let line = Line::new();
+    let line = app.meals.pad;
     let Line {
         text,
         detail,
@@ -846,20 +884,8 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
     });
     // Typing stops without a word once the pad is full, so say so in time.
     let room = move || {
-        let left = MOST.saturating_sub(text.with(|t| t.encode_utf16().count()));
+        let left = most(ai.get()).saturating_sub(text.with(|t| t.encode_utf16().count()));
         (left <= 60).then_some(left)
-    };
-    // Buttons around the pad leave the caret where it is. Losing it would fold
-    // the pad and move them from under the finger.
-    let hold = move |ev: web_sys::MouseEvent| {
-        if event_target::<web_sys::Element>(&ev)
-            .closest("input,textarea")
-            .ok()
-            .flatten()
-            .is_none()
-        {
-            ev.prevent_default()
-        }
     };
     let full = move || {
         ai.get()
@@ -879,7 +905,7 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
         }
     };
     view! {
-        <div class="composer" class:journal=move || ai.get() class:full=full on:mousedown=hold>
+        <div class="composer" class:journal=move || ai.get() class:full=full>
             <div class="chips" role="group" aria-label="Shortcuts">
                 <button type="button" class="day" on:click=move |_| app.push(Route::PickDay(chosen))>
                     {icon("calendar")}{move || day_name(app, &day.get())}</button>
@@ -936,7 +962,7 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
                     <button type="button" class="icon snap" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()
                         on:click=move |_| choosing.update(|c| *c = !*c)>{icon("camera")}</button>
                 </Show>
-                <textarea node_ref=field rows="1" maxlength=MOST.to_string() enterkeyhint=move || if ai.get() { "enter" } else { "next" }
+                <textarea node_ref=field rows="1" maxlength=move || most(ai.get()).to_string() enterkeyhint=move || if ai.get() { "enter" } else { "next" }
                     aria-label="What did you eat?" placeholder=move || if ai.get() && writing.get() { "What did you eat?\n2 eggs on toast\nFlat white with oat milk" } else { "What did you eat?" }
                     on:focus=move |_| writing.set(true) on:blur=move |_| writing.set(false)
                     prop:value=move || text.get()
@@ -1242,6 +1268,10 @@ pub(super) fn Consent(app: App, prepare: Option<Prepare>) -> impl IntoView {
             <p class="quiet" style="margin:10px 0 18px">"Each estimate or question counts toward your daily limit. Turn this off under You or enter meals manually."</p>
             <div class="stack">
                 <button class="btn" on:click=move |_| {
+                    // A second tap must not send what the first one already did.
+                    if app.state.with_untracked(|s| s.settings.journal_consent) {
+                        return;
+                    }
                     if app.change(|s| { s.settings.journal_consent = true; Ok(()) }) {
                         app.back();
                         if let Some(prepare) = prepare {
@@ -1348,40 +1378,66 @@ mod tests {
     fn shortened_names_keep_the_original_words() {
         let long = " a chicken burrito bowl from Chipotle with rice and beans ";
         assert_eq!(
-            wording(long, "", "Chipotle chicken bowl"),
+            wording(long, "", false, "Chipotle chicken bowl"),
             (
                 "Chipotle chicken bowl".into(),
                 Some(format!("You wrote: {}", long.trim()))
             )
         );
-        assert_eq!(wording("big mac", "", "Big Mac"), ("Big Mac".into(), None));
         assert_eq!(
-            wording("", "", "Chicken wrap"),
+            wording("big mac", "", false, "Big Mac"),
+            ("Big Mac".into(), None)
+        );
+        assert_eq!(
+            wording("", "", false, "Chicken wrap"),
             ("Chicken wrap".into(), None)
         );
-        assert_eq!(wording("Tea", "", " "), ("Tea".into(), None));
-        assert_eq!(wording(&"é".repeat(400), "", "").0.chars().count(), 200);
+        assert_eq!(wording("Tea", "", false, " "), ("Tea".into(), None));
+        assert_eq!(
+            wording(&"é".repeat(400), "", false, "").0.chars().count(),
+            200
+        );
         // A pad has lines, a name does not. Joining them changes no words.
         assert_eq!(
-            wording("2 eggs\n\n toast, \ntea", "", "2 eggs, toast, tea"),
+            wording("2 eggs\n\n toast, \ntea", "", false, "2 eggs, toast, tea"),
             ("2 eggs, toast, tea".into(), None)
         );
         assert_eq!(
-            wording("2 eggs\ntoast\nlarge flat white", "", "2 eggs, toast"),
+            wording(
+                "2 eggs\ntoast\nlarge flat white",
+                "",
+                false,
+                "2 eggs, toast"
+            ),
             (
                 "2 eggs, toast".into(),
                 Some("You wrote: 2 eggs\ntoast\nlarge flat white".into())
             )
         );
-        assert_eq!(wording("eggs\ntoast", "", "Eggs\nToast").0, "Eggs, Toast");
+        assert_eq!(
+            wording("eggs\ntoast", "", false, "Eggs\nToast").0,
+            "Eggs, Toast"
+        );
         // Never longer than what the person wrote, answers included.
         assert_eq!(
-            wording("2 eggs n toast", "", "2 eggs and buttered toast"),
+            wording("2 eggs n toast", "", false, "2 eggs and buttered toast"),
             ("2 eggs n toast".into(), None)
         );
         assert_eq!(
-            wording("stuff", "a large chicken wrap", "Chicken wrap").0,
+            wording("stuff", "a large chicken wrap", false, "Chicken wrap").0,
             "Chicken wrap"
+        );
+        // Room for the letters of a typo, and for what only a photo shows.
+        assert_eq!(
+            wording("2 egs, tost", "", false, "2 eggs, toast").0,
+            "2 eggs, toast"
+        );
+        assert_eq!(
+            wording("half of it", "", true, "Pepperoni pizza"),
+            (
+                "Pepperoni pizza".into(),
+                Some("You wrote: half of it".into())
+            )
         );
     }
 

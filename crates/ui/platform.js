@@ -163,6 +163,13 @@
     step();
   };
   document.addEventListener("touchstart", () => { following++; }, {passive: true});
+  // Losing the caret folds the pad and moves the page. A button must not slip
+  // from under the finger that way, so it leaves the caret where it is.
+  document.addEventListener("mousedown", event => {
+    if (!document.activeElement?.matches(".composer textarea,.composer input")) return;
+    const {target} = event;
+    if (target.closest(".pane") && target.closest("button,label,.composer") && !target.matches("textarea,input:not([type=file])")) event.preventDefault();
+  });
   const reveal = () => {
     const field = document.activeElement;
     if (field?.matches(".composer textarea")) return follow();

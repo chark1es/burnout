@@ -162,7 +162,7 @@ Inspect Xcode’s privacy report for the actual archive and SDKs. Both manifests
 
 The [website](../README.md#website) publishes [the privacy policy](PRIVACY.md) at `/privacy/` and the [terms](TERMS.md) at `/terms/`. Fill in the operator, contact, hosting region and maximum backup lifetime. Link it from both store listings and the app. Confirm that the in-app explanation covers sync of saved meal text. A successful estimate adds a diary entry automatically.
 
-**Before enabling estimates**, show what will go to OpenRouter, its model provider and Parallel search when typing pauses or the user submits. Get explicit permission before sending text or images. Include the text-only route and restored preferences. Allow refusal and manual entry. Camera permission alone cannot cover third-party AI processing. See [Apple guidelines 5.1.1 and 5.1.2](https://developer.apple.com/app-store/review/guidelines/#privacy) and [Google Play User Data](https://support.google.com/googleplay/android-developer/answer/10144311?hl=en).
+**Before enabling estimates**, show what will go to OpenRouter, its model provider and Parallel search when the user sends a meal. Get explicit permission before sending text or images. Include the text-only route and restored preferences. Allow refusal and manual entry. Camera permission alone cannot cover third-party AI processing. See [Apple guidelines 5.1.1 and 5.1.2](https://developer.apple.com/app-store/review/guidelines/#privacy) and [Google Play User Data](https://support.google.com/googleplay/android-developer/answer/10144311?hl=en).
 
 ### Store forms for the connected edition
 
