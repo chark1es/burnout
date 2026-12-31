@@ -58,7 +58,7 @@ pub struct Settings {
     pub week_start: WeekStart,
     pub onboarded: bool,
     pub health_enabled: bool,
-    /// Permission for automatic estimates and web search. Older manual-submit consent does not cover this.
+    /// Permission to send meals for estimates and web search. Older consent did not cover searches.
     #[serde(default)]
     pub journal_consent: bool,
     /// Permission to send a rough location with a meal logged today.

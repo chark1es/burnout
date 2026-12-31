@@ -132,14 +132,14 @@ Sam’s account includes estimates. In **Food**, Sam taps **Estimate for me**. T
   <img src="screenshots/light/food.png" width="320" alt="Food diary showing daily totals and recent foods">
 </picture>
 
-After allowing automatic estimates and web search, Sam types “Grilled chicken wrap”. After a short pause, squares fill up under the words while Burnout works, then give way to the calories and grams, and the daily totals follow. Sam can revise the line, tap the numbers for details or press Enter to start another meal. **Add more detail** lets Sam specify a portion. The camera in the box offers **Take photo** and **Choose photo**, and the meal then waits until Sam sends it. **Location** explains what it is for, asks once, and from then on sends the rough area with meals logged for today. If Burnout asks a question, Sam can answer right in the diary.
+Sam taps the box, which unfolds into a small ruled pad, writes “Grilled chicken wrap” and sends it with the arrow. Return starts a new line for another food. Nothing is worked out before that. The first time, Burnout asks for permission to use estimates and web search. The meal moves into the diary, where squares fill up while Burnout works, then give way to the calories and grams, and the daily totals follow. The box is free for the next meal straight away. **Add more detail** lets Sam specify a portion. The camera in the box offers **Take photo** and **Choose photo**. **Location** explains what it is for, asks once, and from then on sends the rough area with meals logged for today. If Burnout asks a question, Sam can answer right in the diary.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food-estimate.png">
   <img src="screenshots/light/food-estimate.png" width="320" alt="The new wrap entry marked with approximately 471 kcal">
 </picture>
 
-The diary shows a tidied name: “i had 2 eggs n toast” becomes “2 eggs, toast”. The **≈** marks an estimate. Sam can tap the wrap to see what was counted and the words as typed. Changing a value and saving removes the mark. If an estimate is slow, Sam can stop it or enter the numbers by hand. If it fails, Sam can also try again.
+The diary shows a shortened name: “i had like 2 eggs n toast w butter lol” becomes “2 eggs, toast”. The **≈** marks an estimate. Sam can tap the wrap to see what was counted and the words as typed. Changing a value and saving removes the mark. If an estimate is slow, Sam can stop it or enter the numbers by hand. If it fails, Sam can also try again.
 
 Tapping the calorie total opens **Your day**. Here Sam can check fibre, sugar, saturated fat and sodium when available, and set optional daily calorie and protein targets.
 

@@ -567,6 +567,7 @@ fn Home(app: App) -> impl IntoView {
         }
     };
     view! {
+        <div class="tide" aria-hidden="true"></div>
         {[Tab::Train, Tab::Food, Tab::Activity, Tab::Moves, Tab::You].map(pane)}
         <nav class="tabs" aria-label="Main" style=("--at", move || (app.tab.get() as u8).to_string())>
             <div class="dock">

@@ -78,7 +78,7 @@ pub(super) fn You(app: App) -> impl IntoView {
                             app.push(Route::Consent(None));
                         }
                     }>
-                    <span>"Automatic estimates and web search"</span><i class="toggle" aria-hidden="true"></i>
+                    <span>"Meal estimates and web search"</span><i class="toggle" aria-hidden="true"></i>
                 </button>
                 <button class="row" role="switch" aria-checked=move || app.state.with(|s| s.settings.share_location).to_string()
                     on:click=move |_| food::toggle_location(app)>

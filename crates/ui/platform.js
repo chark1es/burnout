@@ -101,8 +101,8 @@
       if (/^\s*(stuff|snack|leftovers)\s*$/.test(text)) return reply(200, {status: "unclear", question: "What was in it, and roughly how much?"});
       const n = (kcal, p, c, f) => ({kcal, protein_mg: p * 1000, carbs_mg: c * 1000, fat_mg: f * 1000, fiber_mg: 3000, sugar_mg: 4000, sat_fat_mg: 2000, sodium_mg: 380});
       const items = [{name: "Grilled chicken", amount: "120 g", nutrition: n(198, 37, 0, 4)}, {name: "Wholemeal wrap", amount: "1 large", nutrition: n(210, 7, 34, 5)}, {name: "Yoghurt sauce", amount: "2 tbsp", nutrition: n(63, 2, 3, 5)}];
-      const tidy = body.text.trim().replace(/^i (just )?(had|ate) (like )?/i, "").replace(/ n /g, " and ").replace(/ lol$/i, "");
-      return reply(200, {status: "ok", estimate: {name: tidy ? tidy[0].toUpperCase() + tidy.slice(1) : "Chicken wrap", items, total: {...n(471, 46, 37, 14), fiber_mg: 9000, sugar_mg: 12000, sat_fat_mg: 6000, sodium_mg: 1140}, confidence: "medium", assumptions: ["One large wrap", "Grilled, not fried"]}});
+      const short = body.text.trim().replace(/^i (just )?(had|ate) (like )?/i, "").replace(/ (with|from) .*$/i, "").replace(/ n /g, " and ").replace(/ lol$/i, "");
+      return reply(200, {status: "ok", estimate: {name: short ? short[0].toUpperCase() + short.slice(1) : "Chicken wrap", items, total: {...n(471, 46, 37, 14), fiber_mg: 9000, sugar_mg: 12000, sat_fat_mg: 6000, sodium_mg: 1140}, confidence: "medium", assumptions: ["One large wrap", "Grilled, not fried"]}});
     }
     return reply(404, {error: {code: "not_found", message: "Not found."}});
   };
@@ -150,24 +150,62 @@
     if (next !== covered) root.style.setProperty("--keyboard", covered = next);
     if (hidden > 80) window.scrollTo(0, 0);
   };
+  // The pad grows over the diary. Keep the latest meals above it as it does.
+  let following = 0, pinned = false;
+  const follow = () => {
+    const pane = document.querySelector(".pane:not([hidden])"), until = performance.now() + 520, turn = ++following;
+    const step = () => {
+      if (turn !== following || !pane) return;
+      const left = pane.scrollHeight - pane.clientHeight - pane.scrollTop, over = performance.now() >= until;
+      if (left > 0) pane.scrollTop += reduced.matches || over ? left : Math.ceil(left / 6);
+      if (!over) requestAnimationFrame(step);
+    };
+    step();
+  };
+  // Whoever scrolls away to look something up stays there.
+  for (const kind of ["touchmove", "wheel"]) document.addEventListener(kind, ({target}) => {
+    if (!target.closest?.(".composer")) { following++; pinned = false; }
+  }, {passive: true});
+  // Losing the caret folds the pad and moves the page. A button must not slip
+  // from under the finger that way, so it leaves the caret where it is.
+  document.addEventListener("mousedown", event => {
+    const {target} = event;
+    // Nor may a button beside the pad take the focus, which would unfold it.
+    if (!document.activeElement?.closest(".composer") && !target.closest(".composer")) return;
+    if (target.closest(".pane") && target.closest("button,label,.composer") && !target.matches("textarea,input:not([type=file])")) event.preventDefault();
+  });
   const reveal = () => {
     const field = document.activeElement;
+    if (field?.matches(".composer textarea")) return pinned && follow();
     if (field?.matches("input,textarea,select")) field.scrollIntoView({block: "nearest", behavior: "auto"});
   };
   window.visualViewport?.addEventListener("resize", () => { layout(); requestAnimationFrame(reveal); });
   window.visualViewport?.addEventListener("scroll", layout);
-  document.addEventListener("focusin", () => setTimeout(reveal, 280));
+  document.addEventListener("focusin", ({target}) => {
+    if (!target.matches(".composer textarea")) return void setTimeout(reveal, 280);
+    pinned = true;
+    follow();
+  });
   if (!CSS.supports("field-sizing", "content")) {
-    document.addEventListener("input", ({target}) => {
+    const fit = ({target}) => {
       if (!target.matches(".composer textarea")) return;
       target.style.height = "auto";
       if (target.value) target.style.height = target.scrollHeight + "px";
+    };
+    document.addEventListener("input", fit);
+    // The bar and the pad have heights of their own. Measure once it is either.
+    for (const kind of ["focusin", "focusout"]) document.addEventListener(kind, event => {
+      if (!event.target.matches(".composer textarea")) return;
+      event.target.style.height = "";
+      setTimeout(fit, reduced.matches ? 0 : 420, event);
     });
   }
   // One class for "keyboard open", whoever reported it.
   new MutationObserver(() => {
     const open = parseFloat(root.style.getPropertyValue("--keyboard")) > 40;
-    if (root.classList.contains("kb") !== open) root.classList.toggle("kb", open);
+    if (root.classList.contains("kb") === open) return;
+    root.classList.toggle("kb", open);
+    if (open && pinned && document.activeElement?.matches(".composer textarea")) follow();
   }).observe(root, {attributes: true, attributeFilter: ["style"]});
 
   // --------------------------------------------------------------- gestures
@@ -427,34 +465,84 @@
     // Tabs lie side by side in the order of the dock, and the page moves along
     // with its highlight. The tab being left is already hidden for everyone
     // but the eye. A tap halfway carries on from wherever both pages are.
+    // One panel stays while the page under it changes. Its foot travels from the
+    // old height to the new one, and what lies below rides along. Everything is
+    // read first, so a tap halfway carries on from what is on screen.
     slide(from, to) {
       const pane = tab => document.querySelector(`.pane[data-tab="${tab}"]`);
-      const [out, into] = [pane(from), pane(to)];
-      if (!out || !into || reduced.matches) return;
-      const width = out.clientWidth || into.clientWidth;
-      const at = el => new DOMMatrix(getComputedStyle(el).transform).m41;
-      const way = Math.sign(to - from);
-      const starts = [[out, at(out), -way * width]];
-      starts.push([into, into.classList.contains("sliding") ? at(into) : starts[0][1] + way * width, 0]);
-      for (const [el, x] of starts) {
-        clearTimeout(el.sliding);
-        el.classList.add("sliding");
-        el.style.transition = "none";
-        el.style.transform = `translate3d(${x}px,0,0)`;
-      }
+      const [out, into, tide] = [pane(from), pane(to), document.querySelector(".tide")];
+      if (!out || !into || !tide || reduced.matches) return;
+      const MS = 560, SHIFT = 36, way = Math.sign(to - from);
+      const ease = getComputedStyle(root).getPropertyValue("--ease").trim();
+      const fresh = !into.classList.contains("sliding");
+      out.classList.add("sliding");
+      into.classList.add("sliding");
       // Still in sight, but already gone for a screen reader.
       out.setAttribute("aria-hidden", "true");
       into.removeAttribute("aria-hidden");
-      void into.offsetWidth;
-      for (const [el, , x] of starts) {
-        el.style.transition = "";
-        el.style.transform = `translate3d(${x}px,0,0)`;
-        el.sliding = setTimeout(() => {
-          el.classList.remove("sliding");
-          el.style.transform = "";
-          el.removeAttribute("aria-hidden");
-        }, 480);
+
+      const foot = el => el ? el.getBoundingClientRect().bottom : 0;
+      const edge = el => Math.max(foot(el.querySelector(".strip")), foot(el.querySelector(".hero")));
+      const [left, right] = [edge(out), edge(into)];
+      const start = tide.classList.contains("on") ? foot(tide) : left;
+      const now = el => {
+        const style = getComputedStyle(el), at = new DOMMatrix(style.transform);
+        return {x: at.m41, y: at.m42, o: Number(style.opacity)};
+      };
+      // Each page moves as one piece, or a long list costs a layer per row.
+      const cols = [out, into].map(el => el.querySelector(".col"));
+      const plan = [
+        [cols[0], now(cols[0]), {x: -way * SHIFT, y: right - left, o: 0}, 0, 150],
+        [cols[1], fresh ? {x: way * SHIFT, y: start - right, o: 0} : now(cols[1]), {x: 0, y: 0, o: 1}, 90, 260],
+      ];
+      // A page scrolled to its end stays there while its content is higher up.
+      const tall = [out, into].map(el => el.scrollHeight);
+      const panel = into.querySelector(".hero") || out.querySelector(".hero");
+      const side = panel && panel.getBoundingClientRect().left - now(panel.closest(".col")).x;
+      // White words show on the panel alone, never on the page below its foot.
+      const cuts = [out, into].map(el => el.querySelector(".hero")).filter(Boolean).map(el => [el, foot(el)]);
+
+      const play = (el, name, a, b, options) => {
+        const last = (el.playing ||= {})[name];
+        el.playing[name] = el.animate([{[name]: a}, {[name]: b}], {fill: "both", ...options});
+        last?.cancel();
+      };
+      const move = ({x, y}) => `translate3d(${x}px,${y}px,0)`;
+      [out, into].forEach((el, i) => el.style.setProperty("--tall", tall[i] + "px"));
+      for (const [col, a, b, delay, duration] of plan) {
+        play(col, "transform", move(a), move(b), {duration: MS, easing: ease});
+        play(col, "opacity", a.o, b.o, {duration, delay, easing: "ease-out"});
+        // The panel and whatever floats above the dock keep their height.
+        for (const el of col.children) {
+          if (!el.matches(".strip,.hero,.composer,.stick,.finder")) continue;
+          const back = ({x, y}) => move({x: el.matches(".strip") ? -x : 0, y: -y});
+          play(el, "transform", back(a), back(b), {duration: MS, easing: ease});
+        }
       }
+      const cut = y => `inset(0px -99px ${y}px -99px)`;
+      for (const [el, bottom] of cuts) play(el, "clipPath", cut(bottom - start), cut(bottom - right), {duration: MS, easing: ease});
+      if (panel && (start > 0 || right > 0)) {
+        // Taller than it ever shows, so that moving it is all it takes.
+        const height = Math.ceil(Math.max(start, right)) + 40;
+        Object.assign(tide.style, {left: side + "px", width: panel.offsetWidth + "px", height: height + "px"});
+        tide.classList.add("on");
+        play(tide, "transform", `translate3d(0,${start - height}px,0)`, `translate3d(0,${right - height}px,0)`, {duration: MS, easing: ease});
+      }
+      // Tidy up once the last of it has landed, however slow the phone. A tap
+      // halfway replaces this animation, and with it the end it would have had.
+      cols[1].playing.transform.onfinish = () => {
+        for (const el of document.querySelectorAll(".pane.sliding")) {
+          const col = el.querySelector(".col");
+          for (const part of [col, ...col.children, tide]) {
+            for (const animation of Object.values(part.playing || {})) animation.cancel();
+            part.playing = null;
+          }
+          el.classList.remove("sliding");
+          el.style.removeProperty("--tall");
+          el.removeAttribute("aria-hidden");
+        }
+        tide.classList.remove("on");
+      };
     },
     scrollTop() {
       document.querySelector(".pane:not([hidden])")?.scrollTo({top: 0, behavior: reduced.matches ? "auto" : "smooth"});
