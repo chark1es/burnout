@@ -101,8 +101,8 @@
       if (/^\s*(stuff|snack|leftovers)\s*$/.test(text)) return reply(200, {status: "unclear", question: "What was in it, and roughly how much?"});
       const n = (kcal, p, c, f) => ({kcal, protein_mg: p * 1000, carbs_mg: c * 1000, fat_mg: f * 1000, fiber_mg: 3000, sugar_mg: 4000, sat_fat_mg: 2000, sodium_mg: 380});
       const items = [{name: "Grilled chicken", amount: "120 g", nutrition: n(198, 37, 0, 4)}, {name: "Wholemeal wrap", amount: "1 large", nutrition: n(210, 7, 34, 5)}, {name: "Yoghurt sauce", amount: "2 tbsp", nutrition: n(63, 2, 3, 5)}];
-      const tidy = body.text.trim().replace(/^i (just )?(had|ate) (like )?/i, "").replace(/ n /g, " and ").replace(/ lol$/i, "");
-      return reply(200, {status: "ok", estimate: {name: tidy ? tidy[0].toUpperCase() + tidy.slice(1) : "Chicken wrap", items, total: {...n(471, 46, 37, 14), fiber_mg: 9000, sugar_mg: 12000, sat_fat_mg: 6000, sodium_mg: 1140}, confidence: "medium", assumptions: ["One large wrap", "Grilled, not fried"]}});
+      const short = body.text.trim().replace(/^i (just )?(had|ate) (like )?/i, "").replace(/ (with|from) .*$/i, "").replace(/ n /g, " and ").replace(/ lol$/i, "");
+      return reply(200, {status: "ok", estimate: {name: short ? short[0].toUpperCase() + short.slice(1) : "Chicken wrap", items, total: {...n(471, 46, 37, 14), fiber_mg: 9000, sugar_mg: 12000, sat_fat_mg: 6000, sodium_mg: 1140}, confidence: "medium", assumptions: ["One large wrap", "Grilled, not fried"]}});
     }
     return reply(404, {error: {code: "not_found", message: "Not found."}});
   };
@@ -150,13 +150,27 @@
     if (next !== covered) root.style.setProperty("--keyboard", covered = next);
     if (hidden > 80) window.scrollTo(0, 0);
   };
+  // The pad grows over the diary. Keep the latest meals above it as it does.
+  let following = 0;
+  const follow = () => {
+    const pane = document.querySelector(".pane:not([hidden])"), until = performance.now() + 520, turn = ++following;
+    const step = () => {
+      if (turn !== following || !pane) return;
+      const left = pane.scrollHeight - pane.clientHeight - pane.scrollTop, over = performance.now() >= until;
+      if (left > 0) pane.scrollTop += reduced.matches || over ? left : Math.ceil(left / 6);
+      if (!over) requestAnimationFrame(step);
+    };
+    step();
+  };
+  document.addEventListener("touchstart", () => { following++; }, {passive: true});
   const reveal = () => {
     const field = document.activeElement;
+    if (field?.matches(".composer textarea")) return follow();
     if (field?.matches("input,textarea,select")) field.scrollIntoView({block: "nearest", behavior: "auto"});
   };
   window.visualViewport?.addEventListener("resize", () => { layout(); requestAnimationFrame(reveal); });
   window.visualViewport?.addEventListener("scroll", layout);
-  document.addEventListener("focusin", () => setTimeout(reveal, 280));
+  document.addEventListener("focusin", ({target}) => target.matches(".composer textarea") ? follow() : setTimeout(reveal, 280));
   if (!CSS.supports("field-sizing", "content")) {
     document.addEventListener("input", ({target}) => {
       if (!target.matches(".composer textarea")) return;
@@ -167,7 +181,9 @@
   // One class for "keyboard open", whoever reported it.
   new MutationObserver(() => {
     const open = parseFloat(root.style.getPropertyValue("--keyboard")) > 40;
-    if (root.classList.contains("kb") !== open) root.classList.toggle("kb", open);
+    if (root.classList.contains("kb") === open) return;
+    root.classList.toggle("kb", open);
+    if (open && document.activeElement?.matches(".composer textarea")) follow();
   }).observe(root, {attributes: true, attributeFilter: ["style"]});
 
   // --------------------------------------------------------------- gestures
@@ -427,34 +443,80 @@
     // Tabs lie side by side in the order of the dock, and the page moves along
     // with its highlight. The tab being left is already hidden for everyone
     // but the eye. A tap halfway carries on from wherever both pages are.
+    // One panel stays while the page under it changes. Its foot travels from the
+    // old height to the new one, and what lies below rides along. Everything is
+    // read first, so a tap halfway carries on from what is on screen.
     slide(from, to) {
       const pane = tab => document.querySelector(`.pane[data-tab="${tab}"]`);
-      const [out, into] = [pane(from), pane(to)];
-      if (!out || !into || reduced.matches) return;
-      const width = out.clientWidth || into.clientWidth;
-      const at = el => new DOMMatrix(getComputedStyle(el).transform).m41;
-      const way = Math.sign(to - from);
-      const starts = [[out, at(out), -way * width]];
-      starts.push([into, into.classList.contains("sliding") ? at(into) : starts[0][1] + way * width, 0]);
-      for (const [el, x] of starts) {
-        clearTimeout(el.sliding);
-        el.classList.add("sliding");
-        el.style.transition = "none";
-        el.style.transform = `translate3d(${x}px,0,0)`;
-      }
+      const [out, into, tide] = [pane(from), pane(to), document.querySelector(".tide")];
+      if (!out || !into || !tide || reduced.matches) return;
+      const MS = 560, SHIFT = 36, way = Math.sign(to - from);
+      const ease = getComputedStyle(root).getPropertyValue("--ease").trim();
+      const fresh = !into.classList.contains("sliding");
+      out.classList.add("sliding");
+      into.classList.add("sliding");
       // Still in sight, but already gone for a screen reader.
       out.setAttribute("aria-hidden", "true");
       into.removeAttribute("aria-hidden");
-      void into.offsetWidth;
-      for (const [el, , x] of starts) {
-        el.style.transition = "";
-        el.style.transform = `translate3d(${x}px,0,0)`;
-        el.sliding = setTimeout(() => {
-          el.classList.remove("sliding");
-          el.style.transform = "";
-          el.removeAttribute("aria-hidden");
-        }, 480);
+
+      const foot = el => el ? el.getBoundingClientRect().bottom : 0;
+      const edge = el => Math.max(foot(el.querySelector(".strip")), foot(el.querySelector(".hero")));
+      const [left, right] = [edge(out), edge(into)];
+      const start = tide.classList.contains("on") ? foot(tide) : left;
+      const now = el => {
+        const style = getComputedStyle(el), at = new DOMMatrix(style.transform);
+        return {x: at.m41, y: at.m42, o: Number(style.opacity)};
+      };
+      const plan = [];
+      for (const el of out.querySelector(".col").children) {
+        // The panel and whatever floats above the dock keep their height.
+        const still = el.matches(".strip,.hero,.composer,.stick,.finder");
+        plan.push([el, now(el), {x: el.matches(".strip") ? 0 : -way * SHIFT, y: still ? 0 : right - left, o: 0}, 0, 150]);
       }
+      for (const el of into.querySelector(".col").children) {
+        const still = el.matches(".strip,.hero,.composer,.stick,.finder");
+        const begin = {x: el.matches(".strip") ? 0 : way * SHIFT, y: still ? 0 : start - right, o: 0};
+        plan.push([el, fresh ? begin : now(el), {x: 0, y: 0, o: 1}, 90, 260]);
+      }
+      const panel = into.querySelector(".hero") || out.querySelector(".hero");
+      const side = panel && panel.getBoundingClientRect().left - now(panel).x;
+      // White words show on the panel alone, never on the page below its foot.
+      const cuts = [out, into].map(el => el.querySelector(".hero")).filter(Boolean).map(el => [el, foot(el)]);
+
+      const play = (el, name, a, b, options) => {
+        const last = (el.playing ||= {})[name];
+        el.playing[name] = el.animate([{[name]: a}, {[name]: b}], {fill: "both", ...options});
+        last?.cancel();
+      };
+      const move = ({x, y}) => `translate3d(${x}px,${y}px,0)`;
+      for (const [el, a, b, delay, duration] of plan) {
+        play(el, "transform", move(a), move(b), {duration: MS, easing: ease});
+        play(el, "opacity", a.o, b.o, {duration, delay, easing: "ease-out"});
+      }
+      const cut = y => `inset(0px -99px ${y}px -99px)`;
+      for (const [el, bottom] of cuts) play(el, "clipPath", cut(bottom - start), cut(bottom - right), {duration: MS, easing: ease});
+      if (panel && (start > 0 || right > 0)) {
+        // Taller than it ever shows, so that moving it is all it takes.
+        const height = Math.ceil(Math.max(start, right)) + 40;
+        Object.assign(tide.style, {left: side + "px", width: panel.offsetWidth + "px", height: height + "px"});
+        tide.classList.add("on");
+        play(tide, "transform", `translate3d(0,${start - height}px,0)`, `translate3d(0,${right - height}px,0)`, {duration: MS, easing: ease});
+      }
+      // Tidy up once the last of it has landed, however slow the phone. A tap
+      // halfway calls off this end and sets its own. Nothing is animated here.
+      tide.rest?.cancel();
+      tide.rest = into.animate([], {duration: MS});
+      tide.rest.onfinish = () => {
+        for (const el of document.querySelectorAll(".pane.sliding")) {
+          for (const part of [...el.querySelector(".col").children, tide]) {
+            for (const animation of Object.values(part.playing || {})) animation.cancel();
+            part.playing = null;
+          }
+          el.classList.remove("sliding");
+          el.removeAttribute("aria-hidden");
+        }
+        tide.classList.remove("on");
+      };
     },
     scrollTop() {
       document.querySelector(".pane:not([hidden])")?.scrollTo({top: 0, behavior: reduced.matches ? "auto" : "smooth"});

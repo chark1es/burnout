@@ -104,6 +104,9 @@
   }
 }
 
+/* Lets the lines on the pad fade in. Without it they are simply there. */
+@property --rule { syntax: "<color>"; inherits: false; initial-value: transparent; }
+
 /* -------------------------------------------------------------- base */
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
@@ -273,9 +276,9 @@ svg.i {
 .pane .stick, .pane .composer, .pane .finder { bottom: var(--dock); }
 /* Rows must not show between a bar and the dock below it. */
 .pane .stick::after, .pane .composer::after { content: ""; position: absolute; z-index: -1; top: 100%; left: 0; right: 0; height: var(--dock); margin-top: -1px; background: var(--ground); pointer-events: none; }
-/* Both pages move as one strip, on the compositor. The one being left keeps
-   `hidden`, so readers, taps and tests already see the new tab alone. */
-.pane.sliding, .pane.sliding[hidden] { display: block !important; will-change: transform; transition: transform var(--slow) var(--ease); }
+/* Pages change under one panel, see `slide` in platform.js. The one being left
+   keeps `hidden`, so readers, taps and tests already see the new tab alone. */
+.pane.sliding, .pane.sliding[hidden] { display: block !important; }
 .pane.sliding[hidden] { pointer-events: none; }
 @keyframes enter { from { opacity: 0; transform: translate3d(var(--way, 0),var(--rise, 0),0); } }
 @keyframes fade { from { opacity: 0; } }
@@ -290,6 +293,13 @@ svg.i {
   background: radial-gradient(96% 70px at 50% calc(100% + 48px), var(--glow), var(--glow-2) 50%, transparent), var(--panel);
   --accent: var(--on-panel);
 }
+/* Stands in for the panels of both pages while its foot moves between them. */
+.tide { position: absolute; top: 0; display: none; border-radius: 0 0 var(--r-panel) var(--r-panel); overflow: hidden; pointer-events: none; background: radial-gradient(96% 70px at 50% calc(100% + 48px), var(--glow), var(--glow-2) 50%, transparent), var(--panel); }
+.tide.on { display: block; }
+/* Its light swells as it moves. */
+.tide::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 190px; opacity: 0; background: radial-gradient(84% 100% at 50% 100%, var(--glow), var(--glow-2) 42%, transparent); animation: swell 560ms ease-in-out; }
+@keyframes swell { 38% { opacity: .62; } }
+.sliding .hero { background: none; }
 /* Text that scrolls up never runs under the clock. */
 .strip { position: sticky; top: 0; z-index: 7; flex: none; height: var(--safe-top); margin: 0 calc(-1 * var(--gutter)) calc(-1 * var(--safe-top)); background: var(--panel); }
 .hero small, .hero .quiet { color: inherit; }
@@ -563,19 +573,20 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .food.landed { position: relative; animation: none; }
 .food.fresh::before { content: ""; position: absolute; z-index: -1; top: 1px; right: -10px; bottom: 1px; left: -10px; border-radius: var(--r-thumb); background: var(--a1); opacity: 0; animation: wash 1.1s var(--ease); }
 @keyframes wash { from { opacity: .75; } }
-.fresh .energy, .values .energy, .fresh .grams span, .values .grams span { animation: count-in var(--lively) var(--spring) backwards; }
-.fresh .grams span, .values .grams span { animation-delay: 55ms; }
-.fresh .grams span:nth-child(2), .values .grams span:nth-child(2) { animation-delay: 110ms; }
-.fresh .grams span:nth-child(3), .values .grams span:nth-child(3) { animation-delay: 165ms; }
+.fresh .energy, .fresh .grams span { animation: count-in var(--lively) var(--spring) backwards; }
+.fresh .grams span { animation-delay: 55ms; }
+.fresh .grams span:nth-child(2) { animation-delay: 110ms; }
+.fresh .grams span:nth-child(3) { animation-delay: 165ms; }
 /* The squares flare and go out under the numbers that replace them. */
-.embers { position: absolute; top: 0; right: 0; bottom: 0; display: flex; gap: 3px; align-items: center; pointer-events: none; animation: burn-out 340ms var(--ease) forwards; } .values .embers { right: auto; left: 0; }
+.embers { position: absolute; top: 0; right: 0; bottom: 0; display: flex; gap: 3px; align-items: center; pointer-events: none; animation: burn-out 340ms var(--ease) forwards; }
 .embers i { width: 10px; height: 10px; border-radius: 3px; background: var(--a3); }
 @keyframes burn-out { 25% { opacity: 1; transform: scale(1.06); } to { opacity: 0; transform: translate3d(0,-5px,0); } }
 @keyframes count-in { from { opacity: 0; transform: translate3d(0,9px,0) scale(.7); } }
-.pending { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); min-height: 60px; }
+.pending { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); min-height: 68px; padding-block: 11px; }
 .pending[aria-busy=true] { animation: enter var(--base) var(--ease); --rise: 10px; }
 .pending img, .extra img { width: 38px; height: 38px; border-radius: 11px; object-fit: cover; flex: none; display: block; }
 .pending > span:not(.shot) { flex: 1 1 5.5rem; min-width: 0; font-size: var(--control); font-weight: 540; letter-spacing: -.016em; line-height: 1.25; overflow-wrap: anywhere; }
+.pending[aria-busy=true] > span:not(.shot) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .pending .icon { margin-right: -12px; color: var(--ink-2); }
 /* A light passes over the photo while it is being read. */
 .shot { position: relative; flex: none; border-radius: 11px; overflow: hidden; }
@@ -596,10 +607,10 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 @keyframes beat { from { transform: scale(.7); opacity: .5; } }
 .cooking small { font-size: .75rem; line-height: 1.2; text-align: right; color: var(--ink-2); }
 /* Warm light crosses the line while it is worked out, and the day's total. */
-.pending[aria-busy=true], .composer form.working { position: relative; overflow: hidden; }
+.pending[aria-busy=true] { position: relative; overflow: hidden; }
 .pending[aria-busy=true] { margin-inline: -10px; padding-inline: 10px; border-radius: var(--r-thumb); }
-.pending[aria-busy=true]::before, .composer form.working::before { content: ""; position: absolute; z-index: 0; top: 0; bottom: 0; left: 0; width: 55%; background: linear-gradient(100deg, transparent, var(--a1), transparent); opacity: .42; transform: translate3d(-110%,0,0); pointer-events: none; animation: dawn 2.1s ease-in-out infinite; }
-.pending[aria-busy=true] > *, .composer form.working > * { position: relative; }
+.pending[aria-busy=true]::before { content: ""; position: absolute; z-index: 0; top: 0; bottom: 0; left: 0; width: 55%; background: linear-gradient(100deg, transparent, var(--a1), transparent); opacity: .42; transform: translate3d(-110%,0,0); pointer-events: none; animation: dawn 2.1s ease-in-out infinite; }
+.pending[aria-busy=true] > * { position: relative; }
 @keyframes dawn { 70%, 100% { transform: translate3d(200%,0,0); } }
 .meter.waiting { position: relative; }
 .meter.waiting::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 34%; border-radius: 3px; background: linear-gradient(90deg, transparent, rgb(255 255 255 / .75), transparent); animation: meter 1.5s ease-in-out infinite; }
@@ -611,18 +622,36 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .ask input { flex: 1; min-height: 48px; padding: 0 var(--s4); border-radius: var(--r-pill); background: var(--well); }
 .ask .acts { display: flex; gap: 20px; margin-block: -4px; }
 .composer { background: var(--ground); position: sticky; bottom: 0; z-index: 5; margin-inline: calc(-1 * var(--gutter)); padding: 6px var(--gutter) 0; }
+/* Whole above the keyboard too, with its outline and round corners. */
+.kb .pane .composer { padding-bottom: 10px; }
 /* Meals fade out as they pass under it. */
 .composer::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 22px; background: linear-gradient(to top, var(--ground), transparent); pointer-events: none; }
-.composer form { display: flex; flex-wrap: wrap; align-items: flex-end; background: var(--well); border-radius: 28px; padding: 4px; transition: box-shadow var(--fast); }
-.composer form:focus-within { box-shadow: 0 0 0 2px var(--accent); }
-.composer textarea { flex: 1 1 5.5rem; margin-left: var(--s4); min-height: 48px; max-height: 126px; padding: 13px var(--s1); resize: none; line-height: 1.3; field-sizing: content; outline: none; border-radius: 0; }
-.composer .snap + textarea { margin-left: 0; }
-.composer .reading { flex: none; max-width: 100%; margin-left: auto; }
-/* The answer opens a second line in the box, under the words it is about. */
-.composer .reading.wide { flex: 1 0 100%; padding: 0 var(--s4) 9px; }
-.reading .cooking { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); width: 100%; min-height: 34px; } .reading .cooking small { font-size: var(--small); }
-.values { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--s4); width: 100%; min-height: 48px; padding: 6px 0; text-align: left; font-variant-numeric: tabular-nums; }
-.values .energy { margin-left: 0; color: var(--accent); } .values .energy small { color: inherit; } .values .grams { margin-top: 0; }
+/* A bar at rest, a pad while writing. The buttons keep to the bottom corners
+   and the text box alone changes size, so nothing jumps on the way. */
+.composer form { --line: 1.7647em; position: relative; background: var(--well); border-radius: 28px; padding: 4px; transition: border-radius var(--slow) var(--ease), box-shadow var(--slow) var(--ease); }
+.composer textarea {
+  display: block; width: calc(100% - 68px); min-height: 48px; max-height: 126px; margin: 0 0 0 16px; padding: 13px 4px;
+  resize: none; line-height: 1.3; field-sizing: content; outline: none; border-radius: 0; scrollbar-width: none;
+  transition: width var(--slow) var(--ease), min-height var(--slow) var(--ease), margin var(--slow) var(--ease), padding var(--slow) var(--ease), line-height var(--slow) var(--ease), --rule var(--slow);
+}
+.composer .snap + textarea { width: calc(100% - 100px); margin-left: 48px; }
+.composer form > .icon { position: absolute; bottom: 4px; } .composer .snap { left: 4px; } .composer .send { right: 4px; }
+.composer .room { position: absolute; bottom: 17px; left: 60px; right: 60px; text-align: center; opacity: 0; transition: opacity var(--base); }
+/* Punched along the top, like a page about to be torn off. */
+.composer form::before { content: ""; position: absolute; top: 9px; left: 18px; right: 18px; height: 8px; opacity: 0; background: radial-gradient(circle, var(--ground) 3.5px, transparent 4px) 0 0 / 20px 8px round; transition: opacity var(--base); pointer-events: none; }
+.composer form:focus-within { border-radius: 26px; box-shadow: 0 14px 34px rgb(0 0 0 / .13), 0 0 0 1.5px var(--accent); }
+.composer form:focus-within::before, .composer form:focus-within .room { opacity: 1; }
+.composer form:focus-within textarea {
+  --rule: var(--track); --free: calc(100vh - var(--keyboard));
+  width: calc(100% - 28px); min-height: min(6 * var(--line), .28 * var(--free)); max-height: calc(.4 * var(--free));
+  margin: 22px 14px 54px; padding-block: 0; line-height: 1.7647;
+  background: repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) calc(var(--line) - 1px) var(--line)) local;
+}
+/* A photo or more detail shares what a small phone has left with the pad. */
+@media (max-height: 700px) {
+  .kb .composer.full .chips { display: none; }
+  .kb .composer.full form:focus-within textarea { min-height: calc(.12 * var(--free)); max-height: calc(.24 * var(--free)); }
+}
 .composer form .icon { color: var(--ink-2); border-radius: var(--r-pill); }
 .send { background: var(--ink) !important; color: var(--ground) !important; border-radius: var(--r-pill); }
 .composer .send:not(:disabled) svg.i { animation: launch var(--base) var(--spring); }

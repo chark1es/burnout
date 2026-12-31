@@ -29,7 +29,7 @@ extern "C" {
     pub fn scroll_top();
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=showLatest)]
     pub fn show_latest();
-    /// Carry the page from one tab to another.
+    /// Change tabs under one panel that grows or shrinks to fit.
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
     pub fn slide(from: u8, to: u8);
     /// True once after a finger already moved the screen away.

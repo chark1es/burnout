@@ -268,67 +268,98 @@ async function diary(page) {
   await see(page, 'Your day');
 }
 
+// Meals as they leave the page. Only the rough location can be refused.
+async function watchMeals(page) {
+  await page.evaluate(() => {
+    window.sent = []; window.places = [];
+    const browser = BurnoutPlatform.browser.bind(BurnoutPlatform);
+    BurnoutPlatform.browser = (command, args) => {
+      if (command === 'account_request' && args.includes('/nutrition/estimate')) sent.push(JSON.parse(args).body);
+      if (command === 'plugin:burnout|location_read') {
+        places.push(JSON.parse(args).ask);
+        if (window.refuse) return Promise.resolve('{"status":"denied"}');
+      }
+      return browser(command, args);
+    };
+  });
+  return () => page.evaluate(() => window.sent);
+}
+
+// Nothing is worked out until the meal is sent, however long someone pauses.
 async function journal(page) {
+  const sent = await watchMeals(page);
   await tap(page, 'Food');
   const input = meal(page);
-  const reading = top(page).locator('.reading');
   const total = async () => Number((await top(page).locator(ui.calories).innerText()).replaceAll(',', ''));
+  const quiet = async () => {
+    await page.waitForTimeout(2500);
+    assert.deepEqual(await sent(), []);
+    assert.equal(await top(page).getByText('Working it out…').count(), 0);
+  };
   const initial = await total();
-  await input.fill('A small wrap');
-  await page.waitForTimeout(500);
-  await input.fill('A large wrap');
-  await page.waitForTimeout(500);
-  assert.equal(await reading.innerText(), '');
-  await see(page, 'Working it out…');
-  // Replace an in-flight request. The old response may not create a meal.
-  // Gboard can keep its final word composing after typing stops.
-  const ime = await page.context().newCDPSession(page);
-  await input.selectText();
-  await ime.send('Input.imeSetComposition', { text: 'Two wraps', selectionStart: 9, selectionEnd: 9 });
-  const result = reading.getByRole('button', { name: /^Two wraps, about 471/ });
-  await visible(result);
-  assert.equal(await input.inputValue(), 'Two wraps');
-  assert.ok(await input.evaluate(el => el === document.activeElement));
-  assert.equal(await total(), initial + 471);
-  assert.deepEqual(await result.locator('.grams span').allTextContents(), ['46 g protein', '37 g carbs', '14 g fat']);
-  const [editor, values] = await Promise.all([input.boundingBox(), result.boundingBox()]);
-  assert.ok(values.y >= editor.y + editor.height - 1, 'The answer covers the words it is about');
-  await layout(page, 'inline nutrition');
-  await ime.send('Input.insertText', { text: 'Two wraps' });
-  await page.waitForTimeout(1000);
-  await visible(result);
-  await input.clear();
-  await see(page, /471 kcal saved/);
-  await input.fill('One wrap');
-  await visible(reading.getByRole('button', { name: /^One wrap, about 471/ }));
-  assert.equal(await total(), initial + 471);
-  await input.fill('snack');
-  await see(page, 'What was in it, and roughly how much?');
-  assert.equal(await input.inputValue(), 'snack');
-  await tap(page, 'Enter it myself');
-  await tap(page, 'Save');
-  await visible(food(page, 'snack'));
-  assert.equal(await total(), initial + 471);
-  assert.equal(await input.inputValue(), '');
-  await input.fill('More wraps');
-  await visible(reading.getByRole('button', { name: /^More wraps, about 471/ }));
-  await input.fill('Three wraps');
-  await tap(page, 'Next line');
-  await visible(food(page, 'Three wraps'));
-  assert.equal(await input.inputValue(), '');
-  assert.equal(await total(), initial + 942);
-  await input.fill('Tea');
-  await see(page, 'Working it out…');
-  await input.press('Enter');
-  await visible(food(page, 'Tea'));
-  assert.equal(await total(), initial + 1413);
-  await input.fill('Do not send');
+  await input.pressSequentially('Two wraps');
+  await tap(page, 'Add more detail');
+  await field(page, 'More detail').fill('Large');
+  await quiet();
+  assert.equal(await total(), initial);
+  // Picking another day keeps the words and still sends nothing.
   await tap(page, 'Day before');
-  await page.waitForTimeout(1000);
-  assert.equal(await input.inputValue(), '');
   await tap(page, 'Day after');
+  await tap(page, 'You');
+  await tap(page, 'Food');
+  await quiet();
+  assert.equal(await input.inputValue(), 'Two wraps');
+  // The bar opens into a pad with lines to write on, clear of the keyboard.
+  const height = () => input.evaluate(el => el.closest('form').offsetHeight);
+  const bar = await height();
+  await input.focus();
+  assert.ok(await height() > bar + 80, 'The pad did not open');
+  await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '265px'));
+  assert.ok(await height() > bar + 40, 'More detail left no room for the pad');
+  await checkKeyboard(page);
+  await layout(page, 'pad with keyboard');
+  // The keyboard's own key starts a line. Only the arrow sends.
+  await input.press('End');
+  await input.press('Enter');
+  await input.pressSequentially('Tea');
+  assert.equal(await input.inputValue(), 'Two wraps\nTea');
+  await quiet();
+  await input.fill('x'.repeat(390));
+  await see(page, '10 left');
+  await input.fill('Two wraps');
+  assert.equal(await top(page).getByText(/ left$/).filter({ hasNotText: 'kcal' }).and(top(page).locator('.room')).count(), 0);
+  await send(page).click();
+  await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '0px'));
+  // It folds away at once, and the meal waits in the diary.
+  await see(page, 'Working it out…');
+  assert.equal(await input.inputValue(), '');
+  assert.ok(await input.evaluate(el => el !== document.activeElement));
+  assert.equal(await height(), bar);
+  await layout(page, 'waiting meal');
+  const wraps = food(page, 'Two wraps');
+  await visible(wraps);
+  assert.deepEqual((await sent()).map(r => [r.text, r.detail]), [['Two wraps', 'Large']]);
+  assert.equal(await total(), initial + 471);
+  assert.deepEqual(await wraps.locator('.grams span').allTextContents(), ['46 g protein', '37 g carbs', '14 g fat']);
+  await layout(page, 'nutrition');
+  // Lines on the pad become one line in the diary.
+  await compose(page, 'Eggs\nToast');
+  await visible(food(page, 'Eggs, Toast'));
+  await tap(page, /^Eggs, Toast,/);
+  await tap(page, 'Delete');
+  // A second meal does not wait for the first.
+  await compose(page, 'Tea');
+  await compose(page, 'Toast');
+  await visible(food(page, 'Tea'));
+  await visible(food(page, 'Toast'));
   assert.equal(await total(), initial + 1413);
-  assert.equal(await top(page).getByText('Working it out…').count(), 0);
+  await compose(page, 'snack');
+  await see(page, 'What was in it, and roughly how much?');
+  await tap(page, 'Enter it myself');
+  await tap(page, 'Add to diary');
+  await visible(food(page, 'snack'));
+  assert.equal(await total(), initial + 1413);
+  assert.equal((await sent()).length, 5);
 }
 
 async function estimates(page) {
@@ -365,7 +396,7 @@ async function estimates(page) {
   await tap(page, 'Send');
   await working();
   // Updating an optional nutrient must also refresh the row and its edit form.
-  // The diary shows a tidied name.
+  // The diary shows a shortened name.
   await tap(page, /^Stuff, about 471/);
   await tap(page, 'Fibre, sugar, salt…');
   await field(page, 'Sodium').fill('900');
@@ -402,13 +433,6 @@ async function patience(page) {
   await tap(page, 'Stop');
   await top(page).getByText('slow roast').waitFor({ state: 'detached' });
   assert.equal(await total(), before);
-  await meal(page).fill('slow soup');
-  await see(page, 'Working it out…');
-  await page.clock.setFixedTime(now + 35000);
-  await tap(page, 'Stop');
-  // The words stay, ready to send again.
-  await visible(send(page));
-  assert.equal(await meal(page).inputValue(), 'slow soup');
 }
 
 // Motion must never hold anyone up: act in the middle of it.
@@ -478,41 +502,60 @@ async function moments(page) {
 // Tabs move as one strip, whichever way they lie and however fast people tap.
 async function slides(page) {
   const track = (name, frames) => page.evaluate(async ([name, frames]) => {
-    const tab = [...document.querySelectorAll('nav.tabs button')].find(b => b.innerText.trim() === name || b.textContent.trim() === name);
-    const from = document.querySelector('.pane:not([hidden])');
+    const tab = [...document.querySelectorAll('nav.tabs button')].find(b => b.textContent.trim() === name);
+    const out = document.querySelector('.pane:not([hidden])'), tide = document.querySelector('.tide');
+    const below = pane => [...pane.querySelector('.col').children].find(e => !e.matches('.strip,.hero'));
+    const foot = pane => pane.querySelector('.hero')?.getBoundingClientRect().bottom ?? 0;
+    const shown = tide.classList.contains('on');
+    const before = shown ? tide.getBoundingClientRect().bottom : foot(out);
     tab.click();
     const seen = [];
     for (let i = 0; i < frames; i++) {
       await new Promise(requestAnimationFrame);
+      if (!i) continue;
       const into = document.querySelector('.pane:not([hidden])');
-      const left = el => el.getBoundingClientRect().x;
-      const moving = from !== into && from.classList.contains('sliding');
-      if (i && moving && from.ariaHidden !== 'true') throw Error('A screen reader still finds the tab being left');
-      seen.push({ into: left(into), out: moving ? left(from) : null });
+      if (!tide.classList.contains('on')) continue;
+      if (out.ariaHidden !== 'true') throw Error('A screen reader still finds the tab being left');
+      seen.push({
+        foot: tide.getBoundingClientRect().bottom, to: foot(into),
+        gap: below(into).getBoundingClientRect().top - tide.getBoundingClientRect().bottom,
+      });
     }
-    return seen;
+    return { before, seen };
   }, [name, frames]);
-  const together = (seen, way, name) => {
-    const both = seen.filter(f => f.out !== null);
-    assert.ok(both.length > 2, name + ' did not slide');
-    for (const f of both) assert.ok(Math.abs(f.into - f.out - way * 390) < 1.5, name + ' came apart: ' + JSON.stringify(f));
-    for (const [i, f] of both.entries()) if (i) assert.ok(way * (both[i - 1].into - f.into) > -0.5, name + ' went back and forth');
+  const flows = ({ before, seen }, name) => {
+    assert.ok(seen.length > 2, name + ' did not move');
+    const to = seen[0].to, way = Math.sign(to - before);
+    assert.ok(way, name + ' has a panel of the same height');
+    assert.ok(way * (seen.at(-1).foot - before) > 4, name + ' stood still');
+    for (const [i, f] of seen.entries()) {
+      // One panel, going one way, and never past where it is headed.
+      if (i) assert.ok(way * (f.foot - seen[i - 1].foot) > -0.5, name + ' went back and forth');
+      assert.ok(way * (to - f.foot) > -1.5 && way * (f.foot - before) > -1.5, name + ' jumped: ' + JSON.stringify([before, f]));
+      // What lies below never comes apart from the foot of the panel.
+      assert.ok(Math.abs(f.gap - seen[0].gap) < 1.5, name + ' came apart: ' + JSON.stringify([seen[0], f]));
+    }
   };
-  for (const [name, way] of [['Food', 1], ['You', 1], ['Activity', -1], ['Train', -1]]) {
-    together(await track(name, 14), way, name);
-    await page.waitForTimeout(600);
-    assert.equal(await page.locator('.pane.sliding').count(), 0, name + ' never settled');
-    assert.equal(await top(page).locator(ui.pane).evaluate(el => el.style.transform), '');
+  const settled = async name => {
+    await page.waitForTimeout(700);
+    assert.equal(await page.locator('.pane.sliding,.tide.on').count(), 0, name + ' never settled');
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll('.pane > .col > *')].every(e =>
+      !e.playing && getComputedStyle(e).opacity === '1' && getComputedStyle(e).clipPath === 'none')), name + ' left something behind');
+  };
+  // Growing, shrinking, away altogether and back.
+  for (const name of ['Food', 'You', 'Activity', 'Train', 'Moves', 'Food']) {
+    flows(await track(name, 14), name);
+    await settled(name);
   }
-  // Changing one's mind halfway turns around from where the pages are.
-  const there = await track('Moves', 8);
-  const last = there.at(-1);
-  assert.ok(last.into > 2 && last.into < 388, 'Not halfway: ' + last.into);
+  // Changing one's mind halfway turns around from where the panel is.
+  const there = await track('You', 8);
+  const last = there.seen.at(-1).foot;
+  assert.ok(last > 2 && last < there.before - 2, 'Not halfway: ' + last);
   const back = await track('Food', 8);
-  const turned = back.find(f => f.out !== null);
-  assert.ok(Math.abs(turned.out - last.into) < 120, 'Jumped from ' + last.into + ' to ' + turned.out);
-  await page.waitForTimeout(600);
-  assert.equal(await page.locator('.pane.sliding').count(), 0);
+  assert.ok(Math.abs(back.before - last) < 80 && Math.abs(back.seen[0].foot - back.before) < 80, 'Jumped from ' + last + ' to ' + back.seen[0].foot);
+  // The panel moves on for the frame before the tap takes effect.
+  flows({ before: back.seen[0].foot, seen: back.seen }, 'Turning back');
+  await settled('Turning back');
   await visible(meal(page));
 }
 
@@ -522,7 +565,7 @@ async function calm(page) {
     await button(page, tab).click();
     for (let i = 0; i < 4; i++) {
       const cover = await page.evaluate(() => {
-        const e = document.querySelector('.pane.sliding');
+        const e = document.querySelector('.pane.sliding,.tide.on');
         return !!e || getComputedStyle(document.querySelector('.pane:not([hidden])'), '::before').content !== 'none';
       });
       assert.ok(!cover, 'Panel left over ' + tab);
@@ -545,11 +588,12 @@ async function roomy(page) {
   for (const scale of [130, 150, 200]) {
     await page.evaluate(scale => { document.documentElement.style.fontSize = scale + '%'; }, scale);
     await meal(page).fill('slow roast lamb');
-    await see(page, 'Working it out…');
     const width = await meal(page).evaluate(el => el.clientWidth / parseFloat(getComputedStyle(el).fontSize));
     assert.ok(width > 5, 'Only ' + width.toFixed(1) + ' em left for the meal at ' + scale + '%');
+    await layout(page, 'composer at ' + scale + '%');
+    await send(page).click();
+    await see(page, 'Working it out…');
     await layout(page, 'loader at ' + scale + '%');
-    await meal(page).fill('');
   }
 }
 
@@ -853,21 +897,9 @@ async function reach(page) {
   for (const name of ['Train', 'Food', 'Activity', 'Moves', 'You']) await visible(button(page, name));
 }
 
-// Requests as they leave the page, so nothing goes without permission.
+// Nothing about where someone is goes without permission.
 async function location(page) {
-  await page.evaluate(() => {
-    window.sent = []; window.places = [];
-    const browser = BurnoutPlatform.browser.bind(BurnoutPlatform);
-    BurnoutPlatform.browser = (command, args) => {
-      if (command === 'account_request' && args.includes('/nutrition/estimate')) sent.push(JSON.parse(args).body);
-      if (command === 'plugin:burnout|location_read') {
-        places.push(JSON.parse(args).ask);
-        if (window.refuse) return Promise.resolve('{"status":"denied"}');
-      }
-      return browser(command, args);
-    };
-  });
-  const sent = () => page.evaluate(() => window.sent);
+  const sent = await watchMeals(page);
   const log = async (text, name) => {
     await compose(page, text);
     await visible(food(page, name));
@@ -897,10 +929,16 @@ async function location(page) {
   await log('Curry', 'Curry');
   assert.ok(!('area' in (await sent())[2]));
   await tap(page, 'Day after');
+  // A long description becomes a short title and stays in the entry.
+  const long = 'big chicken burrito bowl with white rice, black beans, extra cheese and guac';
+  await log(long, 'Big chicken burrito bowl');
+  await food(page, 'Big chicken burrito bowl').click();
+  await see(page, new RegExp('You wrote: ' + long));
+  await tap(page, 'Close');
   // Access taken away in the phone's settings never blocks a meal.
   await page.clock.setFixedTime(await page.evaluate(() => { window.refuse = true; return Date.now() + 16 * 60000; }));
   await log('Soup', 'Soup');
-  assert.ok(!('area' in (await sent())[3]));
+  assert.ok(!('area' in (await sent())[4]));
   await visible(chip.and(page.locator('[aria-pressed=false]')));
   await tap(page, 'You');
   assert.equal(await top(page).getByRole('switch', { name: 'Rough location with estimates' }).getAttribute('aria-checked'), 'false');

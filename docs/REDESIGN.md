@@ -63,7 +63,7 @@ Scale: 13 / 15 / 17 / 19 / 24 / 30 / 52 / 76, as `--note` to `--figure`. Space: 
 
 Theme follows the phone, with an override under You.
 
-**Tabs** lie side by side in the order of the dock. A tap moves both pages as one strip, in step with the highlight, and a tap halfway carries on from wherever they are (`slide` in platform.js). The page being left is already `hidden` for readers, taps and tests.
+**Tabs** share one panel. A tap leaves the orange where it is and moves its foot to the height the next page needs, away altogether for Moves and You. What lies below rides along with the foot, so the page seems to be pulled up or pushed down by it, and drifts a little towards the side of the dock it came from. A tap halfway carries on from wherever things are (`slide` in platform.js, `.tide`). The page being left is already `hidden` for readers, taps and tests.
 
 **Dock**: the five tabs sit in a capsule that floats over the page, icons only, with their names for screen readers. One highlight slides to the choice. It rests on the safe area, never in it. `--dock` is all the room it takes, and it is zero while the keyboard is open.
 
@@ -75,7 +75,7 @@ Theme follows the phone, with an override under You.
 
 **Charts** (Activity): one hue. Each chart answers a question of its own, so no two look alike: a climbing line on the panel for sets, over a dotted one for the days before, bars that light up near the target for calories, a split bar for where they came from, a curve for weight, rings for today. Scales sit on the right with a round top and half, dates below. A chart is a slider: touch, drag or arrow keys turn its headline into that position, so nothing pops up over the data. **See all numbers** gives the same values as a table. Averages leave out today, which still has meals to come. Activity has no cards: its parts lie on the page, set apart by space and a heading. One highlight leads at the size of a headline, the weight lifted, or the time without any, and three stand behind it. Each has a drawing made from the data: plates on a bar, an ordinary workout as part of an hour, steps for new bests, and the last seven days as graph squares. They count up once. Today’s readings are a quieter row with rings.
 
-**Diary** (Food): a meal takes two lines, its name with the grams in words, and the energy at the edge. No table and no abbreviated headings. The box to type in rests above the dock like the search in Moves, and the answer opens a second line inside it.
+**Diary** (Food): a meal takes two lines, its name with the grams in words, and the energy at the edge. No table and no abbreviated headings. The box to type in rests above the dock like the search in Moves. Tapping it unfolds a ruled pad: one food to a line, Return starts the next, and only the arrow sends. The latest meals stay in view above it. Sending folds it away, and the meal waits in the diary for its numbers.
 
 **Questions** (targets): one per screen, answered with large choices or a ruler that also takes typing. An untouched ruler counts as no answer.
 

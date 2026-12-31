@@ -75,6 +75,13 @@ export async function layout(page, name) {
 }
 
 export async function checkKeyboard(page) {
+  // Nothing of the pad may touch the keyboard: its outline and round corners
+  // would be cut off.
+  await page.waitForFunction(selector => {
+    const parts = [...document.querySelector(selector).closest('.composer').children].filter(e => e.offsetHeight);
+    const edge = innerHeight - parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--keyboard'));
+    return parts.every(e => e.getBoundingClientRect().bottom <= edge - 8);
+  }, ui.meal);
   for (const control of [meal(page), send(page)]) {
     assert.ok(await control.evaluate(el => {
       const r = el.getBoundingClientRect();
