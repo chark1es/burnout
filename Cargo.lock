@@ -395,7 +395,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "burnout-anim"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "burnout-anim-ui"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "burnout-anim",
  "js-sys",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "burnout-api"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "burnout-app"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "base64 0.22.1",
  "burnout-core",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "burnout-core"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "burnout-anim",
  "burnout-api",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "burnout-ota-tool"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "burnout-server"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "burnout-ui"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "burnout-anim-ui",
  "burnout-api",
@@ -5246,7 +5246,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-burnout"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "serde",
  "serde_json",
