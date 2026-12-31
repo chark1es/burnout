@@ -117,7 +117,7 @@ pub fn starters() -> Vec<Animation>; // ids "starter-squat", ...
 ```
 `anim-ui`:
 ```rust
-#[component] pub fn FigurePlayer(#[prop(into)] animation: Signal<Animation>, #[prop(optional)] playing: Option<Signal<bool>>) -> impl IntoView
+#[component] pub fn FigurePlayer(#[prop(into)] animation: Signal<Animation>, #[prop(optional)] playing: Option<Signal<bool>>, #[prop(optional)] turnable: bool) -> impl IntoView // sideways drag turns it
 #[component] pub fn FigureStill(animation: Animation) -> impl IntoView // first pose, no playback, for lists
 #[component] pub fn AnimationEditor(initial: Animation, #[prop(into)] on_save: Callback<Animation>, #[prop(into)] on_cancel: Callback<()>) -> impl IntoView
 ```

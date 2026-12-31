@@ -67,12 +67,17 @@ pub(super) fn Today(app: App) -> impl IntoView {
         app.state
             .with(|s| s.workouts.is_empty() && s.active.is_none())
     };
+    let Active(front) = expect_context::<Active>();
+    let days = held(Memo::new(move |_| st.get().0), front);
+    let days = rolling(f64::from(days.get_untracked()), move || {
+        f64::from(days.get())
+    });
     view! {
         <div class="strip" aria-hidden="true"></div>
         <section class="hero">
             <div class="top">
-                <button class="streak" on:click=move |_| app.push(Route::Streak)>
-                    <span class="num">{move || st.get().0}</span>
+                <button class="streak" aria-label=move || format!("{} day streak", st.get().0) on:click=move |_| app.push(Route::Streak)>
+                    <span class="num">{move || days.get().round().to_string()}</span>
                     " day streak"
                 </button>
                 <small>{move || match st.get().1 {
@@ -118,7 +123,14 @@ struct Week {
 }
 
 fn graph(app: App, today: Memo<NaiveDate>) -> impl IntoView {
-    let counts = Memo::new(move |_| app.state.with(day_counts));
+    let Active(front) = expect_context::<Active>();
+    let counts = held(Memo::new(move |_| app.state.with(day_counts)), front);
+    // Weeks drawn after the first look are weeks that just changed.
+    let live = StoredValue::new(false);
+    gloo_timers::callback::Timeout::new(1200, move || {
+        live.try_set_value(true);
+    })
+    .forget();
     let start = Memo::new(move |_| app.state.with(|s| s.settings.week_start));
     let current = Memo::new(move |_| {
         let today = today.get();
@@ -160,7 +172,7 @@ fn graph(app: App, today: Memo<NaiveDate>) -> impl IntoView {
     backend::newest_week();
     view! {
         <div class="graph" tabindex="0" role="region" aria-label="Workout days. Scroll left for earlier weeks.">
-            <For each=weeks key=Week::clone let:week>{column(app, week)}</For>
+            <For each=weeks key=Week::clone let:week>{column(app, week, live.get_value())}</For>
         </div>
         {move || (span.get() >= 52 || page.get() != 0).then(|| view! {
             <div class="years">
@@ -173,15 +185,16 @@ fn graph(app: App, today: Memo<NaiveDate>) -> impl IntoView {
     }
 }
 
-fn column(app: App, week: Week) -> impl IntoView {
+fn column(app: App, week: Week, grew: bool) -> impl IntoView {
     let Week { first, sets, today } = week;
     let month = if first.day() <= 7 {
         first.format("%b").to_string()
     } else {
         String::new()
     };
+    let grew = once(grew, 900);
     view! {
-        <div class="week"><span>{month}</span>
+        <div class="week" class:grew=grew><span>{month}</span>
             {sets.into_iter().enumerate().map(|(i, n)| {
                 let date = first + Days::new(i as u64);
                 let label = format!("{}, {}", date.format("%A, %-d %B %Y"), quantity(n, "set"));
@@ -202,7 +215,7 @@ pub(super) fn RestDays(app: App) -> impl IntoView {
         {segments("Rest days between workouts", (0..=2u8).map(|n| (n, n.to_string())).collect(),
             move || app.state.with(|s| s.settings.streak_rest_days),
             move |n| app.preferences(|s| s.streak_rest_days = n))}
-        <p class="quiet" style="margin-top:10px">{move || app.state.with(|s| match s.settings.streak_rest_days {
+        <p class="quiet gap-3">{move || app.state.with(|s| match s.settings.streak_rest_days {
             0 => "Work out every day to keep your streak.",
             1 => "You can rest one day between workouts.",
             2 => "You can rest two days between workouts.",
@@ -217,11 +230,11 @@ pub(super) fn Rule(app: App) -> impl IntoView {
         <SheetHead app title="Your streak"/>
         <div class="sheet-body">
             <p>"One set makes a workout day, and your streak counts those. Rest days keep it alive but don’t add to it. Today stays open until midnight."</p>
-            <p class="quiet" style="margin-top:10px">"A workout counts on the day you started it, even if you travel or finish after midnight."</p>
+            <p class="quiet gap-3">"A workout counts on the day you started it, even if you travel or finish after midnight."</p>
             <div class="key" aria-hidden="true"><span>"Squares: fewer sets"</span>
                 {(0..=4).map(|i| view! { <i class=format!("l{i}")></i> }).collect_view()}<span>"more"</span></div>
             <div class="group"><h2>"Rest days allowed"</h2><RestDays app/></div>
-            <div class="rows" style="margin-top:16px"><div class="row"><span>"Longest streak"</span>
+            <div class="rows gap-4"><div class="row"><span>"Longest streak"</span>
                 <b class="tnum">{move || app.state.with(|s| quantity(streak(s, &app.date.get()).longest as usize, "day"))}</b></div></div>
         </div>
     }
@@ -277,7 +290,7 @@ pub(super) fn Day(app: App, day: String) -> impl IntoView {
                     {groups.into_iter().filter_map(|(id, sets)| {
                         let x = state.exercise(id)?;
                         Some(view! {
-                            <h2 class="label" style="color:var(--ink)">{x.name.clone()}</h2>
+                            <h2 class="label">{x.name.clone()}</h2>
                             <div class="rows">{sets.into_iter().enumerate().map(|(i, (set, finished))| {
                                 let id = set.id.clone();
                                 view! {

@@ -44,7 +44,7 @@ pub(super) fn You(app: App) -> impl IntoView {
                 <span>{name}{email.map(|e| view! { <small>{e}</small> })}<small role="status">{move || app.sync.status.with(account::sync_text)}</small></span>{icon("next")}</button></div> }.into_any()
         } else {
             view! { <button class="btn" on:click=move |_| app.push(Route::SignIn)>"Sign in or create an account"</button>
-                <p class="quiet" style="margin-top:8px">"Keeps your data safe and the same on every device."</p> }.into_any()
+                <p class="quiet gap-2">"Keeps your data safe and the same on every device."</p> }.into_any()
         })}
         <h2 class="label">"Training"</h2>
         <div class="rows">
@@ -93,9 +93,9 @@ pub(super) fn Data(app: App) -> impl IntoView {
     });
     view! {
         <Screen app title="Export and import">
-            <p style="margin-top:12px">"One file with your workouts, food diary, settings, moves and figures. Anyone who has it can read it, so keep it private."</p>
-            {move || active().then(|| view! { <p class="quiet" style="margin-top:12px">"Finish your workout first."</p> })}
-            <div class="rows" style="margin-top:20px">
+            <p class="gap-3">"One file with your workouts, food diary, settings, moves and figures. Anyone who has it can read it, so keep it private."</p>
+            {move || active().then(|| view! { <p class="quiet gap-3">"Finish your workout first."</p> })}
+            <div class="rows gap-4">
                 <button class="row" disabled=active on:click=move |_| share(app)><span>"Export"</span>{icon("next")}</button>
                 <button class="row" disabled=active on:click=move |_| pick(app)><span>"Import a file"</span>{icon("next")}</button>
                 <Show when=move || restore.get()>
@@ -152,7 +152,7 @@ pub(super) fn About(app: App) -> impl IntoView {
     let previous = app.update.get_untracked();
     view! {
             <Screen app title="Updates and about">
-                <div class="rows" style="margin-top:12px">
+                <div class="rows gap-3">
                     {move || (info()["ota_configured"] == true).then(|| view! {
                         {switch(app, "Update screens automatically", |s| s.auto_update, |s, v| s.auto_update = v)}
                         <button class="row" disabled=checking aria-busy=move || checking().to_string() on:click=move |_| app.start_updates(Check::Manual)>
@@ -161,12 +161,12 @@ pub(super) fn About(app: App) -> impl IntoView {
                     <div class="row"><span>"Version"</span><span class="end tnum">{move || format!("Burnout {} · Interface {}",
                         info()["app_version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")), info()["ui_version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")))}</span></div>
                 </div>
-                {(!previous.is_empty()).then(|| view! { <p style="margin-top:14px">{previous}</p> })}
+                {(!previous.is_empty()).then(|| view! { <p class="gap-3">{previous}</p> })}
                 <div class="group"><h2>"Privacy"</h2>
                 <p>"Without an account, your data stays on this phone. With one, workouts, meals, moves and settings are also stored on the Burnout service. Health readings never leave the phone. No ads, no tracking."</p>
-                <div class="rows" style="margin-top:12px">{link_row(app, "Privacy policy", "", Route::Privacy)}</div>
+                <div class="rows gap-3">{link_row(app, "Privacy policy", "", Route::Privacy)}</div>
             </div>
-            <details style="margin-top:20px"><summary>"Licences"</summary>
+            <details class="gap-4"><summary>"Licences"</summary>
                     <pre>{include_str!("../fonts/host-grotesk-OFL.txt")}</pre>
     </details>
             </Screen>
@@ -232,8 +232,8 @@ pub(super) fn HealthScreen(app: App) -> impl IntoView {
     };
     view! {
         <Screen app>
-            <h1 style="margin-top:6px">{service}</h1>
-            <p style="margin-top:12px">"See your heart rate, active calories and workout time next to your sets. Burnout only reads these numbers to show them on a workout day. It never stores or sends them, and never writes to your health app."</p>
+            <h1 class="gap-2">{service}</h1>
+            <p class="gap-3">"See your heart rate, active calories and workout time next to your sets. Burnout only reads these numbers to show them on a workout day. It never stores or sends them, and never writes to your health app."</p>
             <p class="quiet" role="status" style="margin:16px 0">{move || match status.get().as_str() {
                 "" => "Checking…",
                 "error" => backend::user_message("plugin:burnout|health_status"),
@@ -411,17 +411,17 @@ pub(super) fn ImportScreen(app: App) -> impl IntoView {
     });
     view! {
         <Screen app title="Import">
-            <h1 style="margin-top:6px">"What’s in this file"</h1>
-            <p class="quiet" style="margin-top:8px">{format!("Exported {exported} from Burnout {version}")}</p>
-            <div class="rows" style="margin-top:18px">
+            <h1 class="gap-2">"What’s in this file"</h1>
+            <p class="quiet gap-2">{format!("Exported {exported} from Burnout {version}")}</p>
+            <div class="rows gap-4">
                 {counts.map(|(label, n)| view! {
                     <div class="row"><span>{label}</span><b class="tnum">{n}</b></div> })}
             </div>
-            <div class="stack" style="margin-top:26px">
+            <div class="stack gap-5">
                 <button class="btn" on:click=move |_| apply(ImportMode::Merge)>"Add to what’s here"</button>
                 <p class="quiet">"Keeps your settings and your version of anything that’s in both."</p>
                 {move || if replace.get() {
-                    view! { <p style="margin-top:14px">{move || if account.get() {
+                    view! { <p class="gap-3">{move || if account.get() {
                         "This replaces what’s on this phone. Anything else in your account stays there and comes back when it syncs."
                     } else {
                         "This replaces everything on this phone. You can undo it under Export and import."
@@ -441,13 +441,13 @@ pub(super) fn Restore(app: App) -> impl IntoView {
     let restore = move |_| install(app, None);
     view! {
         <Screen app title="Undo import">
-            <h1 style="margin-top:6px">"Undo the last import?"</h1>
-            <p style="margin-top:12px">{move || if account.get() {
+            <h1 class="gap-2">"Undo the last import?"</h1>
+            <p class="gap-3">{move || if account.get() {
                 "This restores the copy from before the import. Anything else in your account comes back when it syncs. You’ll lose any new changes that haven’t synced."
             } else {
                 "This brings back everything as it was just before the import. Anything you logged since then is removed."
             }}</p>
-            <div class="stack" style="margin-top:24px">
+            <div class="stack gap-5">
                 <button class="btn" on:click=restore>"Undo import"</button>
                 <button class="btn soft" on:click=move |_| app.back()>"Keep things as they are"</button>
             </div>

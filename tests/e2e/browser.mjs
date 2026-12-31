@@ -388,6 +388,134 @@ async function estimates(page) {
   await visible(button(page, /^fail, 620 kilocalories/));
 }
 
+// Nobody should be stuck behind a slow reply, and stopping must not add a meal.
+async function patience(page) {
+  await tap(page, 'Food');
+  const total = () => top(page).locator(ui.calories).innerText();
+  const before = await total();
+  await compose(page, 'slow roast');
+  await see(page, 'Working it out…');
+  assert.equal(await button(page, 'Stop').count(), 0);
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(now + 9000);
+  await see(page, 'Still working it out…');
+  await page.clock.setFixedTime(now + 21000);
+  await see(page, 'Taking longer than usual…');
+  await layout(page, 'slow estimate');
+  await visible(button(page, 'Enter it myself'));
+  await tap(page, 'Stop');
+  await top(page).getByText('slow roast').waitFor({ state: 'detached' });
+  assert.equal(await total(), before);
+  await meal(page).fill('slow soup');
+  await see(page, 'Working it out…');
+  await page.clock.setFixedTime(now + 35000);
+  await tap(page, 'Stop');
+  // The words stay, ready to send again.
+  await visible(send(page));
+  assert.equal(await meal(page).inputValue(), 'slow soup');
+}
+
+// Motion must never hold anyone up: act in the middle of it.
+async function motion(page) {
+  await tap(page, 'Pick another move');
+  await page.goBack();
+  await visible(button(page, 'Pick another move'));
+  await tap(page, /^Log Squat,/);
+  const reps = top(page).getByLabel('Reps', { exact: true });
+  await visible(reps);
+  await page.waitForTimeout(500);
+  const start = Number(await reps.inputValue());
+  const box = await button(page, 'More, Reps').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(900);
+  await page.mouse.up();
+  const held = Number(await reps.inputValue());
+  assert.ok(held > start + 2, 'Holding a stepper should repeat it');
+  await page.waitForTimeout(300);
+  assert.equal(Number(await reps.inputValue()), held, 'Letting go should stop at once');
+  await button(page, 'Less, Reps').click();
+  assert.equal(Number(await reps.inputValue()), held - 1);
+  await button(page, /^Log set/).click();
+  await button(page, /^Log set 2/).click();
+  await visible(button(page, /^Log set 3/));
+  await tap(page, 'Finish');
+  await tap(page, 'Done');
+  for (const tab of ['Food', 'You', 'Moves', 'Train']) await button(page, tab).click();
+  await visible(button(page, '1 day streak'));
+}
+
+// Moments people see once per action. Each used to go wrong on the way out,
+// on a second visit, or with a setting that nobody looked at.
+async function moments(page) {
+  const running = name => page.evaluate(name => document.getAnimations()
+    .filter(a => a.animationName === name && a.playState === 'running').length, name);
+  await tap(page, /^Log Squat,/);
+  await page.waitForTimeout(700);
+  for (let set = 1; set <= 5; set++) {
+    await button(page, /^Log set/).click();
+    await page.waitForTimeout(80);
+    assert.equal(await running('fly'), set === 5 ? 14 : 7, 'Burst for set ' + set);
+    await page.waitForTimeout(900);
+  }
+  await page.waitForTimeout(900);
+  await tap(page, 'Undo');
+  await page.waitForTimeout(80);
+  assert.equal(await running('unfold'), 0, 'Undo must not present an old set as new');
+  await tap(page, 'Finish');
+  await page.waitForTimeout(1500);
+  const sets = page.locator('.finish .facts b').first();
+  assert.equal(await sets.innerText(), '4');
+  await button(page, 'Done').click();
+  for (let i = 0; i < 5; i++) {
+    if (await sets.count()) assert.equal(await sets.textContent({ timeout: 200 }).catch(() => '4'), '4', 'Totals went back while leaving');
+    await page.waitForTimeout(50);
+  }
+  await page.waitForTimeout(1700);
+  await button(page, 'Food').click();
+  await page.waitForTimeout(200);
+  await button(page, 'Train').click();
+  await page.waitForTimeout(120);
+  assert.equal(await running('pop'), 0, 'Today’s square fills once, not on every visit');
+}
+
+// Nothing may be parked over the page when animations are off.
+async function calm(page) {
+  for (const tab of ['Moves', 'Train', 'You', 'Food', 'Moves']) {
+    await button(page, tab).click();
+    for (let i = 0; i < 4; i++) {
+      const cover = await page.evaluate(() => {
+        const e = document.querySelector('.pane:not([hidden]) .curtain');
+        return !!e || getComputedStyle(document.querySelector('.pane:not([hidden])'), '::before').content !== 'none';
+      });
+      assert.ok(!cover, 'Panel left over ' + tab);
+      await page.waitForTimeout(60);
+    }
+  }
+}
+
+async function roomy(page) {
+  await tap(page, 'Food');
+  await tap(page, 'Add a photo');
+  // Being in the document is not enough: a finger has to reach both.
+  for (const name of ['Take photo', 'Choose photo']) {
+    assert.ok(await top(page).getByLabel(name).evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }), name + ' is out of reach');
+  }
+  await tap(page, 'Add a photo');
+  for (const scale of [130, 150, 200]) {
+    await page.evaluate(scale => { document.documentElement.style.fontSize = scale + '%'; }, scale);
+    await meal(page).fill('slow roast lamb');
+    await see(page, 'Working it out…');
+    const width = await meal(page).evaluate(el => el.clientWidth / parseFloat(getComputedStyle(el).fontSize));
+    assert.ok(width > 5, 'Only ' + width.toFixed(1) + ' em left for the meal at ' + scale + '%');
+    await layout(page, 'loader at ' + scale + '%');
+    await meal(page).fill('');
+  }
+}
+
 async function data(page) {
   await tap(page, 'You');
   await tap(page, 'Export and import');
@@ -466,6 +594,12 @@ const cases = {
   upgrade: async open => upgrade(await open()),
   journal: async open => journal(await open('?demo=1', {width: 320, height: 568})),
   estimates: async open => estimates(await open('?demo=1')),
+  moments: async open => { const page = await open('?demo=empty', { motion: true }); await guest(page); await moments(page); },
+  calm: async open => calm(await open('?demo=1')),
+  'roomy-390': async open => roomy(await open('?demo=1')),
+  'roomy-320': async open => roomy(await open('?demo=1', { width: 320, height: 568 })),
+  patience: async open => patience(await open('?demo=1')),
+  motion: async open => motion(await open('?demo=empty', { motion: true }).then(async page => { await guest(page); return page; })),
   gestures: async open => gestures(await open('?demo=1', { motion: true })),
   editor: async open => editor(await open('', { motion: true })),
 };

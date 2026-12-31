@@ -47,6 +47,30 @@ fn movement(id: &str, name: &str, prop: Prop, start: Pose, finish: Pose) -> Anim
     }
 }
 
+/// The figure on the first screen: down, up and overhead. Not in the library.
+pub fn warm_up() -> Animation {
+    let standing = |hands| body(156., 176.5, -90., -90., [156., 284.], hands);
+    let racked = standing([188., 100.]);
+    let low = body(120., 229., -66., -84., [156., 284.], [186., 150.]);
+    let frame = |pose, move_ms, hold_ms| Keyframe {
+        pose,
+        move_ms,
+        hold_ms,
+    };
+    Animation {
+        id: "warm-up".into(),
+        name: "A figure squatting and lifting two dumbbells".into(),
+        prop: Prop::Dumbbells,
+        keyframes: vec![
+            frame(racked, 1150, 260),
+            frame(low, 820, 160),
+            frame(racked, 700, 0),
+            frame(standing([164., 26.]), 1000, 340),
+        ],
+        ..Animation::default()
+    }
+}
+
 pub fn starters() -> Vec<Animation> {
     let standing = |hands| body(156., 176.5, -90., -90., [156., 284.], hands);
     let seated = |hands| body(126., 226., -97., -90., [178., 284.], hands);

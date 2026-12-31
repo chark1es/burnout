@@ -33,6 +33,8 @@ async function stack(page, depth, dialogs = 0) {
 export async function gestures(page) {
   const swipe = await finger(page);
   await tap(page, 'Moves');
+  // Playwright scrolls a moving row again before it clicks. Let the tab settle.
+  await page.waitForTimeout(600);
   const pane = top(page).locator(ui.pane);
   const row = pane.locator(ui.move).nth(8);
   await row.evaluate(el => el.scrollIntoView({ block: 'center' }));
@@ -61,6 +63,8 @@ export async function gestures(page) {
   await visible(button(page, 'Train').and(page.locator(ui.tab)));
   const weeks = graph(page);
   const x = await weeks.evaluate(el => el.scrollLeft);
+  // The panel drops into place on the way back from a screen without one.
+  await page.waitForTimeout(600);
   const rect = await weeks.boundingBox();
   const y = rect.y + rect.height / 2;
   await swipe(130, y, 310, y);
@@ -125,6 +129,15 @@ export async function editor(page) {
   assert.equal(await hand.getAttribute('cy'), changed);
   await tap(page, 'Play');
   await visible(button(page, 'Pause'));
+  // Breathing and drift change every frame. Only the keyframes of a squat can
+  // carry the head this far.
+  const travel = await page.evaluate(async () => {
+    const head = document.querySelector('.anim-stage [role=img] .f-band');
+    const seen = [];
+    for (let i = 0; i < 30; i++) { seen.push(head.getBoundingClientRect().y); await new Promise(done => setTimeout(done, 100)); }
+    return Math.max(...seen) - Math.min(...seen);
+  });
+  assert.ok(travel > 25, 'Playback moved the head only ' + travel.toFixed(1) + ' px');
   const frames = [];
   for (let i = 0; i < 3; i++) {
     const frame = await page.waitForFunction(({ selector, frames }) => {

@@ -20,7 +20,7 @@ On **Train**, Sam taps **Squat** to open the log. **Pick another move** opens a 
   <img src="screenshots/light/train-new.png" width="320" alt="Train with an empty graph and a choice of first moves">
 </picture>
 
-Sam watches the figure, leaves **Weight** at zero and taps the minus button beside **Reps** twice. The button at the bottom now shows **Log set** and **8 reps**.
+Sam watches the figure, drags it sideways to see it from another angle, leaves **Weight** at zero and taps the minus button beside **Reps** twice. The button at the bottom now shows **Log set** and **8 reps**.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/log.png">
@@ -111,14 +111,14 @@ Sam’s account includes estimates. In **Food**, Sam taps **Estimate for me**. T
   <img src="screenshots/light/food.png" width="320" alt="Food diary showing daily totals and recent foods">
 </picture>
 
-After allowing automatic estimates and web search, Sam types “Grilled chicken wrap”. A short pause brings up calories and macros next to the text and updates the daily totals. Sam can revise the line, tap the numbers for details or press Enter to start another meal. **Add more detail** lets Sam specify a portion. The photo button offers **Take photo** and **Choose photo**. If Burnout asks a question, Sam can answer right in the diary.
+After allowing automatic estimates and web search, Sam types “Grilled chicken wrap”. After a short pause, squares fill the columns while Burnout works, then give way to calories and macros next to the text and updates the daily totals. Sam can revise the line, tap the numbers for details or press Enter to start another meal. **Add more detail** lets Sam specify a portion. The photo button offers **Take photo** and **Choose photo**. If Burnout asks a question, Sam can answer right in the diary.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food-estimate.png">
   <img src="screenshots/light/food-estimate.png" width="320" alt="The new wrap entry marked with approximately 471 kcal">
 </picture>
 
-The **≈** marks an estimate. Sam can tap the wrap to see what was counted. Changing a value and saving removes the mark. If an estimate fails, Sam can try again or enter the numbers by hand.
+The **≈** marks an estimate. Sam can tap the wrap to see what was counted. Changing a value and saving removes the mark. If an estimate is slow, Sam can stop it or enter the numbers by hand. If it fails, Sam can also try again.
 
 Tapping the calorie total opens **Your day**. Here Sam can check fibre, sugar, saturated fat and sodium when available, and set optional daily calorie and protein targets.
 

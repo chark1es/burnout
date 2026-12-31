@@ -4,23 +4,41 @@ use leptos::prelude::*;
 mod draw;
 mod edit;
 mod playback;
+mod stills;
 use draw::{Camera, Scene, art};
 
 pub const CSS: &str = include_str!("style.css");
 
+/// A looping figure. With `turnable`, a sideways drag spins it.
 #[component]
 pub fn FigurePlayer(
     #[prop(into)] animation: Signal<Animation>,
     #[prop(optional)] playing: Option<Signal<bool>>,
+    #[prop(optional)] turnable: bool,
 ) -> impl IntoView {
     let node = NodeRef::new();
-    let pose = playback::playback(node, animation, playing);
-    let camera = Memo::new(move |_| animation.with(Camera::fit));
+    let playback::Playback { moment, spin } = playback::playback(node, animation, playing);
+    let camera = Memo::new(move |_| {
+        animation.with(|a| Camera::fit(a, if turnable { playback::REACH } else { 7. }))
+    });
+    let scene = move || {
+        let now = moment.get();
+        animation.with(|a| {
+            let mut scene = Scene::framed(a, now.pose, camera.get());
+            scene.view.turn += now.turn;
+            scene.breath = now.breath;
+            scene
+        })
+    };
     view! {
-        <div class="anim-player live" node_ref=node>
+        <div class="anim-player live" class:turnable=turnable node_ref=node
+            on:pointerdown=move |ev| if turnable { spin.grab(&ev) }
+            on:pointermove=move |ev| spin.drag(&ev)
+            on:pointerup=move |ev| spin.release(&ev)
+            on:pointercancel=move |ev| spin.release(&ev)>
             <svg role="img" aria-label=move || animation.with(|a| a.name.clone())
                 viewBox=move || camera.get().view_box()>
-                {art(move || animation.with(|a| Scene::new(a, pose.get())))}
+                {art(scene)}
             </svg>
         </div>
     }
@@ -28,17 +46,12 @@ pub fn FigurePlayer(
 
 /// A single pose that never moves, for lists. Decorative: the row names it.
 #[component]
-pub fn FigureStill(animation: Animation) -> impl IntoView {
-    let pose = animation
-        .keyframes
-        .first()
-        .copied()
-        .unwrap_or_default()
-        .pose;
+pub fn FigureStill(animation: Animation, #[prop(optional)] pose: usize) -> impl IntoView {
+    let picture = stills::request(animation, pose);
     view! {
         <div class="anim-player">
-            <svg aria-hidden="true" viewBox=Camera::fit(&animation).view_box()
-                inner_html=draw::still(Scene::new(&animation, pose))></svg>
+            <svg aria-hidden="true" viewBox=move || picture.with(|p| p.0.clone())
+                inner_html=move || picture.with(|p| p.1.clone())></svg>
         </div>
     }
 }

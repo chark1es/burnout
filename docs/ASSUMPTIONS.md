@@ -18,7 +18,7 @@ Edits save locally first. Sync batches quick edits, pulls records by server revi
 - A workout belongs to the local day it started, even across midnight. A day with one or more sets counts once. Empty days preserve a streak within the allowance but never add to it. Two rest days are allowed by default. A Monday workout followed by a Thursday workout keeps the streak. With no new workout it expires on Friday. Choose zero, one or two days under **You → Rest days in a streak**. Older logs can retain an allowance of three. Calendar intensity counts sets, including timed and bodyweight sets.
 - Food belongs to the selected local calendar date. Today follows local midnight. New entries use the current time. Entries for a previous day use noon with the current UTC offset and a small ordering adjustment. The assigned time controls display order. Travel does not move saved entries between dates. Food never counts toward a streak.
 - Manual entry is the default. Estimates need a network connection, a server grant and a configured provider. There is no payment integration. Successful results and clarification questions use the account’s UTC daily quota, 20 by default. A successful result adds an editable diary entry automatically. The model can guess portions incorrectly. The diary can retain typed details but never the photo.
-- New installations follow the system appearance. Light and dark overrides sync. The figure editor uses 2D poses. The [3D work](BACKLOG.md) is deferred.
+- New installations follow the system appearance. Light and dark overrides sync. Figures are drawn in perspective from saved 2D poses. The [realistic mesh](BACKLOG.md) is deferred.
 
 ## Device behavior
 

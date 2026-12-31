@@ -139,12 +139,22 @@ pub fn duration_ms(animation: &Animation) -> u32 {
 }
 
 mod rig;
+mod space;
 mod starters;
 pub use rig::{Joint, Skeleton};
-pub use starters::starters;
+pub use space::{Body, Lineup, Spot, Vec3, View};
+pub use starters::{starters, warm_up};
 
-/// Time wraps in either direction. A hold precedes each smoothstep, so
-/// velocity goes to zero on both sides of a rest and across the loop seam.
+/// Starts and lands without a jolt: speed and acceleration are zero at both ends.
+fn ease(t: f32) -> f32 {
+    t * t * t * (t * (t * 6. - 15.) + 10.)
+}
+
+/// Arms follow the body by a beat, the way weight travels through a person.
+const LAG: f32 = 0.07;
+
+/// Time wraps in either direction. A hold precedes each move, so velocity
+/// goes to zero on both sides of a rest and across the loop seam.
 pub fn sample(animation: &Animation, t_ms: f64) -> Pose {
     let frames = &animation.keyframes;
     if frames.len() < 2 || !t_ms.is_finite() {
@@ -159,11 +169,30 @@ pub fn sample(animation: &Animation, t_ms: f64) -> Pose {
         if time < k.move_ms as f64 {
             let t = (time / k.move_ms as f64) as f32;
             let next = frames[(i + 1) % frames.len()].pose;
-            return k.pose.mix(next, t * t * (3. - 2. * t), animation.figure);
+            let arms = ((t - LAG) / (1. - LAG)).max(0.);
+            return k.pose.mix(next, ease(t), ease(arms), animation.figure);
         }
         time -= k.move_ms as f64;
     }
     frames[0].pose
+}
+
+/// Whether the pose is resting at this time, so that little changes.
+pub fn holding(animation: &Animation, t_ms: f64) -> bool {
+    if animation.keyframes.len() < 2 || !t_ms.is_finite() {
+        return true;
+    }
+    let mut time = t_ms.rem_euclid(f64::from(duration_ms(animation).max(1)));
+    for k in &animation.keyframes {
+        if time <= f64::from(k.hold_ms) {
+            return true;
+        }
+        time -= f64::from(k.hold_ms) + f64::from(k.move_ms);
+        if time < 0. {
+            return false;
+        }
+    }
+    false
 }
 
 pub const MAX_POSES: usize = 12;

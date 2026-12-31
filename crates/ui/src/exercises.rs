@@ -135,7 +135,7 @@ pub(super) fn New(app: App, name: String, picking: bool) -> impl IntoView {
     });
     view! {
         <SheetHead app title=name/>
-        <div class="sheet-body"><div class="form" style="margin-top:6px">
+        <div class="sheet-body"><div class="form gap-2">
             <div class="field group-field"><span>"What do you use?"</span>
                 {segments("Kind", vec![(Kind::Machine, "Machine".into()), (Kind::FreeWeight, "Weights".into()),
                     (Kind::Bodyweight, "Body".into()), (Kind::Cardio, "Cardio".into())], move || k.get(), move |v| k.set(v))}</div>
@@ -165,7 +165,7 @@ pub(super) fn movement(s: &AppState, x: &Exercise) -> Option<anim::Animation> {
 pub(super) fn figure(a: anim::Animation) -> impl IntoView {
     let animation = RwSignal::new(a);
     let Active(active) = expect_context::<Active>();
-    view! { <FigurePlayer animation playing=active/> }
+    view! { <FigurePlayer animation playing=active turnable=true/> }
 }
 /// A pose in a small tile, or a dumbbell for moves without one.
 pub(super) fn thumb(motion: Option<anim::Animation>) -> impl IntoView {
@@ -176,10 +176,8 @@ pub(super) fn thumb(motion: Option<anim::Animation>) -> impl IntoView {
 }
 fn still(a: anim::Animation) -> impl IntoView {
     // The end of the first movement says more than the starting stance.
-    let frame = a.keyframes.get(1).or(a.keyframes.first()).copied();
-    let mut a = a;
-    a.keyframes = frame.into_iter().collect();
-    view! { <FigureStill animation=a/> }
+    let pose = usize::from(a.keyframes.len() > 1);
+    view! { <FigureStill animation=a pose=pose/> }
 }
 #[component]
 pub(super) fn Detail(app: App, exercise: String) -> impl IntoView {
@@ -277,9 +275,9 @@ fn body(app: App, xid: StoredValue<String>) -> AnyView {
         .collect::<String>();
     view! {
         {motion.map(|a| view! { <div class="stage">{figure(a)}</div> })}
-        <p class="quiet" style="margin-top:12px">{if x.muscles.is_empty() { kind(x.kind).into() } else { format!("{}, {}", x.muscles, kind(x.kind).to_lowercase()) }}</p>
-        {(!x.tip.is_empty()).then(|| view! { <p style="margin-top:2px">{x.tip.clone()}</p> })}
-        <div class="rows" style="margin-top:12px"><button class="row" on:click=move |_| app.push(Route::Editor(xid.get_value()))>
+        <p class="quiet gap-3">{if x.muscles.is_empty() { kind(x.kind).into() } else { format!("{}, {}", x.muscles, kind(x.kind).to_lowercase()) }}</p>
+        {(!x.tip.is_empty()).then(|| view! { <p class="gap-1">{x.tip.clone()}</p> })}
+        <div class="rows gap-3"><button class="row" on:click=move |_| app.push(Route::Editor(xid.get_value()))>
             <span>{label}</span>{icon("next")}</button></div>
         <div class="group"><h2>"Your best"</h2>
             {if let Some(set) = best(&s, &x.id) {

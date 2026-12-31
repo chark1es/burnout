@@ -1,6 +1,8 @@
 # Backlog
 
-## 3D figure
+## Realistic 3D figure
+
+The stick figure is drawn in perspective from the saved 2D poses. See [Figure](REDESIGN.md#figure). This entry is about the human mesh.
 
 Shelved on 29 December 2026 at the owner's request. The unfinished work is on the branch `backlog/3d-figure`.
 

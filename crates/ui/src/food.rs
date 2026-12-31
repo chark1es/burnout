@@ -28,15 +28,20 @@ struct Meal {
     detail: String,
     photo: Option<String>,
     stage: Stage,
+    /// When this attempt started.
+    since: i64,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Meals {
     list: RwSignal<Vec<Meal>>,
+    /// The entry whose numbers just arrived.
+    landed: RwSignal<Option<String>>,
 }
 impl Meals {
     pub(crate) fn new() -> Self {
         Self {
             list: RwSignal::new(vec![]),
+            landed: RwSignal::new(None),
         }
     }
     pub(crate) fn clear(self) {
@@ -62,12 +67,78 @@ impl Meals {
     fn set(self, key: &str, stage: Stage) {
         self.list.update(|l| {
             if let Some(m) = l.iter_mut().find(|m| m.key == key) {
+                if stage == Stage::Working {
+                    m.since = now()
+                }
                 m.stage = stage
             }
         })
     }
     fn remove(self, key: &str) {
         self.list.update(|l| l.retain(|m| m.key != key))
+    }
+    /// The next row for this entry plays its arrival, once.
+    fn land(self, id: String) {
+        self.landed.set(Some(id.clone()));
+        gloo_timers::callback::Timeout::new(1200, move || {
+            self.landed.update(|l| {
+                if l.as_ref() == Some(&id) {
+                    *l = None
+                }
+            })
+        })
+        .forget();
+    }
+}
+
+/// Seconds after which waiting should no longer look routine.
+const SLOW: i64 = 12;
+fn waited(app: App, since: i64) -> i64 {
+    (app.clock.get() - since).max(0) / 1000
+}
+fn working_on(app: App, day: &str) -> bool {
+    app.meals.list.with(|l| {
+        l.iter()
+            .any(|m| m.stage == Stage::Working && m.draft.entry.day == day)
+    })
+}
+/// The service answers in one piece, so there is no true percentage. This
+/// always moves, slows down as it goes and never claims to be finished.
+fn warmth(ms: i64) -> usize {
+    // Most replies take a few seconds, the slowest almost a minute.
+    const AT: [i64; 8] = [0, 900, 2_400, 4_500, 8_000, 13_000, 20_000, 30_000];
+    AT.iter().filter(|at| ms >= **at).count().max(1)
+}
+/// Which square lights when: across the columns first, because no single
+/// number is finished before the others.
+const COLUMNS: [&[usize]; 4] = [&[0, 4, 8], &[1, 5], &[2, 6], &[3, 7]];
+/// The squares at the moment the numbers take their place, burning out.
+fn embers() -> impl IntoView {
+    view! {
+        <em class="embers" aria-hidden="true">
+            {COLUMNS.map(|cells| view! { <s>{cells.iter().map(|_| view! { <i></i> }).collect_view()}</s> }).collect_view()}
+        </em>
+    }
+}
+/// Squares that fill the columns where the numbers will land.
+fn cooking(app: App, since: i64, photo: bool, status: bool) -> impl IntoView {
+    let lit = Memo::new(move |_| warmth((app.clock.get() - since).max(0)));
+    let label = Memo::new(move |_| match waited(app, since) {
+        0..=2 if photo => "Sending your photo…",
+        0..=7 => "Working it out…",
+        8..=19 => "Still working it out…",
+        _ => "Taking longer than usual…",
+    });
+    view! {
+        <div class="cooking">
+            <div class="cells" aria-hidden="true">
+                {COLUMNS.map(|cells| view! { <span>{cells.iter().map(|&i| view! {
+                    <i class:on=move || i < lit.get() class:hot=move || i + 2 < lit.get() class:next=move || i == lit.get()
+                        style=format!("--late:{}ms", i * 90)></i>
+                }).collect_view()}</span> }).collect_view()}
+            </div>
+            <small role=status.then_some("status")>{label}</small>
+        </div>
     }
 }
 
@@ -194,6 +265,9 @@ fn lookup(app: App, key: String, inline: Option<Line>) {
                         nutrition: from_wire(i.nutrition),
                     })
                     .collect();
+                if live.is_none() {
+                    app.meals.land(entry.id.clone());
+                }
                 if app.change(|s| {
                     if meal.draft.new {
                         s.add_food(entry.clone())
@@ -241,6 +315,9 @@ pub(super) fn Food(app: App) -> impl IntoView {
     // None follows today across midnight.
     let chosen = RwSignal::new(None::<String>);
     let day = Memo::new(move |_| chosen.get().unwrap_or_else(|| app.date.get()));
+    // Rows of another day come in from the side that day is on.
+    let (way, turn) = (RwSignal::new(0), Bump::new());
+    let rest = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
     let shift = move |by: i64| {
         let Ok(d) = day.get_untracked().parse::<NaiveDate>() else {
             return;
@@ -252,7 +329,14 @@ pub(super) fn Food(app: App) -> impl IntoView {
         }
         .to_string();
         let today = app.date.get_untracked();
+        way.set(if by < 0 { -22 } else { 22 });
+        turn.go(by > 0);
+        app.tap("tap");
         chosen.set((next < today).then_some(next));
+        // Replacing the timer drops it, so a quick second tap gets its own time.
+        rest.set_value(Some(gloo_timers::callback::Timeout::new(320, move || {
+            way.try_set(0);
+        })));
     };
     let is_today = move || day.get() == app.date.get();
     let title = move || {
@@ -272,6 +356,11 @@ pub(super) fn Food(app: App) -> impl IntoView {
         }
     };
     let total = Memo::new(move |_| app.state.with(|s| s.food_totals(&day.get())));
+    let Active(front) = expect_context::<Active>();
+    let seen = held(total, front);
+    let energy = rolling(f64::from(seen.get_untracked().kcal), move || {
+        f64::from(seen.get().kcal)
+    });
     let target = move || app.state.with(|s| s.settings.kcal_target);
     let left = move || match target() {
         Some(t) if t >= total.get().kcal => format!("{} left", thousands(t - total.get().kcal)),
@@ -291,30 +380,34 @@ pub(super) fn Food(app: App) -> impl IntoView {
                 .list
                 .with(|l| !l.iter().any(|m| m.draft.entry.day == day.get()))
     };
-    let macro_of =
-        move |read: fn(&Nutrition) -> u32| move || format!("{} g", grams(read(&total.get())));
+    let macro_of = move |read: fn(&Nutrition) -> u32| {
+        let mg = rolling(f64::from(read(&seen.get_untracked())) / 100., move || {
+            f64::from(read(&seen.get())) / 100.
+        });
+        move || format!("{} g", grams((mg.get() * 100.).round() as u32))
+    };
     view! {
         <div class="strip" aria-hidden="true"></div>
         <section class="hero food-hero">
             <div class="top">
                 <div class="dater">
                     <button class="icon" aria-label="Day before" on:click=move |_| shift(-1)>{icon("back")}</button>
-                    <strong aria-live="polite">{title}</strong>
+                    <strong aria-live="polite" data-bump=move || turn.name()>{title}</strong>
                     <button class="icon" aria-label="Day after" disabled=is_today on:click=move |_| shift(1)>{icon("next")}</button>
                 </div>
                 <button class="text-btn" on:click=move |_| app.push(Route::Targets(day.get_untracked()))>{left}</button>
             </div>
             <button class="sum" aria-label=move || format!("{} kilocalories. Daily total and targets", total.get().kcal)
                 on:click=move |_| app.push(Route::Targets(day.get_untracked()))>
-                <span class="num">{move || thousands(total.get().kcal)}</span>
+                <span class="num">{move || thousands(energy.get().round() as u32)}</span>
                 {move || match target() {
                     Some(t) => format!("of {} kcal", thousands(t)),
                     None => "kcal".into(),
                 }}
             </button>
             {move || target().map(|t| view! {
-                <div class="meter" aria-hidden="true"><i style:transform=move || format!("scaleX({:.3})",
-                    (total.get().kcal as f64 / t as f64).min(1.))></i></div>
+                <div class="meter" class:waiting=move || working_on(app, &day.get()) aria-hidden="true"><i style:transform=move || format!("scaleX({:.3})",
+                    (seen.get().kcal as f64 / t as f64).min(1.))></i></div>
             })}
             <div class="macros">
                 <span><b>{macro_of(|n| n.protein_mg)}</b>{move || match app.state.with(|s| s.settings.protein_target_mg) {
@@ -325,7 +418,7 @@ pub(super) fn Food(app: App) -> impl IntoView {
                 <span><b>{macro_of(|n| n.fat_mg)}</b>" fat"</span>
             </div>
         </section>
-        <div class="foods table" class:journal=move || ai.get()>
+        <div class="foods table" class:journal=move || ai.get() style=("--way", move || format!("{}px", way.get()))>
             <Show when=move || ai.get() || !empty() fallback=move || view! {
                 <div class="empty"><h2>{move || if is_today() { "Nothing eaten yet" } else { "Nothing logged" }}</h2>
                     <p>"Type a meal below, like “porridge with banana”. The totals add themselves up."</p></div>
@@ -383,15 +476,21 @@ fn Row(app: App, entry: FoodEntry) -> impl IntoView {
     let spoken = spoken(&entry);
     let values = numbers(&entry);
     let name = entry.name.clone();
+    let landed = app
+        .meals
+        .landed
+        .with_untracked(|id| id.as_ref() == Some(&entry.id));
+    let fresh = once(landed, 1200);
     let draft = Draft {
         entry,
         new: false,
         proposed_name: None,
     };
     view! {
-        <button class="row food" aria-label=spoken on:click=move |_| app.push(Route::Food(draft.clone()))>
+        <button class="row food" class:landed=landed class:fresh=fresh aria-label=spoken on:click=move |_| app.push(Route::Food(draft.clone()))>
             <span class="name">{name}</span>
-            {values}
+            <span class="nums">{values}</span>
+            {fresh.get_untracked().then(embers)}
         </button>
     }
 }
@@ -447,17 +546,28 @@ fn Waiting(app: App, meal: Meal, line: Line) -> impl IntoView {
     let working = meal.stage == Stage::Working;
     let row = view! {
         <div class="pending" hidden=attached class:open=!working aria-busy=working.to_string()>
-            {meal.photo.clone().map(|src| view! { <img src=src alt=""/> })}
-            <span>{name}{working.then(|| view! { <small role="status">"Working it out…"</small> })}</span>
+            {meal.photo.clone().map(|src| view! { <span class="shot"><img src=src alt=""/></span> })}
+            <span>{name}</span>
             {if working {
-                view! { <i aria-hidden="true"></i> }.into_any()
+                cooking(app, meal.since, meal.photo.is_some(), true).into_any()
             } else {
                 view! { <button class="icon" aria-label="Remove" on:click=move |_| app.meals.remove(&key.get_value())>{icon("close")}</button> }.into_any()
             }}
         </div>
     };
     let rest = match meal.stage {
-        Stage::Working => ().into_any(),
+        // A slow reply never traps anyone.
+        Stage::Working => {
+            let slow = Memo::new(move |_| waited(app, meal.since) >= SLOW);
+            view! {
+                <Show when=move || slow.get() && !attached()>
+                    <div class="ask"><div class="acts">
+                        <button class="link" on:click=by_hand.clone()>"Enter it myself"</button>
+                        <button class="link" on:click=move |_| app.meals.remove(&key.get_value())>"Stop"</button>
+                    </div></div>
+                </Show>
+            }.into_any()
+        }
         Stage::Unclear(question) => view! {
             <div class="ask">
                 <p>{question.clone()}</p>
@@ -566,6 +676,7 @@ impl Line {
                 detail: self.detail.get_untracked().trim().to_owned(),
                 photo: self.photo.get_untracked(),
                 stage: Stage::Working,
+                since: now(),
             })
         });
         key
@@ -617,6 +728,29 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
             })
         })
     };
+    let since = move || {
+        pending.with_untracked(|key| {
+            app.meals.list.with_untracked(|l| {
+                l.iter()
+                    .find(|m| Some(&m.key) == key.as_ref())
+                    .map_or_else(now, |m| m.since)
+            })
+        })
+    };
+    // One value for the end of the line, so that the squares are not rebuilt
+    // every time something else in the diary changes.
+    let phase = Memo::new(move |_| {
+        if complete() {
+            2
+        } else if working() {
+            1
+        } else if waiting() {
+            3
+        } else {
+            0
+        }
+    });
+    let slow = Memo::new(move |_| phase.get() == 1 && waited(app, since()) >= SLOW);
     let next = move || {
         line.clear();
         choosing.set(false);
@@ -785,6 +919,9 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                         if untrack(ready) { send() } else { next() }
                     }>{icon("plus")}"Next line"</button>
                 </Show>
+                <Show when=move || slow.get()>
+                    <button type="button" on:click=move |_| line.invalidate(app)>"Stop"</button>
+                </Show>
                 <Show when=move || ai.get()>
                     <button type="button" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()
                         on:click=move |_| { timer.set_value(None); choosing.update(|c| *c = !*c) }>{icon("camera")}</button>
@@ -806,6 +943,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                                     entry.detail = food.detail.clone();
                                     entry.source = food.source;
                                     entry.edited = food.edited;
+                                    app.meals.land(entry.id.clone());
                                     if app.change(|s| s.add_food(entry)) {
                                         app.tap("success");
                                         backend::show_latest()
@@ -817,7 +955,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                 </Show>
             </div>
             <Show when=move || decoding.with(Option::is_some)>
-                <small role="status">"Preparing photo…"</small>
+                <div class="extra"><span class="shot blank"></span><small role="status">"Preparing photo…"</small></div>
             </Show>
             <Show when=move || photo.with(Option::is_some)>
                 <div class="extra">
@@ -835,7 +973,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
             {move || dirty.get().then(|| saved.get()).flatten().map(|entry| view! {
                 <small class="quiet">{format!("Editing meal · {} kcal saved", thousands(entry.nutrition.kcal))}</small>
             })}
-            <form on:submit=move |ev| { ev.prevent_default(); send() }>
+            <form class:working=move || phase.get() == 1 on:submit=move |ev| { ev.prevent_default(); send() }>
                 <textarea node_ref=field rows="1" maxlength="400" enterkeyhint="next"
                     aria-label="What did you eat?" placeholder="What did you eat?"
                     prop:value=move || text.get()
@@ -848,7 +986,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                         send()
                     }></textarea>
                 <div class="reading" aria-live="polite">
-                    {move || if complete() {
+                    {move || if phase.get() == 2 {
                         saved.get().map(|entry| {
                             let label = spoken(&entry);
                             let values = numbers(&entry);
@@ -856,12 +994,13 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                                 <button type="button" class="values" aria-label=label on:click=move |_| {
                                     line.clear();
                                     app.push(Route::Food(Draft { entry: entry.clone(), new: false, proposed_name: None }));
-                                }>{values}</button>
+                                }>{values}{(!backend::calm()).then(embers)}</button>
                             }
                         }).into_any()
-                    } else if working() {
-                        view! { <small role="status">"Working it out…"</small> }.into_any()
-                    } else if waiting() {
+                    } else if phase.get() == 1 {
+                        // The line around it already announces changes.
+                        cooking(app, since(), false, false).into_any()
+                    } else if phase.get() == 3 {
                         view! { <button type="button" class="icon" aria-label="Remove" on:click=move |_| {
                             line.invalidate(app);
                             next();
@@ -880,7 +1019,7 @@ fn Composer(app: App, day: Memo<String>, line: Line, ai: Memo<bool>) -> impl Int
                 }>"Allow estimates as you type"</button>
             </Show>
             <Show when=move || detailed.get() && ai.get()>
-                <label class="field" style="margin-top:7px"><span>"More detail"</span><input type="text" maxlength="600"
+                <label class="field gap-2"><span>"More detail"</span><input type="text" maxlength="600"
                     placeholder="Brand, portion, how it was cooked" prop:value=move || detail.get()
                     on:input=move |ev| input(detail, event_target_value(&ev), ev.dyn_ref::<web_sys::InputEvent>().is_some_and(|e| e.is_composing()))
                     on:compositionend=move |ev| input(detail, event_target_value(&ev), false)
@@ -1063,7 +1202,7 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
     view! {
         <SheetHead app title=if new { "Add food" } else { "Edit food" }/>
         <div class="sheet-body">
-            <form class="form" style="margin-top:4px" novalidate on:submit=move |ev| { ev.prevent_default(); save() }>
+            <form class="form gap-1" novalidate on:submit=move |ev| { ev.prevent_default(); save() }>
                 <label class="field"><span>"Food"</span>
                     <input type="text" maxlength="200" autocomplete="off" enterkeyhint="next" prop:value=move || name.get()
                         on:input=move |ev| name.set(event_target_value(&ev))/></label>
@@ -1082,12 +1221,12 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
                     </div>
                 </Show>
                 {(estimated && !items.is_empty()).then(|| view! {
-                    <div class="parts"><h2 class="label" style="margin-top:4px">"What the estimate counted"</h2>
+                    <div class="parts"><h2 class="label gap-1">"What the estimate counted"</h2>
                         {items.iter().map(|i| view! {
                             <div><span>{i.name.clone()}<small>{format!("  {}", i.amount)}</small></span>
                                 <b class="tnum">{thousands(i.nutrition.kcal)}</b></div>
                         }).collect_view()}
-                        {(!entry.detail.is_empty()).then(|| view! { <p class="quiet" style="margin-top:10px;white-space:pre-line">{entry.detail.clone()}</p> })}
+                        {(!entry.detail.is_empty()).then(|| view! { <p class="quiet gap-3" style="white-space:pre-line">{entry.detail.clone()}</p> })}
                     </div>
                 })}
                 <p class="problem" role="alert">{move || problem.get()}</p>
@@ -1146,8 +1285,8 @@ pub(super) fn Targets(app: App, day: String) -> impl IntoView {
         <SheetHead app title="Your day"/>
         <div class="sheet-body">
             {(!also.is_empty()).then(|| view! { <div class="more" aria-label="Also counted">{also.into_iter().map(|(k, v)| view! { <span>{k}</span><b>{v}</b> }).collect_view()}</div> })}
-            <h2 class="label" style="margin-top:14px">"Daily targets, if you want them"</h2>
-            <form class="form" style="margin-top:6px" on:submit=save>
+            <h2 class="label gap-3">"Daily targets, if you want them"</h2>
+            <form class="form gap-2" on:submit=save>
                 <div class="pair">
                     <label class="field"><span>"Calories"</span><span class="with-unit"><input type="text" inputmode="numeric" maxlength="6"
                         prop:value=move || kcal.get() on:input=move |ev| kcal.set(event_target_value(&ev))/><em>"kcal"</em></span></label>
@@ -1168,7 +1307,7 @@ pub(super) fn Consent(app: App, prepare: Option<Prepare>) -> impl IntoView {
         <SheetHead app title="Allow automatic estimates?"/>
         <div class="sheet-body">
             <p>"In estimate mode, Burnout sends the meal and details to OpenRouter and its AI provider when you pause typing or press Enter. Photos go only when you submit. Results save to your diary automatically."</p>
-            <p style="margin-top:10px">"We request zero retention for the model. For branded or unfamiliar foods, the model may send a search query to Parallel, which has its own retention policy. Leave out personal details."</p>
+            <p class="gap-3">"We request zero retention for the model. For branded or unfamiliar foods, the model may send a search query to Parallel, which has its own retention policy. Leave out personal details."</p>
             <p class="quiet" style="margin:10px 0 18px">"Each estimate or question counts toward your daily limit, even if you keep typing after a pause. Turn this off under You or enter meals manually."</p>
             <div class="stack">
                 <button class="btn" on:click=move |_| {
@@ -1216,6 +1355,18 @@ pub(super) fn Locked(app: App) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_always_moves_on_and_never_looks_finished() {
+        let steps = (0..60).map(|s| warmth(s * 1000)).collect::<Vec<_>>();
+        assert!(steps.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!((steps[0], steps[59]), (1, 8));
+        // Never more than eleven seconds without a change before the last one.
+        assert!((0..20).all(|s| steps[s] < steps[s + 11]), "{steps:?}");
+        let mut order = COLUMNS.concat();
+        order.sort_unstable();
+        assert_eq!(order, (0..9).collect::<Vec<_>>());
+    }
 
     #[test]
     fn typed_amounts() {

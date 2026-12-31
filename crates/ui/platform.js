@@ -95,8 +95,8 @@
       ? reply(200, {generation: "demo", records: [], cursor: revision, more: false})
       : reply(200, {results: body.changes.map(c => ({status: "ok", kind: c.kind, id: c.id, rev: ++revision})), cursor: revision});
     if (path === "/v1/nutrition/estimate") {
-      await wait(1600);
       const text = (body.text + " " + (body.detail || "")).toLowerCase();
+      await wait(/\bslow\b/.test(text) ? 30000 : 1600);
       if (/offline|fail/.test(text)) return reply(503, {error: {code: "estimate_unavailable", message: "Estimates aren’t available right now."}});
       if (/^\s*(stuff|snack|leftovers)\s*$/.test(text)) return reply(200, {status: "unclear", question: "What was in it, and roughly how much?"});
       const n = (kcal, p, c, f) => ({kcal, protein_mg: p * 1000, carbs_mg: c * 1000, fat_mg: f * 1000, fiber_mg: 3000, sugar_mg: 4000, sat_fat_mg: 2000, sodium_mg: 380});
@@ -243,14 +243,16 @@
     const velocity = speed(g), done = velocity > 0.45 || (g.ratio > 0.36 && velocity > -0.2);
     const parts = g.kind === "edge" ? [g.layer, g.under] : [g.panel, g.scrim];
     const home = () => {
-      settle(parts, 260);
+      settle(parts, 320);
       parts[0].style.transform = "translate3d(0,0,0)";
       if (g.kind === "edge" && parts[1]) parts[1].style.transform = "translate3d(-24%,0,0)";
       if (g.kind === "sheet" && parts[1]) parts[1].style.opacity = 1;
-      setTimeout(() => clear(parts), reduced.matches ? 0 : 270);
+      setTimeout(() => clear(parts), reduced.matches ? 0 : 330);
     };
     if (!done || document.querySelector(".busy")) return home();
-    settle(parts, 220);
+    // Finish at the speed of the finger, within what still reads as a movement.
+    const left = (1 - g.ratio) * g.size, ms = Math.round(Math.min(300, Math.max(130, left / Math.max(velocity, 0.9) * 1.4)));
+    settle(parts, ms);
     parts[0].style.transform = g.kind === "edge" ? "translate3d(100%,0,0)" : "translate3d(0,100%,0)";
     if (g.kind === "edge" && parts[1]) parts[1].style.transform = "translate3d(0,0,0)";
     if (g.kind === "sheet" && parts[1]) parts[1].style.opacity = 0;
@@ -262,7 +264,7 @@
         swiped = false;
         if (parts[0].isConnected && !parts[0].closest(".leaving")) home(); else clear([parts[1]]);
       }, 60);
-    }, reduced.matches ? 0 : 210);
+    }, reduced.matches ? 0 : ms - 10);
   };
   const cancel = () => { if (gesture?.claimed) { gesture.ratio = 0; gesture.points = [[0, 0], [0, 1]]; finish(); } gesture = null; };
   document.addEventListener("touchstart", begin, {passive: true, capture: true});

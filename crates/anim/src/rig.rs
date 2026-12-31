@@ -211,7 +211,7 @@ impl Pose {
         }
     }
 
-    pub(crate) fn mix(self, next: Self, t: f32, style: FigureStyle) -> Self {
+    pub(crate) fn mix(self, next: Self, t: f32, arms: f32, style: FigureStyle) -> Self {
         if t <= 0. {
             return self;
         }
@@ -223,7 +223,7 @@ impl Pose {
             torso: mix_angle(self.torso, next.torso, t),
             neck: mix_angle(self.neck, next.neck, t),
             facing: self.facing + t * (next.facing - self.facing),
-            arms: std::array::from_fn(|i| self.arms[i].mix(next.arms[i], t)),
+            arms: std::array::from_fn(|i| self.arms[i].mix(next.arms[i], arms)),
             legs: std::array::from_fn(|i| self.legs[i].mix(next.legs[i], t)),
         };
         // A shared endpoint signals a planted limb. Re-solve the joint as

@@ -104,11 +104,14 @@ async fn wipe(app: App) -> Result<(), String> {
 
 #[component]
 pub(super) fn Welcome(app: App) -> impl IntoView {
+    let Active(front) = expect_context::<Active>();
+    let figure = RwSignal::new(anim::warm_up());
     let accounts = move || app.session.with(|s| *s != Session::Unavailable);
     view! {
         <div class="screen welcome" tabindex="-1"><div class="col">
             <section class="hero">
                 <div class="steps" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+                <div class="mascot"><FigurePlayer animation=figure playing=front/></div>
                 <h1>"Train, eat,"<br/>"keep going."</h1>
             </section>
             {move || if accounts() {
@@ -265,7 +268,7 @@ fn address(email: RwSignal<String>) -> Option<String> {
 pub(super) fn SignIn(app: App) -> impl IntoView {
     view! {
         <Screen app>
-            <h1 style="margin-top:6px">"Sign in or create an account"</h1>
+            <h1 class="gap-2">"Sign in or create an account"</h1>
             <AuthForm app/>
         </Screen>
     }
@@ -517,7 +520,7 @@ pub(super) fn NameScreen(app: App, welcome: bool) -> impl IntoView {
         view! {
             <div class="screen" tabindex="-1"><div class="col">
                 <h1 class="title">"What’s your name?"</h1>
-                <p class="quiet" style="margin-top:8px">"It’s shown on your account. You can change it any time under You."</p>
+                <p class="quiet gap-2">"It’s shown on your account. You can change it any time under You."</p>
                 {form}
                 <button class="quiet-btn" on:click=move |_| leave()>"Skip for now"</button>
             </div></div>
@@ -557,10 +560,10 @@ pub(super) fn Account(app: App) -> impl IntoView {
     };
     view! {
         <Screen app title="Account">
-            <div class="who" style="margin-top:4px"><h1>{move || me().map_or_else(|| "Offline".into(), |m| called(&m.user))}</h1>
+            <div class="who gap-1"><h1>{move || me().map_or_else(|| "Offline".into(), |m| called(&m.user))}</h1>
                 {move || me().filter(|m| called(&m.user) != m.user.email).map(|m| view! { <p class="quiet">{m.user.email}</p> })}
                 <p class="quiet" role="status">{move || app.sync.status.with(sync_text)}</p></div>
-            <div class="rows" style="margin-top:24px">
+            <div class="rows gap-5">
                 <button class="row" on:click=move |_| if app.session.with_untracked(Session::signed_in) {
                     spawn_local(async move { app.sync.run(app).await })
                 } else { refresh(app) }>
@@ -656,7 +659,7 @@ pub(super) fn SignOut(app: App) -> impl IntoView {
             } else if unsent.get() {
                 "Some changes haven’t reached your account. Signing out now deletes them for good. Connect to the internet first to keep them."
             } else { "Everything is saved to your account. It will be removed from this phone until you sign in again." }}</p>
-            <div class="stack" style="margin-top:22px">
+            <div class="stack gap-5">
                 <button class="btn" disabled=move || busy.get() on:click=leave>
                     {move || if (unsent.get() || active()) && !busy.get() { "Sign out and lose changes" } else { "Sign out" }}</button>
                 <button class="btn soft" disabled=move || app.busy.get() on:click=move |_| app.back()>"Stay signed in"</button>
@@ -735,9 +738,9 @@ pub(super) fn Delete(app: App) -> impl IntoView {
     let waiting = Memo::new(move |_| pending.with(Option::is_some));
     view! {
         <Screen app title="Delete account">
-            <h1 style="margin-top:6px">"This can’t be undone"</h1>
-            <p style="margin-top:12px">"Your account, workouts, food diary and custom moves are deleted from the service and from this phone. Export a copy first if you want to keep them."</p>
-            <div class="rows" style="margin-top:18px">{link_row(app, "Export a copy", "", Route::Data)}</div>
+            <h1 class="gap-2">"This can’t be undone"</h1>
+            <p class="gap-3">"Your account, workouts, food diary and custom moves are deleted from the service and from this phone. Export a copy first if you want to keep them."</p>
+            <div class="rows gap-4">{link_row(app, "Export a copy", "", Route::Data)}</div>
             <form class="form" novalidate on:submit=submit>
                 {move || if waiting.get() { code_entry(pending, code, busy, || ()).into_any() } else {
                     view! { <p class="quiet">"We’ll email you a code to make sure it’s you."</p> }.into_any()
