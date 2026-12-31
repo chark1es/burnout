@@ -22,7 +22,8 @@ struct Drag {
     id: i32,
     camera: Camera,
     start: Point,
-    origin: Point,
+    /// Where the dot was drawn when the finger came down.
+    dot: Point,
     scale: f32,
     joint: Joint,
 }
@@ -31,30 +32,64 @@ fn client(ev: &PointerEvent) -> Point {
     Point::new(ev.client_x() as f32, ev.client_y() as f32)
 }
 
+fn lifted(body: &Body, joint: Joint) -> Vec3 {
+    match joint {
+        Joint::Hips => body.hips,
+        Joint::Torso => body.hips.mix(body.shoulders, 0.5),
+        Joint::Shoulders => body.shoulders,
+        Joint::Head => body.head,
+        Joint::Elbow(i) => body.arms[i][1],
+        Joint::Hand(i) => body.arms[i][2],
+        Joint::Knee(i) => body.legs[i][1],
+        Joint::Foot(i) => body.legs[i][2],
+    }
+}
+
+/// Every dot as it appears on the picture.
+fn dots(d: &Draft, lineup: Lineup) -> [Point; 12] {
+    let pose = d.frame().pose;
+    let (view, body) = (studio(pose), pose.body(d.animation.figure, lineup));
+    DOTS.map(|(joint, _)| view.project(lifted(&body, joint)).at)
+}
+
+/// Move a joint so that its dot lands on `target`. Bending changes how far a
+/// knee or elbow stands out, so a few passes settle the difference.
+fn place(pose: &mut Pose, joint: Joint, target: Point, style: FigureStyle, lineup: Lineup) {
+    let view = studio(*pose);
+    for _ in 0..6 {
+        let at = lifted(&pose.body(style, lineup), joint);
+        if view.project(at).at.distance(target) < 0.2 {
+            break;
+        }
+        let raw = pose.skeleton(style).position(joint);
+        let next = raw + (view.unproject(target, at.z) - Point::new(at.x, at.y));
+        pose.move_joint(joint, next, style);
+    }
+}
+
 pub(super) fn stage(e: Editor) -> impl IntoView {
     let node = NodeRef::<html::Div>::new();
     let dragging = RwSignal::new(None::<Drag>);
-    let rig = Memo::new(move |_| {
-        e.draft
-            .with(|d| d.frame().pose.skeleton(d.animation.figure))
-    });
+    let rig = Memo::new(move |_| e.draft.with(|d| dots(d, e.lineup.get_value())));
     // Keep the original composition as a reference for translations. Expand
     // it only as needed, and never change the coordinate system mid-drag.
-    let original = e.draft.with_untracked(|d| Camera::fit(&d.animation));
+    let original = e.draft.with_untracked(|d| Camera::studio(&d.animation));
     let camera = Memo::new(move |_| {
         if let Some(drag) = dragging.get() {
             return drag.camera;
         }
-        let c = e.draft.with(|d| Camera::fit(&d.animation));
+        let c = e.draft.with(|d| Camera::studio(&d.animation));
         let left = original.x.min(c.x);
         let top = original.y.min(c.y);
-        let right = (original.x + original.side).max(c.x + c.side);
-        let bottom = (original.y + original.side).max(c.y + c.side);
+        let right = (original.x + original.width).max(c.x + c.width);
+        let bottom = (original.y + original.width).max(c.y + c.width);
         let side = (right - left).max(bottom - top);
         Camera {
             x: (left + right - side) / 2.,
             y: (top + bottom - side) / 2.,
-            side,
+            width: side,
+            height: side,
+            ..c
         }
     });
 
@@ -67,21 +102,19 @@ pub(super) fn stage(e: Editor) -> impl IntoView {
         };
         let bounds = el.get_bounding_client_rect();
         let camera = camera.get_untracked();
-        let scale = camera.side / bounds.width() as f32;
+        let scale = camera.width / bounds.width() as f32;
         let start = client(&ev);
         let p = Point::new(
             camera.x + (start.x - bounds.left() as f32) * scale,
             camera.y + (start.y - bounds.top() as f32) * scale,
         );
-        let body = e
-            .draft
-            .with_untracked(|d| d.frame().pose.skeleton(d.animation.figure));
+        let drawn = rig.get_untracked();
         // Resolve overlapping 48 CSS pixel targets by nearest center, even
         // when the two hands are closer together than a fingertip.
         let nearest = DOTS
             .iter()
             .enumerate()
-            .map(|(i, &(joint, _))| (i, joint, body.position(joint).distance(p)))
+            .map(|(i, &(joint, _))| (i, joint, drawn[i].distance(p)))
             .min_by(|a, b| a.2.total_cmp(&b.2));
         let Some((i, joint, distance)) = nearest else {
             return;
@@ -99,7 +132,7 @@ pub(super) fn stage(e: Editor) -> impl IntoView {
             id: ev.pointer_id(),
             camera,
             start,
-            origin: body.position(joint),
+            dot: drawn[i],
             scale,
             joint,
         }));
@@ -112,10 +145,16 @@ pub(super) fn stage(e: Editor) -> impl IntoView {
             return;
         }
         let delta = client(&ev) - active.start;
-        let target = active.origin + Point::new(delta.x * active.scale, delta.y * active.scale);
+        let target = active.dot + Point::new(delta.x * active.scale, delta.y * active.scale);
         e.change(Some("drag"), |d| {
             let style = d.animation.figure;
-            d.frame_mut().pose.move_joint(active.joint, target, style);
+            place(
+                &mut d.frame_mut().pose,
+                active.joint,
+                target,
+                style,
+                e.lineup.get_value(),
+            );
         });
     };
     let end = move |ev: PointerEvent| {
@@ -135,13 +174,13 @@ pub(super) fn stage(e: Editor) -> impl IntoView {
                     {art(move || e.draft.with(|d| {
                         let poses = &d.animation.keyframes;
                         let prev = (d.index + poses.len()-1) % poses.len();
-                        Scene::new(&d.animation, poses[prev].pose)
+                        Scene::studio(&d.animation, poses[prev].pose, camera.get(), e.lineup.get_value())
                     }))}
                 </g>
-                {art(move || e.draft.with(|d| Scene::new(&d.animation, d.frame().pose)))}
-                {DOTS.iter().enumerate().map(|(i, &(joint, _))| view! {
+                {art(move || e.draft.with(|d| Scene::studio(&d.animation, d.frame().pose, camera.get(), e.lineup.get_value())))}
+                {(0..DOTS.len()).map(|i| view! {
                     <circle class="anim-dot" class:anim-selected=move || e.selected.get()==i
-                        cx=move || rig.get().position(joint).x cy=move || rig.get().position(joint).y
+                        cx=move || rig.get()[i].x cy=move || rig.get()[i].y
                         r=move || if e.selected.get()==i { 7.5 } else { 5.5 } />
                 }).collect_view()}
             </svg>
@@ -194,5 +233,40 @@ pub(super) fn keyboard(e: Editor) -> impl IntoView {
                 format!("{label}, {:.0} across, {:.0} down", p.x, p.y)
             }}</span>
         </details>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dot_follows_the_finger() {
+        let style = FigureStyle::default();
+        for motion in starters() {
+            let mut pose = motion.keyframes[0].pose;
+            let lineup = Lineup::of(&motion);
+            for joint in [Joint::Hand(1), Joint::Hand(0), Joint::Foot(1)] {
+                let view = studio(pose);
+                let from = view.project(lifted(&pose.body(style, lineup), joint)).at;
+                let root = match joint {
+                    Joint::Hand(i) => pose.body(style, lineup).arms[i][0],
+                    _ => pose.body(style, lineup).legs[1][0],
+                };
+                // Towards the root, so that the limb can always reach.
+                let root = view.project(root).at;
+                let target = Point::new(
+                    from.x + (root.x - from.x) * 0.2,
+                    from.y + (root.y - from.y) * 0.2,
+                );
+                place(&mut pose, joint, target, style, lineup);
+                let to = view.project(lifted(&pose.body(style, lineup), joint)).at;
+                assert!(
+                    to.distance(target) < 0.5,
+                    "{} {joint:?} {to:?} {target:?}",
+                    motion.id
+                );
+            }
+        }
     }
 }

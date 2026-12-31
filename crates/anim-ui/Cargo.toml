@@ -12,5 +12,5 @@ wasm-bindgen.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = [
     "Document", "DomRect", "Element", "EventTarget", "HtmlElement", "MediaQueryList",
-    "PointerEvent", "Window", "IntersectionObserver", "IntersectionObserverEntry", "Performance"
+    "Event", "PointerEvent", "Window", "IntersectionObserver", "IntersectionObserverEntry", "Performance"
 ] }

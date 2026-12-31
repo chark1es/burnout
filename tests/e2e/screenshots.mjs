@@ -10,7 +10,8 @@ for (const colorScheme of ['light', 'dark']) {
   const options = { colorScheme, motion: true };
   async function shot(page, name) {
     await visible(theme(page, colorScheme));
-    await page.waitForTimeout(650);
+    // Long enough for the finish screen, the slowest to settle.
+    await page.waitForTimeout(1700);
     await layout(page, name);
     const path = 'screenshots/' + colorScheme + '/' + name + '.png';
     await page.screenshot({ path: 'artifacts/' + path });

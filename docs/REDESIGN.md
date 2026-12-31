@@ -23,7 +23,7 @@ Existing behaviour stays: workouts, streak rules, timer, health, widgets, import
 
 ## Design system: "Sunrise, compact" in Ember
 
-Chosen by the owner on 29 December 2026. Inspired by Cloudflare's current look: white space, near-black medium-weight type, thin hairlines, pill buttons, one vivid orange.
+Chosen by the owner on 29 December 2026. Inspired by Cloudflare's current look: white space, near-black medium-weight type, pill buttons, one vivid orange.
 
 An ember panel at the top of a screen carries the one number that matters there (streak, calories, rest time). Everything below is quiet and compact. Primary buttons are ink, not orange, so the panel stays the only large colour. No second hue, card grids, emoji or decorative icons.
 
@@ -31,7 +31,8 @@ An ember panel at the top of a screen carries the one number that matters there 
 |---|---|---|---|
 | `--ground` | #FFFFFF | #141210 | page |
 | `--well` | #F6F4F1 | #221F1C | inputs, thumbnails, empty cell |
-| `--line` | #ECE9E5 | #312C28 | hairlines |
+| `--track` | #DDD7D0 | #453F39 | switches, handles, controls on a card |
+| `--inset` | #E9E4DE | #141210 | segmented controls on a card |
 | `--ink` | #262320 | #F7F3EE | text, primary button |
 | `--ink-2` | #6E6760 | #A9A199 | secondary text |
 | `--accent` | #D43E08 | #FF7A45 | links, selection, focus |
@@ -44,8 +45,22 @@ An ember panel at the top of a screen carries the one number that matters there 
 On the panel the graph is white at 15, 36, 58, 80 and 100 % opacity: still one colour, more or less of it.
 
 Type: **Host Grotesk** (OFL, self-hosted), 450 for text, 550-600 for emphasis and numerals, tight tracking on large sizes, tabular figures in columns.
-Scale: 13 / 15 / 17 / 20 / 30 / 50 / 76. Space: 4 px grid, 18 px gutter. Radius: pills for buttons, 18 px fields, 14 px thumbnails, 30 px panel foot and sheets, 5 px graph cells.
-Motion: 320 ms `cubic-bezier(.32,.72,0,1)` for screens and sheets, 160 ms for controls; transform and opacity only; reduced motion respected. Never change an inherited property or `inert` on a whole screen as it moves: that restyles every element on it. Figures rest until the screen has settled.
+Scale: 13 / 15 / 17 / 19 / 24 / 30 / 52 / 76, as `--note` to `--figure`. Space: `--s1` to `--s5` (4, 8, 12, 16, 24) with an 18 px gutter. Corners: pills for buttons, 22 px cards, 18 px fields, 14 px thumbnails, 30 px panel foot and sheets, 5 px graph cells. A nested control subtracts the padding around it.
+
+**Lines**: none. Rows that belong together share a `--well` surface (`.rows`), lists rely on their thumbnails and spacing, and content fades out under the tab bar. A stroke is kept for focus, the selected pose and the next digit of a code.
+
+**Motion**: tokens are in `app.css` and `crates/ui/src/motion.rs`. `--ease` is a spring that glides to a stop, `--spring` one that lands with a little life. Older WebViews get close curves instead. Controls go down in 90 ms and spring back. Screens and sheets take 400 ms (`--slow` and `SETTLE` must match).
+
+- Entrances of screens are transitions, never keyframes, so going back halfway turns around from where the screen is.
+- Transform and opacity only, apart from a few single elements. Never change an inherited property or `inert` on a whole screen as it moves: that restyles every element on it. Figures rest until the screen has settled.
+- A change made on another screen waits until people come back to see it (`held`). Numbers roll from what is on screen (`rolling`).
+- A moment plays once (`once`). Showing a hidden tab restarts CSS animations, so a class that stays would replay it on every visit.
+- What an animation covers or hides must also be right without it. With reduced motion nothing runs, so nothing may be left waiting to be moved away.
+- A class that comes and goes on a tab ends its selectors in a class. One ending in `*` or `:not()` restyles every element inside.
+- Anything seen often varies: squares scatter differently for each set, every tab icon moves in its own way, and figures drift on periods that never line up.
+- With reduced motion, numbers, screens and notices change at once, and a figure steps through its poses.
+- A modifier class must not share its name with a component, such as `.busy` or `.food`.
+
 Theme follows the phone, with an override under You.
 
 **Streak**: up to two rest days between workouts by default (owner's decision); under You people can choose 0, 1 or 2. Train says "Log a set today" only on the last day before the streak would end.
@@ -138,4 +153,10 @@ A layered stack: every screen stays mounted under the one above it, so going bac
 
 ## Figure
 
-The 3D figure is on the [backlog](BACKLOG.md). The animated 2D figure and its editor stay, with their version 1 data format.
+Poses are still saved as side views in the version 1 data format, so old and custom figures need no migration. `anim::space` lifts a pose into space when it is drawn: shoulders and hips gain width, bent joints open outwards, and the offset that side views use to hint at depth is taken out. That offset is one value per animation (`Lineup`), so moving one foot never moves the other. A camera in a three-quarter view then projects it in perspective.
+
+`anim-ui::draw` paints tapered, shaded limbs from back to front as SVG paths. SVG keeps one renderer for thumbnails, the player and the editor, takes its colours from CSS on every surface, and needs no graphics library. A budget of 44 paths is updated once per frame, only while the figure is in view, and at half rate while a pose is held. Limbs keep a fixed order instead of being sorted by depth, because sorting flickers as they pass. Lists paint a few pictures per frame and remember them.
+
+The player breathes, drifts and turns when dragged sideways. In the editor the viewpoint stays still and each dot follows the finger through the projection. The public website keeps its flat line figures.
+
+The realistic mesh figure stays on the [backlog](BACKLOG.md).

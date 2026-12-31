@@ -1,6 +1,6 @@
 use crate::{
     FigurePlayer,
-    draw::{Camera, Scene, art},
+    draw::{Camera, Scene, art, picture, studio},
 };
 use burnout_anim::*;
 use leptos::prelude::*;
@@ -36,6 +36,7 @@ struct Editor {
     history: RwSignal<History>,
     playing: RwSignal<bool>,
     selected: RwSignal<usize>,
+    lineup: StoredValue<Lineup>,
     error: RwSignal<String>,
 }
 
@@ -136,20 +137,25 @@ fn strip(e: Editor) -> impl IntoView {
         </div>
         <div class="anim-strip" role="group" aria-label="Poses">
             <For each=move || 0..count.get() key=|i| *i children=move |i| {
+                // Drags change one pose many times a second. The others keep
+                // their picture.
+                let source = Memo::new(move |_| e.draft.with(|d| {
+                    let shown = d.animation.keyframes.get(i).copied().unwrap_or_default();
+                    Animation {
+                        keyframes: vec![d.animation.keyframes[0], shown],
+                        figure: d.animation.figure,
+                        prop: d.animation.prop,
+                        ..Animation::default()
+                    }
+                }));
+                let picture = Memo::new(move |_| source.with(|a| picture(a, 1)));
                 view! {
                     <button type="button" class="anim-thumb"
                         on:click=move |_| e.select(i)
                         aria-label=format!("Pose {}", i+1)
                         aria-pressed=move || (index() == i).to_string()>
-                        <svg aria-hidden="true" viewBox=move || e.draft.with(|d|{
-                            let pose=d.animation.keyframes.get(i).copied().unwrap_or_default().pose;
-                            Camera::pose_box(pose,d.animation.figure)
-                        })>
-                            {art(move || e.draft.with(|d| {
-                                let p = d.animation.keyframes.get(i).copied().unwrap_or_default().pose;
-                                Scene::new(&d.animation, p)
-                            }))}
-                        </svg>
+                        <svg aria-hidden="true" viewBox=move || picture.with(|p| p.0.clone())
+                            inner_html=move || picture.with(|p| p.1.clone())></svg>
                         <span>{i+1}</span>
                     </button>
                 }
@@ -173,6 +179,7 @@ pub fn editor(
         initial.keyframes.push(Keyframe::default());
     }
     let original = StoredValue::new(initial.clone());
+    let lineup = Lineup::of(&initial);
     let e = Editor {
         draft: RwSignal::new(Draft {
             animation: initial,
@@ -181,6 +188,7 @@ pub fn editor(
         history: RwSignal::new(History::default()),
         playing: RwSignal::new(false),
         selected: RwSignal::new(0),
+        lineup: StoredValue::new(lineup),
         error: RwSignal::new(String::new()),
     };
     back_guard.set(Some(Callback::new(move |()| {

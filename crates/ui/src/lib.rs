@@ -4,6 +4,7 @@ mod backend;
 mod exercises;
 mod food;
 mod logging;
+mod motion;
 mod nav;
 mod notice;
 mod parts;
@@ -16,7 +17,8 @@ use backend::{call, focus_screen, id, now, offset, plugin};
 use burnout_anim_ui::{AnimationEditor, FigurePlayer, FigureStill};
 use burnout_api as api;
 use burnout_core::*;
-use leptos::prelude::*;
+use leptos::{context::Provider, prelude::*};
+use motion::{Bump, Hold, burst, held, once, rolling, settle};
 use nav::{Active, Entry, Place, Route, Tab};
 use notice::Notice;
 use parts::*;
@@ -31,6 +33,8 @@ struct App {
     state: RwSignal<AppState>,
     stack: RwSignal<Vec<Entry>>,
     tab: RwSignal<Tab>,
+    /// How far down the ember panel reached on the tab just left.
+    panel: StoredValue<i32>,
     next: StoredValue<u32>,
     /// Ignore the popstate caused by closing several screens at once.
     quiet: StoredValue<bool>,
@@ -253,6 +257,7 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         state: RwSignal::new(state),
         stack: RwSignal::new(stack),
         tab: RwSignal::new(Tab::Train),
+        panel: StoredValue::new(0),
         next: StoredValue::new(1),
         quiet: StoredValue::new(false),
         date: RwSignal::new(backend::today()),
@@ -403,10 +408,18 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
     let first = entry.key == 0;
     // Figures wait until the screen has stopped sliding.
     let settled = RwSignal::new(false);
+    // Drawn once off screen, then let go. That makes the entrance a transition,
+    // which a tap on Back can turn around at any point.
+    let arriving = RwSignal::new(!first && !backend::calm());
+    request_animation_frame(move || {
+        request_animation_frame(move || {
+            arriving.try_set(false);
+        })
+    });
     Effect::new(move |_| {
         settled.set(false);
         if place.get() == Place::Top {
-            let wait = Duration::from_millis(if backend::calm() { 0 } else { 360 });
+            let wait = Duration::from_millis(settle().into());
             if let Ok(timer) = set_timeout_with_handle(
                 move || {
                     settled.try_set(true);
@@ -462,7 +475,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
     let hidden = move || covered().then_some("true");
     if sheet {
         view! {
-            <div class="layer sheet-layer" class:leaving=leaving class:covered=covered aria-hidden=hidden>
+            <div class="layer sheet-layer" class:arriving=arriving class:leaving=leaving class:covered=covered aria-hidden=hidden>
                 <button class="scrim" tabindex="-1" aria-hidden="true" on:click=move |_| app.back()></button>
                 <section class="sheet" role="dialog" aria-modal="true" aria-labelledby=title_id tabindex="-1">{content}</section>
             </div>
@@ -470,7 +483,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         .into_any()
     } else {
         view! {
-            <main class="layer" class:first=first class:under=under class:leaving=leaving class:covered=covered aria-hidden=hidden>
+            <main class="layer" class:arriving=arriving class:under=under class:leaving=leaving class:covered=covered aria-hidden=hidden>
                 {content}
             </main>
         }
@@ -488,21 +501,63 @@ fn Home(app: App) -> impl IntoView {
             seen.update(|s| s.push(tab))
         }
     });
+    // Where the last change came from, and whether it is still playing.
+    let change = Memo::new(move |last: Option<&(Tab, Tab)>| {
+        let to = app.tab.get();
+        (last.map_or(to, |(_, from)| *from), to)
+    });
+    let moving = RwSignal::new(false);
+    let intro = RwSignal::new(true);
+    set_timeout(
+        move || {
+            intro.try_set(false);
+        },
+        Duration::from_millis(1100),
+    );
+    Effect::new(move |before: Option<Tab>| {
+        let (_, to) = change.get();
+        if before.is_some_and(|b| b != to) {
+            moving.set(true);
+            intro.set(false);
+            if let Ok(timer) = set_timeout_with_handle(
+                move || {
+                    moving.try_set(false);
+                },
+                Duration::from_millis(520),
+            ) {
+                on_cleanup(move || timer.clear());
+            }
+        }
+        to
+    });
     let Active(top) = expect_context::<Active>();
     let pane = move |tab: Tab| {
         let shown = move || app.tab.get() == tab;
-        provide_context(Active(Signal::derive(move || top.get() && shown())));
+        let from = move || change.get().0;
+        let behind = move || (from() as u8) > (tab as u8);
+        let panel = matches!(tab, Tab::Train | Tab::Food);
+        let had_panel = move || matches!(from(), Tab::Train | Tab::Food);
+        // Scoped to this tab. Provided side by side, the last tab would win.
+        let active = Active(Signal::derive(move || top.get() && shown()));
         let built = move || seen.with(|s| s.contains(&tab));
         view! {
             <Show when=built>
-                <div class="pane" tabindex="-1" hidden=move || !shown()>
+                <div class="pane" tabindex="-1" hidden=move || !shown() class:moving=moving
+                    class:intro=move || intro.get() && tab == Tab::Train
+                    class:behind=behind
+                    class:plain=!panel class:drop=move || panel && !had_panel()>
+                    {move || (!panel && had_panel() && moving.get() && !backend::calm()).then(|| view! {
+                        <i class="curtain" aria-hidden="true" style=format!("height:{}px", app.panel.get_value())></i>
+                    })}
                     <div class="col">
+                        <Provider value=active>
                         {match tab {
                             Tab::Train => view! { <train::Today app/> }.into_any(),
                             Tab::Food => view! { <food::Food app/> }.into_any(),
                             Tab::Moves => view! { <exercises::Library app/> }.into_any(),
                             Tab::You => view! { <settings::You app/> }.into_any(),
                         }}
+                        </Provider>
                     </div>
                 </div>
             </Show>
@@ -511,12 +566,13 @@ fn Home(app: App) -> impl IntoView {
     let tab = move |tab: Tab, name: &'static str, art: &'static str| {
         view! {
             <button aria-current=move || (app.tab.get() == tab).then_some("page")
-                on:click=move |_| app.go(tab)>{icon(art)}{name}</button>
+                on:click=move |_| app.go(tab)><span class=format!("art art-{art}")>{icon(art)}</span>{name}</button>
         }
     };
     view! {
         {[Tab::Train, Tab::Food, Tab::Moves, Tab::You].map(pane)}
-        <nav class="tabs" aria-label="Main">
+        <nav class="tabs" aria-label="Main" style=("--at", move || (app.tab.get() as u8).to_string())>
+            <i class="pill" aria-hidden="true"></i>
             {tab(Tab::Train, "Train", "train")}
             {tab(Tab::Food, "Food", "food")}
             {tab(Tab::Moves, "Moves", "moves")}
@@ -527,6 +583,27 @@ fn Home(app: App) -> impl IntoView {
 
 #[component]
 fn Notices(app: App) -> impl IntoView {
+    // Keep a dismissed message long enough to see it go.
+    let shown = RwSignal::new(None::<Notice>);
+    let leaving = RwSignal::new(false);
+    Effect::new(move |_| match app.notice.get() {
+        Some(notice) => {
+            leaving.set(false);
+            shown.set(Some(notice));
+        }
+        None if shown.with_untracked(Option::is_some) => {
+            leaving.set(true);
+            if let Ok(timer) = set_timeout_with_handle(
+                move || {
+                    shown.try_set(None);
+                },
+                Duration::from_millis(u64::from(settle()) * 3 / 4),
+            ) {
+                on_cleanup(move || timer.clear());
+            }
+        }
+        None => {}
+    });
     view! {
         <div class="notices" inert=move || app.confirm.get() aria-hidden=move || app.confirm.get().then_some("true")>
             {move || (!app.unsaved.get().is_empty()).then(|| view! {
@@ -535,14 +612,14 @@ fn Notices(app: App) -> impl IntoView {
                     <button on:click=move |_| { app.dismiss(); app.persist() }>"Retry"</button>
                 </aside>
             })}
-            {move || app.notice.get().map(|n| {
+            {move || shown.get().map(|n| {
                 let success = n.deadline.is_some();
                 view! {
-                    <aside class="note" role=if success { "status" } else { "alert" }
+                    <aside class="note" class:leaving=leaving role=if success { "status" } else { "alert" }
                         aria-live=if success { "polite" } else { "assertive" } aria-atomic="true">
                         <span>{n.text}</span>
                         {n.action.map(|(label, run)| view! {
-                            <button on:click=move |_| { app.dismiss(); run.run(()) }>{label}</button>
+                            <button on:click=move |_| if !leaving.get_untracked() { app.dismiss(); run.run(()) }>{label}</button>
                         })}
                         <button aria-label="Dismiss" on:click=move |_| app.dismiss()
                             on:focus=move |_| app.focus_notice(true)

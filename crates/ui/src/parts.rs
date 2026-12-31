@@ -84,8 +84,16 @@ pub(crate) fn segments<T: Copy + PartialEq + Send + Sync + 'static>(
     value: impl Fn() -> T + Copy + Send + Sync + 'static,
     set: impl Fn(T) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
+    let of = options.len().to_string();
+    let keys = options
+        .iter()
+        .map(|(option, _)| *option)
+        .collect::<Vec<_>>();
+    // An older backup can hold a value that is no longer offered.
+    let at = Memo::new(move |_| keys.iter().position(|key| *key == value()));
     view! {
-        <div class="seg" role="group" aria-label=label>
+        <div class="seg" role="group" aria-label=label class:none=move || at.get().is_none()
+            style=("--of", of) style=("--at", move || at.get().unwrap_or(0).to_string())>
             {options.into_iter().map(|(option, text)| view! {
                 <button type="button" aria-pressed=move || (value() == option).to_string()
                     on:click=move |_| set(option)>{text}</button>

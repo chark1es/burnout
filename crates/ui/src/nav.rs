@@ -158,8 +158,7 @@ impl App {
         focus_screen();
     }
     fn drop_later(self, key: u32) {
-        let delay = if backend::calm() { 0 } else { 360 };
-        gloo_timers::callback::Timeout::new(delay, move || {
+        gloo_timers::callback::Timeout::new(settle(), move || {
             self.stack.update(|s| s.retain(|e| e.key != key));
         })
         .forget();
@@ -257,7 +256,7 @@ impl App {
             }
             focus_screen();
         } else if self.tab.get_untracked() != Tab::Train {
-            self.tab.set(Tab::Train);
+            self.switch(Tab::Train);
             focus_screen();
         }
     }
@@ -295,6 +294,20 @@ impl App {
         let _ = history().go_with_delta(-(steps as i32));
         focus_screen();
     }
+    fn switch(self, tab: Tab) {
+        // The next tab may lift this panel away, from exactly where it ended.
+        let bottom = document()
+            .query_selector(".pane:not([hidden])")
+            .ok()
+            .flatten()
+            .and_then(|pane| {
+                let hero = pane.query_selector(".hero").ok()??;
+                let hero = hero.dyn_into::<web_sys::HtmlElement>().ok()?;
+                Some(hero.offset_height() - pane.scroll_top())
+            });
+        self.panel.set_value(bottom.unwrap_or(0).max(0));
+        self.tab.set(tab);
+    }
     pub(crate) fn go(self, tab: Tab) {
         if self.busy.get_untracked() {
             return;
@@ -309,12 +322,12 @@ impl App {
         match (from, tab) {
             (Tab::Train, _) => {
                 let _ = history().push_state_with_url(&JsValue::NULL, "", None);
-                self.tab.set(tab);
+                self.switch(tab);
             }
             (_, Tab::Train) => {
                 let _ = history().back();
             }
-            _ => self.tab.set(tab),
+            _ => self.switch(tab),
         }
         self.tap("tap");
         focus_screen();
