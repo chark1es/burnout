@@ -1863,6 +1863,8 @@ async function actions(page, mixing) {
     for (const name of ['Copy', 'Edit and estimate again']) await readable(button(page, name), name + ' in ' + mode, 4.8);
     await tap(page, 'Edit and estimate again');
     await readable(button(page, 'Estimate again'), 'Estimate again in ' + mode);
+    // The caret would otherwise take the digit along to the words.
+    await page.waitForFunction(() => document.activeElement.ariaLabel === 'What to estimate');
     await field(page, 'Calories').fill('1');
     await tap(page, 'Estimate again');
     for (const name of ['Go back', 'Replace and estimate']) await readable(button(page, name), name + ' in ' + mode);
