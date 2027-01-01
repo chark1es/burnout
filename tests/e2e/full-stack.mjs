@@ -342,7 +342,7 @@ async function estimates(open) {
   await tap(page, 'Allow');
   // The stand-in service answers with its own short name.
   await visible(button(page, /^Toast, about 200 kilocalories, 6 grams protein/));
-  assert.ok((await state(page)).foods[0].detail.startsWith('You wrote: Two slices of toast'));
+  assert.ok((await state(page)).foods[0].detail.startsWith('You wrote:\nTwo slices of toast'));
   assert.deepEqual(sent.map(r => r.web_search), [true]);
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 429),
