@@ -77,8 +77,15 @@ jobs:
     needs: details
     uses: ./.github/workflows/ci.yml
     with: {release: true}
+  # Before the interface, which may need what this commit adds to the server.
+  kubeify:
+    needs: checks
+    permissions:
+      contents: write
+      statuses: read
+    uses: ./.github/workflows/deploy-server.yml
   publish:
-    needs: [details, checks]
+    needs: [details, checks, kubeify]
     runs-on: ubuntu-24.04
     environment: ota
     timeout-minutes: 15

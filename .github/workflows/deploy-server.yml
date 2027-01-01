@@ -1,0 +1,28 @@
+name: Deploy server
+# Called by every release, so a store build and an over-the-air update both bring
+# the server along.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+jobs:
+  kubeify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    # A store release and an interface update must not move the branches at once.
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+      statuses: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Release migrations, then the website and API
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/deploy-release.sh

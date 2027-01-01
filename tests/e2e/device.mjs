@@ -16,19 +16,22 @@ export function adb(args, options = {}) {
 export const shell = (...args) => adb(['shell', ...args.map(String)]).trim();
 export const pid = () => shell('pidof', pkg);
 
-// System UI and the launcher can stall on the first cold boot. Only press
-// Wait for those processes, and never obscure an ANR in Burnout itself.
+// System UI and the launcher can stall on the first cold boot. Only answer for
+// those processes, and never obscure an ANR in Burnout itself. A launcher that
+// stays stuck asks again five seconds after every Wait. Android starts a fresh
+// one once it is closed.
 let waitedForSystem = false;
 export function focus() {
   const window = shell('dumpsys window | grep mCurrentFocus');
   if (!/Application Not Responding|isn.t responding/i.test(window)) return window;
-  if (!waitedForSystem && /com\.android\.(systemui|launcher3)|nexuslauncher/i.test(window)) {
-    const wait = nativeFind(/:id\/aerr_wait$|^Wait$/);
-    if (wait) {
+  const launcher = /launcher3|nexuslauncher/i.test(window);
+  if (launcher || (!waitedForSystem && /com\.android\.systemui/i.test(window))) {
+    const answer = nativeFind(waitedForSystem ? /:id\/aerr_close$|^Close app$/ : /:id\/aerr_wait$|^Wait$/);
+    if (answer) {
       screenshot('system-anr');
-      console.warn(`::warning::Waiting for ${window}`);
+      console.warn(`::warning::${waitedForSystem ? 'Closing' : 'Waiting for'} ${window}`);
       waitedForSystem = true;
-      input('tap', wait.x, wait.y);
+      input('tap', answer.x, answer.y);
     }
   }
   return '';
@@ -140,10 +143,19 @@ async function prepareTap({ source, selector, layer }) {
   window.addEventListener('pointerdown', event => {
     if (event.isTrusted) receipt.started = true;
   }, options);
-  // Tapping an expanding field can move it under the finger as it focuses.
+  // Tapping an expanding field can move it under the finger as it focuses. A
+  // slow device can stretch the tap into a long press. That takes the focus
+  // before the finger lifts and opens no keyboard on an empty field.
   if (button.matches('input, textarea')) {
+    let held = false, lifted = false;
     button.addEventListener('focus', () => {
-      if (receipt.started) record('hit');
+      if (!receipt.started) return;
+      if (lifted) record('hit'); else held = true;
+    }, options);
+    window.addEventListener('pointerup', event => {
+      if (!event.isTrusted) return;
+      lifted = true;
+      if (held) record('miss');
     }, options);
   }
   window.addEventListener('click', event => {

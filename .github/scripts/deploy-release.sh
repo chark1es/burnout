@@ -4,12 +4,14 @@ set -euo pipefail
 
 fail() { echo "::error::$*" >&2; exit 1; }
 
-[[ $GITHUB_REF =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Expected a stable store tag"
+# Interface updates can also be published from main without a tag.
+[[ $GITHUB_REF =~ ^refs/(tags/(ui-)?v[0-9]+\.[0-9]+\.[0-9]+|heads/main)$ ]] ||
+  fail "Expected a vX.Y.Z or ui-vX.Y.Z tag, or main"
 sha=$(git rev-parse HEAD)
-[[ $(git rev-parse "$GITHUB_REF^{commit}") == "$sha" ]] || fail "Release tag moved"
+[[ $(git rev-parse "$GITHUB_REF^{commit}") == "$sha" ]] || fail "$GITHUB_REF moved"
 git merge-base --is-ancestor "$sha" origin/main || fail "Release must be on main"
 if git log -1 --format=%B | grep -Eiq '\[(skip (ci|deploy)|(ci|deploy) skip)\]'; then
-  fail "The tagged commit asks Kubeify to skip deployment"
+  fail "The released commit asks Kubeify to skip deployment"
 fi
 
 # Check both before migrating. An old release retry must never roll back production.
