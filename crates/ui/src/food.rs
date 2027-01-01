@@ -15,9 +15,16 @@ enum Stage {
     Working,
     Unclear(String),
     Failed(String, api::ErrorCode),
+    /// The entry changed or went away before its new numbers arrived. It stays
+    /// as it is now, and the words wait beside it until someone removes them.
+    Conflict {
+        message: String,
+    },
 }
-const MEAL_CHANGED: &str =
-    "This meal changed or was deleted. Check your diary before editing again.";
+const CHANGED_MEANWHILE: &str = "This meal was changed on another device, so your estimate didn’t replace it. Copy your words if you still need them.";
+const DELETED_MEANWHILE: &str = "This meal was deleted on another device, so your estimate didn’t bring it back. Copy your words if you want to add it again.";
+const CHANGED_ELSEWHERE: &str = "This meal was changed on another device, so nothing was sent. Copy your words, then close this and open the meal again.";
+const DELETED_ELSEWHERE: &str = "This meal was deleted on another device, so nothing was sent. Copy your words if you want to add it again.";
 
 /// A meal waiting for an estimate. Lives in the list until it has numbers.
 #[derive(Clone, PartialEq)]
@@ -39,6 +46,8 @@ pub(crate) struct Meals {
     /// The last rough location and when it was read. Forgotten on exit.
     place: StoredValue<Option<(i64, api::Area)>>,
     pad: Line,
+    /// Whether the list of foods to add again starts with the most frequent.
+    often: RwSignal<bool>,
 }
 impl Meals {
     pub(crate) fn new() -> Self {
@@ -47,7 +56,16 @@ impl Meals {
             landed: RwSignal::new(None),
             place: StoredValue::new(None),
             pad: Line::new(),
+            often: RwSignal::new(false),
         }
+    }
+    /// Something typed or photographed that exists only on this device.
+    pub(crate) fn unsent(self) -> bool {
+        !self.pad.blank() || self.list.with(|l| !l.is_empty())
+    }
+    /// Another tab may have written, sent or discarded the draft.
+    pub(crate) fn refresh(self) {
+        self.pad.refresh()
     }
     pub(crate) fn clear(self) {
         self.place.set_value(None);
@@ -63,7 +81,7 @@ impl Meals {
         else {
             return;
         };
-        if estimating && meal.draft.new && self.pad.blank() {
+        if estimating && meal.draft.new && untrack(|| self.pad.blank()) {
             self.remove(key);
             self.pad.text.set(meal.text);
             self.pad.detailed.set(!meal.detail.is_empty());
@@ -79,21 +97,33 @@ impl Meals {
         }
     }
     // Check both before spending quota and after a reply. A retry cannot
-    // resolve a conflict with a newer edit or a deleted meal.
+    // resolve a conflict with a newer edit or a deleted meal, so only the words
+    // are kept.
     fn current(self, app: App, key: &str) -> Option<Meal> {
         let meal = self
             .list
             .with_untracked(|l| l.iter().find(|m| m.key == key).cloned())?;
-        if !meal.draft.new
-            && !app
-                .state
-                .with_untracked(|s| s.foods.contains(&meal.draft.entry))
-        {
-            self.remove(key);
-            app.error(MEAL_CHANGED);
-            return None;
+        if meal.draft.new {
+            return Some(meal);
         }
-        Some(meal)
+        let entry = &meal.draft.entry;
+        let message =
+            app.state
+                .with_untracked(|s| match s.foods.iter().find(|f| f.id == entry.id) {
+                    None => Some(DELETED_MEANWHILE),
+                    Some(now) => (now != entry).then_some(CHANGED_MEANWHILE),
+                });
+        let Some(message) = message else {
+            return Some(meal);
+        };
+        self.set(
+            key,
+            Stage::Conflict {
+                message: message.into(),
+            },
+        );
+        show(&meal);
+        None
     }
     fn set(self, key: &str, stage: Stage) {
         self.list.update(|l| {
@@ -226,14 +256,15 @@ fn from_wire(n: api::Nutrition) -> Nutrition {
 
 // The consent route alone carries permission to resume this action. Dismissing
 // it leaves the composer or answer intact, with no preference watcher to send it.
-pub(crate) type Prepare = StoredValue<Box<dyn Fn() -> String + Send + Sync>>;
+// Without a key there is nothing to send: the screen has said why.
+pub(crate) type Prepare = StoredValue<Box<dyn Fn() -> Option<String> + Send + Sync>>;
 
 fn estimate(app: App, prepare: Prepare) {
     if !app.state.with_untracked(|s| s.settings.journal_consent) {
         app.push(Route::Consent(Some(prepare)));
         return;
     }
-    let Some(key) = prepare.try_with_value(|run| run()) else {
+    let Some(key) = prepare.try_with_value(|run| run()).flatten() else {
         return;
     };
     lookup(app, key);
@@ -288,12 +319,10 @@ pub(super) fn toggle_location(app: App) {
     }
 }
 
-/// The diary shows the shortened name. The person's own words stay underneath
-/// whenever that changed them. A longer name is not a shorter one, so it is
-/// ignored, apart from a letter or two that a typo left out. A photo can name
-/// what the words do not, as in “half of it”.
-fn wording(typed: &str, detail: &str, photo: bool, short: &str) -> (String, Option<String>) {
-    let typed = typed.trim();
+/// The diary shows the shortened name. A longer name is not a shorter one, so
+/// it is ignored, apart from a letter or two that a typo left out. A photo can
+/// name what the words do not, as in “half of it”.
+fn short_name(typed: &str, detail: &str, photo: bool, short: &str) -> String {
     let (plain, short) = (one_line(typed), one_line(short));
     let length = |s: &str| s.chars().count();
     let longer = !photo && length(&short) > length(&plain) + length(detail.trim()) + 3;
@@ -302,11 +331,126 @@ fn wording(typed: &str, detail: &str, photo: bool, short: &str) -> (String, Opti
     } else {
         &short
     };
-    let changed = !plain.is_empty() && name.to_lowercase() != plain.to_lowercase();
-    (
-        name.chars().take(200).collect(),
-        changed.then(|| format!("You wrote: {typed}")),
-    )
+    name.chars().take(200).collect()
+}
+
+// The detail of an estimate: a heading on a line of its own, the person's own
+// words exactly as written, an empty line, then what the estimate assumed. Every
+// version can show it as plain text.
+//
+// Earlier versions wrote their first word right after the heading, and single
+// line breaks between words, more detail and assumptions. Where the words end
+// there is anyone's guess, so the heading alone tells which of the two it is.
+// They left the heading and first words out when the name already said the same.
+// Today only a photo without words goes without a heading, and its note says so.
+//
+// The words come first and are never cut, so everything they can be made of has
+// to fit, lengths counted as a text box does:
+//
+//   pad 400 + line break + more detail 300 + answers to questions, whatever is
+//   left of 964 = 1,000 - heading - empty line - the note about a photo
+//
+// Estimating again offers the room of pad and detail in one box. What the
+// estimate assumed gets the rest and is the only part that can be shortened.
+const WROTE: &str = "You wrote:\n";
+/// The heading of earlier versions, always followed by a word.
+const ONCE_WROTE: &str = "You wrote: ";
+const PHOTO: &str = "Estimated with a photo.";
+const END: &str = "\n\n";
+/// All the words of one meal together.
+const WORDS: usize = MAX_FOOD_DETAIL - WROTE.len() - END.len() - PHOTO.len();
+/// Beside words that an earlier version mixed with its assumptions.
+const MIXED: &str = "Saved by an earlier version, so this can include what the estimate assumed. Check the lines before estimating again.";
+/// The pad. Entered by hand, it is only the name.
+const PAD: usize = 400;
+const NAME: usize = 200;
+/// The line for more detail, and the longest answer to a question.
+const MORE: usize = 300;
+
+/// Length as a text box counts it, never less than the characters stored.
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+fn joined(typed: &str, detail: &str) -> String {
+    [typed.trim(), detail.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+/// An answer goes on in the line for more detail.
+fn answered(detail: &str, answer: &str) -> String {
+    let (detail, answer) = (detail.trim(), answer.trim());
+    let stop = match detail.chars().last() {
+        None => "",
+        Some('.' | ',' | ';' | ':' | '!' | '?') => " ",
+        Some(_) => ". ",
+    };
+    format!("{detail}{stop}{answer}")
+}
+/// How long the next answer can be.
+fn answer_room(typed: &str, detail: &str) -> usize {
+    WORDS
+        .saturating_sub(units(&joined(typed, detail)) + 2)
+        .min(MORE)
+}
+
+fn describe(typed: &str, detail: &str, photo: bool, assumptions: &[String]) -> String {
+    // No empty line in here, so the last one always ends the words.
+    let assumed = assumptions
+        .iter()
+        .map(|a| a.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|a| !a.is_empty())
+        .collect::<Vec<_>>()
+        .join(". ");
+    let rest = [if photo { PHOTO } else { "" }, &assumed]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let words = joined(typed, detail);
+    // The empty line stays even with nothing after it.
+    let mut text = if words.is_empty() {
+        String::new()
+    } else {
+        format!("{WROTE}{words}{END}")
+    };
+    let room = MAX_FOOD_DETAIL.saturating_sub(text.chars().count());
+    text.extend(rest.chars().take(room));
+    text
+}
+/// An entry's detail, read back.
+#[derive(Debug, PartialEq)]
+struct Wording {
+    /// What the person wrote, or the closest there is to it.
+    words: String,
+    /// Whether they are known to have written it.
+    known: bool,
+    /// What the estimate assumed.
+    rest: String,
+    /// The words can include details and assumptions, as nothing marks the end.
+    mixed: bool,
+}
+fn original(name: &str, detail: &str) -> Wording {
+    let (words, known, rest, mixed) = if let Some(text) = detail.strip_prefix(WROTE) {
+        // No assumption contains an empty line, so the last one is the end.
+        let (words, rest) = text.rsplit_once(END).unwrap_or((text, ""));
+        (words.into(), true, rest, false)
+    } else if let Some(text) = detail.strip_prefix(ONCE_WROTE) {
+        // Nothing is left out. People can tell their own lines from the rest.
+        (text.into(), true, "", text.contains('\n'))
+    } else if detail.is_empty() || detail.lines().next() == Some(PHOTO) {
+        (name.into(), false, detail, false)
+    } else {
+        // The name stood for the first words. More detail can follow it.
+        (format!("{name}\n{detail}"), false, "", true)
+    };
+    Wording {
+        words,
+        known,
+        rest: rest.into(),
+        mixed,
+    }
 }
 
 fn lookup(app: App, key: String) {
@@ -345,21 +489,11 @@ fn lookup(app: App, key: String) {
         match reply {
             Ok(api::EstimateResponse::Ok { estimate: e }) => {
                 let mut entry = meal.draft.entry.clone();
-                let (name, original) =
-                    wording(&meal.text, &meal.detail, meal.photo.is_some(), &e.name);
-                entry.name = name;
-                entry.detail = [
-                    original.unwrap_or_default(),
-                    meal.detail.trim().to_owned(),
-                    e.assumptions.join(". "),
-                ]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
-                .chars()
-                .take(1000)
-                .collect();
+                let photo = meal.photo.is_some();
+                entry.name = short_name(&meal.text, &meal.detail, photo, &e.name);
+                entry.detail = describe(&meal.text, &meal.detail, photo, &e.assumptions);
+                // These numbers are an estimate again, whatever they were before.
+                entry.edited = false;
                 entry.nutrition = from_wire(e.total);
                 entry.source = FoodSource::Estimate;
                 entry.items = e
@@ -393,7 +527,7 @@ fn lookup(app: App, key: String) {
             }
             Ok(api::EstimateResponse::Unclear { question }) => {
                 app.meals.set(&key, Stage::Unclear(question));
-                backend::show_latest()
+                show(&meal)
             }
             Err(e) => {
                 if matches!(
@@ -403,10 +537,67 @@ fn lookup(app: App, key: String) {
                     account::refresh(app)
                 }
                 app.meals.set(&key, Stage::Failed(e.message, e.code));
-                backend::show_latest()
+                show(&meal)
             }
         }
     });
+}
+
+/// A new meal waits at the end of the day, one estimated again in its place.
+fn show(meal: &Meal) {
+    if meal.draft.new {
+        backend::show_latest()
+    } else {
+        backend::show_meal(&meal.key)
+    }
+}
+
+/// A line of the diary: a meal with its numbers, or one that waits for them.
+#[derive(Clone)]
+enum Slot {
+    Logged(FoodEntry),
+    Pending(Meal),
+}
+impl Slot {
+    fn key(&self) -> String {
+        match self {
+            Self::Logged(f) => format!("{f:?}"),
+            Self::Pending(m) => {
+                let stage = match &m.stage {
+                    Stage::Working => "working",
+                    Stage::Unclear(_) => "unclear",
+                    Stage::Failed(..) => "failed",
+                    Stage::Conflict { .. } => "conflict",
+                };
+                format!("{stage} {}", m.key)
+            }
+        }
+    }
+}
+/// An entry estimated again keeps its place in the day. Once it has changed it
+/// shows as it is now, with the meal below it. New meals come last, as does one
+/// whose entry has gone in the meantime.
+fn slots<'a>(foods: impl Iterator<Item = &'a FoodEntry>, meals: &[Meal], day: &str) -> Vec<Slot> {
+    let mut waiting = meals
+        .iter()
+        .filter(|m| m.draft.entry.day == day)
+        .collect::<Vec<_>>();
+    let mut slots = vec![];
+    for food in foods {
+        let (here, others) = waiting
+            .into_iter()
+            .partition::<Vec<_>, _>(|m| !m.draft.new && m.draft.entry.id == food.id);
+        waiting = others;
+        let replaced = here
+            .iter()
+            .any(|m| !matches!(m.stage, Stage::Conflict { .. }) && m.draft.entry == *food);
+        if !replaced {
+            slots.push(Slot::Logged(food.clone()));
+        }
+        slots.extend(here.into_iter().cloned().map(Slot::Pending));
+    }
+    slots.extend(waiting.into_iter().cloned().map(Slot::Pending));
+    slots
 }
 
 /// Roughly how long until the next reset, at most a day away.
@@ -417,6 +608,12 @@ fn ahead(ms: i64) -> String {
     } else {
         quantity(minutes.div_ceil(60), "hour")
     }
+}
+/// The same in as little room as it takes.
+fn soon(ms: i64) -> String {
+    let text = ahead(ms);
+    let (count, unit) = text.split_once(' ').unwrap_or((&text, ""));
+    format!("{count}{}", &unit[..unit.len().min(1)])
 }
 fn timestamp(text: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(text)
@@ -437,50 +634,252 @@ fn allowance(usage: &api::Usage, now: i64) -> (u32, Option<i64>) {
     }
 }
 
-/// A ring beside the AI switch that empties with the day's estimates. It widens
-/// in place to say how many are left.
+/// Left today, the limit and the time to the next reset. None without access,
+/// or while the service has not answered.
+fn left_today(app: App) -> Option<(u32, u32, Option<i64>)> {
+    app.session.with(|s| match s {
+        Session::SignedIn(me) if s.may_estimate() => {
+            let (left, wait) = allowance(&me.estimates, app.clock.get());
+            Some((left, me.estimates.limit, wait))
+        }
+        _ => None,
+    })
+}
+/// How high the star is filled, in thousandths. It is widest in the middle, so
+/// equal shares of it are thin slices there and tall ones at the tips. A tip
+/// holds next to nothing: while anything is left, a pool stays in sight there.
+/// Only nothing looks empty, and only everything looks full.
+fn level(left: u32, limit: u32) -> i32 {
+    const POOL: f64 = 0.2;
+    if left == 0 {
+        return 0;
+    }
+    if left >= limit {
+        return 1000;
+    }
+    let part = f64::from(left) / f64::from(limit);
+    let off = 2. * part - 1.;
+    let height = (1. + 0.3 * off + 0.7 * off.powi(3)) / 2. + POOL * (1. - part).powi(10);
+    ((height * 1000.).round() as i32).clamp(1, 999)
+}
+/// Where the surface lies for a level in thousandths. Empty and full go past
+/// the tips, so that no wave shows at either.
+fn surface(level: i32) -> f64 {
+    match level {
+        ..=0 => 25.,
+        1000.. => 0.,
+        _ => 22.5 - 21. * f64::from(level) / 1000.,
+    }
+}
+const STAR: &str = "M12 1.5c2.4 5.100 5.400 8.100 10.500 10.500-5.100 2.400-8.100 5.400-10.500 10.500-2.400-5.100-5.400-8.100-10.500-10.500 5.100-2.400 8.100-5.400 10.500-10.500Z";
+/// Wide enough to slide by three swells, each twelve across.
+const SWELL: &str = "M-12 0q3-1.500 6 0t6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0V30H-12Z";
+
+/// What the star says once tapped: short, as it shares its row with the switch
+/// even on a narrow phone, and in full for a screen reader.
+struct Readout {
+    text: String,
+    /// Left out where there is little room.
+    day: bool,
+    spoken: String,
+}
+fn readout(left: u32, limit: u32, wait: Option<i64>) -> Readout {
+    let spoken = format!("{} of {} left today", thousands(left), thousands(limit));
+    match wait {
+        Some(wait) if left == 0 => Readout {
+            text: format!("0 left · resets in {}", soon(wait)),
+            day: false,
+            spoken: format!("{spoken}, resets in {}", ahead(wait)),
+        },
+        _ => Readout {
+            text: format!("{} of {} left", thousands(left), thousands(limit)),
+            day: true,
+            spoken,
+        },
+    }
+}
+
+/// The star beside the AI switch holds what is left of today's estimates, and
+/// says it in words once tapped. Turned off, it drains.
 #[component]
-fn Limits(app: App) -> impl IntoView {
-    let open = RwSignal::new(false);
-    let usage = Memo::new(move |_| {
-        app.session.with(|s| match s {
-            Session::SignedIn(me) if s.may_estimate() => Some(me.estimates.clone()),
-            _ => None,
-        })
+fn Star(app: App, ai: Memo<bool>, here: Signal<bool>) -> impl IntoView {
+    let asked = RwSignal::new(false);
+    let checking = RwSignal::new(false);
+    let left = Memo::new(move |_| left_today(app));
+    // Nobody has said no: without an answer the limit is unknown, not zero.
+    let unsure = Memo::new(move |_| app.session.with(Session::unsure));
+    let says = move || match left.get() {
+        Some((left, limit, wait)) => Some(readout(left, limit, wait)),
+        None if !unsure.get() => None,
+        None if checking.get() || app.session.with(|s| *s == Session::Unknown) => Some(Readout {
+            text: "Checking limit…".into(),
+            day: false,
+            spoken: "Checking limit…".into(),
+        }),
+        None => Some(Readout {
+            text: "Limit unknown".into(),
+            day: false,
+            spoken: "Limit unknown. Burnout can’t be reached.".into(),
+        }),
+    };
+    // The words stay while they glide shut.
+    let text = Memo::new(move |_| says().map(|r| (r.text, r.day)));
+    let spoken = Memo::new(move |_| says().map(|r| r.spoken));
+    let open = Memo::new(move |_| asked.get() && text.with(Option::is_some));
+    // Rounded, so that only a real change stirs it.
+    let height = Memo::new(move |_| match left.get() {
+        _ if !ai.get() => 0,
+        Some((left, limit, _)) => level(left, limit),
+        // Not known yet: do not look used up.
+        None => 1000,
     });
-    let shown = Memo::new(move |_| usage.with(Option::is_some));
-    let part = Memo::new(move |_| {
-        usage.with(|u| {
-            u.as_ref().map_or(0., |u| {
-                f64::from(allowance(u, app.clock.get()).0) / f64::from(u.limit.max(1))
+    let Active(front) = expect_context::<Active>();
+    let height = held(height, front);
+    let (slosh, twinkle) = (Flourish::new(3600), Flourish::new(600));
+    Effect::new(move |_| {
+        height.track();
+        slosh.play()
+    });
+    // A hidden tab starts its animations over when it comes back.
+    Effect::new(move |_| {
+        if !here.get() {
+            slosh.stop();
+            twinkle.stop()
+        }
+    });
+    let tap = move |ev: web_sys::MouseEvent| {
+        if text.with_untracked(Option::is_none) {
+            return app.push(Route::Estimates);
+        }
+        asked.update(|o| *o = !*o);
+        twinkle.play();
+        app.tap("tap");
+        if !asked.get_untracked() {
+            return;
+        }
+        // All of it in sight, however far the row was scrolled.
+        if let Some(row) = event_target::<web_sys::Element>(&ev)
+            .closest(".chips")
+            .ok()
+            .flatten()
+        {
+            row.set_scroll_left(0)
+        }
+        if left.with_untracked(Option::is_some) {
+            // The limit can change while the app is open.
+            account::refresh_limits(app)
+        } else if app.session.with_untracked(|s| *s == Session::Offline)
+            && !checking.get_untracked()
+        {
+            checking.set(true);
+            spawn_local(async move {
+                account::load(app).await;
+                checking.try_set(false);
             })
-        })
-    });
-    let text = Memo::new(move |_| {
-        usage.with(|u| {
-            let u = u.as_ref()?;
-            Some(match allowance(u, app.clock.get()) {
-                (0, Some(wait)) => format!("None left, resets in {}", ahead(wait)),
-                (left, _) => format!("{} of {} left today", thousands(left), thousands(u.limit)),
-            })
-        })
-    });
+        }
+    };
+    // As values, not literals: Leptos wraps fixed elements in a group, and a
+    // gradient does not look for its stops in there.
+    let (rim, core) = ("0", "1");
+    // Names inside an SVG are shared by the whole page.
+    let (shape, pour) = (format!("star-{}", id()), format!("pour-{}", id()));
+    let (within, filled) = (format!("url(#{shape})"), format!("url(#{pour})"));
     view! {
-        <Show when=move || shown.get()>
-            <button type="button" class="limits" aria-label=move || if open.get() { text.get() } else { Some("Daily estimates".into()) }
-                aria-expanded=move || open.get().to_string() on:click=move |_| {
-                    open.update(|o| *o = !*o);
-                    app.tap("tap");
-                    // The limit can change while the app is open.
-                    if open.get_untracked() { account::refresh_limits(app) }
-                }>
-                <svg class="left" viewBox="0 0 20 20" aria-hidden="true">
-                    <circle cx="10" cy="10" r="7.5"/>
-                    <circle class="done" cx="10" cy="10" r="7.5" pathLength="100" stroke-dasharray=move || format!("{:.1} 100", part.get() * 100.)/>
-                </svg>
-                {move || open.get().then(|| view! { <span>{text}</span> })}
-            </button>
-        </Show>
+        <button type="button" class="star" aria-label=move || spoken.get().filter(|_| open.get()).unwrap_or_else(|| "Daily estimates".into())
+            aria-expanded=move || open.get().to_string() on:click=tap>
+            <svg viewBox="0 0 24 24" aria-hidden="true" data-play=move || twinkle.name()>
+                <clipPath id=shape><path d=STAR/></clipPath>
+                <linearGradient id=pour gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="11">
+                    <stop class="light" offset=rim/><stop class="deep" offset=core/>
+                </linearGradient>
+                <path class="glass" d=STAR/>
+                <g clip-path=within>
+                    <g class="liquid" data-play=move || slosh.name() style:transform=move || format!("translateY({:.1}px)", surface(height.get()))>
+                        <path class="far" d=SWELL/><path class="near" d=SWELL fill=filled/>
+                    </g>
+                </g>
+                <path class="rim" d=STAR/>
+            </svg>
+            // Always there, so that it can glide open and shut.
+            <span class="say" class:open=move || open.get() aria-hidden=move || (!open.get()).to_string()><span><span>
+                <span class="words">{move || text.get().map(|(text, day)| view! { {text}{day.then(|| view! { <span class="wide">" today"</span> })} })}</span></span></span></span>
+        </button>
+    }
+}
+
+/// Foods to log again with one tap, by when or how often they were eaten.
+#[component]
+pub(super) fn Again(app: App, day: String) -> impl IntoView {
+    const MOST: usize = 50;
+    let often = app.meals.often;
+    let day = StoredValue::new(day);
+    let order = move |o: bool| {
+        if o != often.get_untracked() {
+            often.set(o);
+            app.tap("tap")
+        }
+    };
+    let add = move |food: &FoodEntry| {
+        let mut entry = blank(app, &day.get_value(), &food.name);
+        entry.nutrition = food.nutrition;
+        entry.items = food.items.clone();
+        entry.detail = food.detail.clone();
+        entry.source = food.source;
+        entry.edited = food.edited;
+        app.meals.land(entry.id.clone());
+        if app.change(|s| s.add_food(entry)) {
+            app.tap("success");
+            app.back();
+            backend::show_latest()
+        }
+    };
+    let (recent, frequent) = app.state.with_untracked(|s| {
+        let recent = s.recent_foods(MOST).into_iter();
+        let frequent = s.frequent_foods(MOST).into_iter();
+        (
+            recent
+                .map(|f| (f.clone(), untrack(|| day_name(app, &f.day))))
+                .collect::<Vec<_>>(),
+            frequent
+                .map(|(f, count)| (f.clone(), format!("{count} times")))
+                .collect::<Vec<_>>(),
+        )
+    });
+    // Both lists are always there, side by side, so the sheet has the height of
+    // the longer one and a tap halfway turns them around where they are.
+    let pane = move |mine: bool, foods: Vec<(FoodEntry, String)>| {
+        let aside = move || often.get() != mine;
+        let list = if foods.is_empty() {
+            view! {
+                <div class="empty">
+                    <h2>{if mine { "No favourites yet" } else { "Nothing logged yet" }}</h2>
+                    <p>"Foods you log more than once show up here."</p></div>
+            }
+            .into_any()
+        } else {
+            view! {
+                <div class="again rows">{foods.into_iter().map(|(food, when)| {
+                    let label = format!("Add {} again, {} kilocalories, {when}", food.name, food.nutrition.kcal);
+                    let (name, kcal) = (food.name.clone(), food.nutrition.kcal);
+                    view! {
+                        <button type="button" class="row" aria-label=label on:click=move |_| add(&food)>
+                            <span>{name}<small>{when}</small></span><span class="end tnum">{format!("{} kcal", thousands(kcal))}</span>{icon("plus")}</button>
+                    }
+                }).collect_view()}</div>
+            }
+            .into_any()
+        };
+        view! {
+            <div class="sheet-body" class:aside=aside style=("--side", if mine { "104%" } else { "-104%" })
+                inert=aside aria-hidden=move || aside().to_string()>{list}</div>
+        }
+    };
+    view! {
+        <SheetHead app title="Add again"/>
+        <div class="order">
+            {segments("Order", vec![(false, "Recent".into()), (true, "Most often".into())], move || often.get(), order)}
+        </div>
+        <div class="lists">{pane(false, recent)}{pane(true, frequent)}</div>
     }
 }
 
@@ -567,6 +966,9 @@ pub(super) fn Food(app: App) -> impl IntoView {
         })));
     };
     let is_today = move || day.get() == app.date.get();
+    // Unlike `Active`, this stays true under a sheet: only another tab hides
+    // the diary, and starts its animations over when it shows it again.
+    let here = Signal::derive(move || app.tab.get() == Tab::Food);
     let title = move || day_name(app, &day.get());
     let total = Memo::new(move |_| app.state.with(|s| s.food_totals(&day.get())));
     let Active(front) = expect_context::<Active>();
@@ -637,19 +1039,15 @@ pub(super) fn Food(app: App) -> impl IntoView {
             </Show>
             <For each=move || {
                     let day = day.get();
-                    app.state.with(|s| s.foods_on(&day).cloned().collect::<Vec<_>>())
-                } key=|f| format!("{f:?}") let:entry>
-                <Row app entry/>
-            </For>
-            <For each=move || {
-                    let day = day.get();
-                    app.meals.list.with(|l| l.iter().filter(|m| m.draft.entry.day == day).cloned().collect::<Vec<_>>())
-                } key=|m| (m.key.clone(), match &m.stage { Stage::Working => 0, Stage::Unclear(_) => 1, Stage::Failed(..) => 2 })
-                let:meal>
-                <Waiting app meal/>
+                    app.meals.list.with(|meals| app.state.with(|s| slots(s.foods_on(&day), meals, &day)))
+                } key=Slot::key let:slot>
+                {match slot {
+                    Slot::Logged(entry) => view! { <Row app entry here/> }.into_any(),
+                    Slot::Pending(meal) => view! { <Waiting app meal here/> }.into_any(),
+                }}
             </For>
         </div>
-        <Composer app day ai chosen/>
+        <Composer app day ai chosen here/>
     }
 }
 
@@ -681,7 +1079,7 @@ fn numbers(entry: &FoodEntry) -> (impl IntoView + use<>, impl IntoView + use<>) 
 }
 
 #[component]
-fn Row(app: App, entry: FoodEntry) -> impl IntoView {
+fn Row(app: App, entry: FoodEntry, here: Signal<bool>) -> impl IntoView {
     let spoken = spoken(&entry);
     let (energy, grams) = numbers(&entry);
     let name = entry.name.clone();
@@ -689,23 +1087,38 @@ fn Row(app: App, entry: FoodEntry) -> impl IntoView {
         .meals
         .landed
         .with_untracked(|id| id.as_ref() == Some(&entry.id));
-    let fresh = once(landed, 1200);
+    let fresh = arrival(landed, 1200, here);
+    let arriving = arrival(!landed, 400, here);
     let draft = Draft {
         entry,
         new: false,
         proposed_name: None,
     };
     view! {
-        <button class="row food" class:landed=landed class:fresh=fresh aria-label=spoken on:click=move |_| app.push(Route::Food(draft.clone()))>
+        <button class="row food" class:landed=landed class:fresh=fresh class:arriving=arriving aria-label=spoken on:click=move |_| app.push(Route::Food(draft.clone()))>
             <span class="what"><span class="name">{name}</span>{grams}</span>
             {energy}
-            {fresh.get_untracked().then(embers)}
+            {move || fresh.get().then(embers)}
         </button>
     }
 }
 
+fn copy_text(app: App, text: String, done: impl FnOnce() + 'static) {
+    spawn_local(async move {
+        match backend::copy(&text).await {
+            Ok(_) => {
+                app.success("Copied.");
+                done()
+            }
+            Err(_) => app.error("Couldn’t copy that. Select the text and copy it."),
+        }
+    })
+}
+
 #[component]
-fn Waiting(app: App, meal: Meal) -> impl IntoView {
+fn Waiting(app: App, meal: Meal, here: Signal<bool>) -> impl IntoView {
+    let arriving = arrival(true, 600, here);
+    let room = answer_room(&meal.text, &meal.detail);
     let key = StoredValue::new(meal.key.clone());
     let answer = RwSignal::new(String::new());
     let prepare: Prepare = StoredValue::new(Box::new(move || {
@@ -714,17 +1127,18 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
         if !text.trim().is_empty() {
             app.meals.list.update(|l| {
                 if let Some(m) = l.iter_mut().find(|m| m.key == key) {
-                    if !m.detail.is_empty() {
-                        m.detail.push_str(". ")
-                    }
-                    m.detail.push_str(text.trim());
-                    m.detail = m.detail.chars().take(1000).collect();
+                    m.detail = answered(&m.detail, &text)
                 }
             });
         }
-        key
+        Some(key)
     }));
-    let name = if meal.text.trim().is_empty() {
+    let words = joined(&meal.text, &meal.detail);
+    let conflict = matches!(meal.stage, Stage::Conflict { .. });
+    let name = if conflict {
+        // Exactly what there is to copy.
+        words.clone()
+    } else if meal.text.trim().is_empty() {
         "Photo of a meal".to_owned()
     } else {
         one_line(&meal.text)
@@ -743,7 +1157,7 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
     };
     let working = meal.stage == Stage::Working;
     let row = view! {
-        <div class="pending" class:open=!working aria-busy=working.to_string()>
+        <div class="pending" class:open=!working class:verbatim=conflict class:arriving=move || working && arriving.get() aria-busy=working.to_string()>
             {meal.photo.clone().map(|src| view! { <span class="shot"><img src=src alt=""/></span> })}
             <span>{name}</span>
             {if working {
@@ -759,7 +1173,7 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
             let slow = Memo::new(move |_| waited(app, meal.since) >= SLOW);
             view! {
                 <Show when=move || slow.get()>
-                    <div class="ask"><div class="acts">
+                    <div class="ask" class:arriving=arrival(true, 400, here)><div class="acts">
                         <button class="link" on:click=by_hand.clone()>"Enter it myself"</button>
                         <button class="link" on:click=move |_| app.meals.stop(&key.get_value(), app.state.with_untracked(|s| s.settings.food_mode == FoodMode::Estimate))>"Stop"</button>
                     </div></div>
@@ -767,25 +1181,31 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
             }.into_any()
         }
         Stage::Unclear(question) => view! {
-            <div class="ask">
+            <div class="ask" class:arriving=arriving data-meal=key.get_value()>
                 <p>{question.clone()}</p>
-                <form on:submit=move |ev| {
-                    ev.prevent_default();
-                    if !answer.with_untracked(|t| t.trim().is_empty()) {
-                        estimate(app, prepare);
-                    }
-                }>
-                    <input type="text" aria-label=question placeholder="Your answer" maxlength="300"
-                        on:input=move |ev| answer.set(event_target_value(&ev))/>
-                    <button class="icon send" aria-label="Send">{icon("up")}</button>
-                </form>
+                {if room > 0 {
+                    view! {
+                        <form on:submit=move |ev| {
+                            ev.prevent_default();
+                            if !answer.with_untracked(|t| t.trim().is_empty()) {
+                                estimate(app, prepare);
+                            }
+                        }>
+                            <input type="text" aria-label=question placeholder="Your answer" maxlength=room.to_string()
+                                on:input=move |ev| answer.set(event_target_value(&ev))/>
+                            <button class="icon send" aria-label="Send">{icon("up")}</button>
+                        </form>
+                    }.into_any()
+                } else {
+                    view! { <small>"There’s no room left for an answer, so enter this one yourself."</small> }.into_any()
+                }}
                 <div class="acts"><button class="link" on:click=by_hand>"Enter it myself"</button></div>
             </div>
         }.into_any(),
         Stage::Failed(message, code) => {
             let locked = code == api::ErrorCode::EntitlementRequired;
             view! {
-                <div class="ask" role="alert">
+                <div class="ask" class:arriving=arriving role="alert" data-meal=key.get_value()>
                     <p>{message}</p>
                     <div class="acts">
                         {(!locked).then(|| view! { <button class="link" on:click=move |_| estimate(app, prepare)>"Try again"</button> })}
@@ -796,14 +1216,19 @@ fn Waiting(app: App, meal: Meal) -> impl IntoView {
                 </div>
             }.into_any()
         }
+        Stage::Conflict { message } => view! {
+            <div class="ask" class:arriving=arriving role="alert" data-meal=key.get_value()>
+                <p>{message}</p>
+                <div class="acts"><button class="link" on:click=move |_| copy_text(app, words.clone(), || ())>"Copy your words"</button></div>
+            </div>
+        }.into_any(),
     };
     view! { {row}{rest} }
 }
 
-/// How much fits on the pad, counted as the text box does. Entered by hand, it
-/// is only the name.
+/// How much fits on the pad.
 fn most(ai: bool) -> usize {
-    if ai { 400 } else { 200 }
+    if ai { PAD } else { NAME }
 }
 
 /// The meal being written. Nothing leaves the phone until it is sent.
@@ -814,40 +1239,151 @@ struct Line {
     detailed: RwSignal<bool>,
     photo: RwSignal<Option<String>>,
     decoding: RwSignal<Option<String>>,
+    /// The draft on this device as this tab last read or wrote it.
+    kept: StoredValue<(String, String)>,
+}
+
+// Words that were not sent yet are kept on this device. A photo is too big for
+// that and lasts only until the app closes. Every browser tab shares the draft,
+// so a tab writes only what was changed in it, and follows the others until then.
+
+fn kept_draft() -> (String, String) {
+    backend::draft()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
 }
 
 impl Line {
     fn new() -> Self {
+        let (text, detail) = kept_draft();
         Self {
-            text: RwSignal::new(String::new()),
-            detail: RwSignal::new(String::new()),
-            detailed: RwSignal::new(false),
+            kept: StoredValue::new((text.clone(), detail.clone())),
+            detailed: RwSignal::new(!detail.is_empty()),
+            text: RwSignal::new(text),
+            detail: RwSignal::new(detail),
             photo: RwSignal::new(None),
             decoding: RwSignal::new(None),
         }
     }
 
+    fn words(self) -> (String, String) {
+        let words = (self.text.get_untracked(), self.detail.get_untracked());
+        if words.0.trim().is_empty() && words.1.trim().is_empty() {
+            Default::default()
+        } else {
+            words
+        }
+    }
+
+    /// False if this device has no room for it.
+    fn keep(self) -> bool {
+        let words = self.words();
+        self.kept.with_value(|k| *k == words) || self.write(words)
+    }
+
+    fn write(self, words: (String, String)) -> bool {
+        let json = if words == Default::default() {
+            String::new()
+        } else {
+            json!(words).to_string()
+        };
+        let done = backend::keep_draft(&json).is_ok();
+        if done {
+            self.kept.set_value(words);
+        }
+        done
+    }
+
+    /// Show a newer draft from another tab, unless this one has something of
+    /// its own: words that were not kept, a photo, or the caret in its words.
+    fn refresh(self) {
+        let next = kept_draft();
+        if self.kept.with_value(|k| *k == next) {
+            return;
+        }
+        let words = self.words();
+        let typing = || {
+            document().active_element().is_some_and(|el| {
+                el.matches(".composer textarea, .composer label input")
+                    .unwrap_or(false)
+            })
+        };
+        if self.kept.with_value(|k| *k != words)
+            || self.photo.with_untracked(Option::is_some)
+            || self.decoding.with_untracked(Option::is_some)
+            || (words != Default::default() && typing())
+        {
+            return;
+        }
+        self.show(next);
+    }
+
+    /// The draft that is on this device now.
+    fn show(self, next: (String, String)) {
+        self.kept.set_value(next.clone());
+        self.detailed.set(!next.1.is_empty());
+        self.text.set(next.0);
+        self.detail.set(next.1);
+    }
+
+    /// Also takes away what another tab may have kept.
     fn clear(self) {
         self.text.set(String::new());
         self.detail.set(String::new());
         self.detailed.set(false);
         self.decoding.set(None);
         self.photo.set(None);
+        self.write(Default::default());
     }
 
     fn blank(self) -> bool {
-        self.text.with_untracked(|t| t.trim().is_empty())
-            && self.detail.with_untracked(|t| t.trim().is_empty())
-            && self.photo.with_untracked(Option::is_none)
-            && self.decoding.with_untracked(Option::is_none)
+        self.text.with(|t| t.trim().is_empty())
+            && self.detail.with(|t| t.trim().is_empty())
+            && self.photo.with(Option::is_none)
+            && self.decoding.with(Option::is_none)
     }
 
-    fn enqueue(self, app: App, day: &str) -> String {
+    fn sending(self, day: String) -> Sending {
+        Sending {
+            day,
+            text: self.text.get_untracked(),
+            detail: self.detail.get_untracked(),
+            photo: self.photo.get_untracked(),
+        }
+    }
+
+    /// Take away what was sent and nothing else. Another tab may have written a
+    /// newer draft since, whether this one shows it already or not.
+    fn sent(self, meal: &Sending) {
+        if self.sending(meal.day.clone()) != *meal {
+            return;
+        }
+        let next = kept_draft();
+        if self.kept.with_value(|k| *k == next) || next == self.words() {
+            return self.clear();
+        }
+        self.decoding.set(None);
+        self.photo.set(None);
+        self.show(next);
+    }
+}
+
+/// A meal exactly as it was when someone pressed send. The pad can change while
+/// they are still being asked for permission.
+#[derive(Clone, PartialEq)]
+struct Sending {
+    day: String,
+    text: String,
+    detail: String,
+    photo: Option<String>,
+}
+impl Sending {
+    fn enqueue(&self, app: App) -> String {
         let key = id();
-        let text = self.text.get_untracked().trim().to_owned();
+        let text = self.text.trim().to_owned();
         // Counts the waiting meals, so it cannot run while the list is open.
         let draft = Draft {
-            entry: blank(app, day, &text),
+            entry: blank(app, &self.day, &text),
             new: true,
             proposed_name: None,
         };
@@ -856,8 +1392,8 @@ impl Line {
                 key: key.clone(),
                 draft,
                 text,
-                detail: self.detail.get_untracked().trim().to_owned(),
-                photo: self.photo.get_untracked(),
+                detail: self.detail.trim().to_owned(),
+                photo: self.photo.clone(),
                 stage: Stage::Working,
                 since: now(),
             })
@@ -867,7 +1403,13 @@ impl Line {
 }
 
 #[component]
-fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl IntoView {
+fn Composer(
+    app: App,
+    day: Memo<String>,
+    ai: Memo<bool>,
+    chosen: Chosen,
+    here: Signal<bool>,
+) -> impl IntoView {
     let line = app.meals.pad;
     let Line {
         text,
@@ -875,22 +1417,34 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
         detailed,
         photo,
         decoding,
+        kept: _,
     } = line;
+    line.refresh();
     // Android offers the camera only to an input that asks for it.
     let choosing = RwSignal::new(false);
     // The open pad has room to show how it can be filled.
     let writing = RwSignal::new(false);
+    // Put away until someone comes back to the pad: a draft is a single bar.
+    let resting = RwSignal::new(true);
+    let more = Memo::new(move |_| detailed.get() && ai.get() && !resting.get());
     let field = NodeRef::<leptos::html::Textarea>::new();
+    let snap = NodeRef::<leptos::html::Button>::new();
+    let to_snap = move |()| {
+        if let Some(el) = snap.get_untracked() {
+            let _ = el.focus();
+        }
+    };
     let located = Memo::new(move |_| app.state.with(|s| s.settings.share_location));
     let ready = move || {
         decoding.with(Option::is_none)
             && (!text.with(|t| t.trim().is_empty()) || (ai.get() && photo.with(Option::is_some)))
     };
-    let next = move || {
-        line.clear();
+    let next = move |meal: &Sending| {
+        line.sent(meal);
         choosing.set(false);
         if let Some(el) = field.get_untracked() {
-            el.set_value("");
+            // Empty, unless another tab has written something newer.
+            el.set_value(&text.get_untracked());
             let _ = el.remove_attribute("style");
             // The pad folds away, so the meal and the totals are in sight.
             let _ = el.blur();
@@ -909,30 +1463,41 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
         },
         false,
     );
+    // Permission can take a while, so nothing is read from the pad after it.
+    let sending = StoredValue::new(None::<Sending>);
     let prepare: Prepare = StoredValue::new(Box::new(move || {
-        let key = line.enqueue(app, &day.get_untracked());
-        next();
+        let meal = sending.try_update_value(Option::take).flatten()?;
+        let key = meal.enqueue(app);
+        next(&meal);
         app.tap("tap");
-        key
+        Some(key)
     }));
     let send = move || {
         if !untrack(ready) {
             return;
         }
-        // Written for an estimate, then entered by hand: a name is shorter.
-        if text.with_untracked(|t| t.encode_utf16().count()) > most(ai.get_untracked()) {
+        // Written for an estimate, then entered by hand: a name is shorter. A
+        // draft brought back to a pad in use can be longer than either.
+        let long = text.with_untracked(|t| units(t)) > most(ai.get_untracked());
+        if long && !ai.get_untracked() {
             return app.error("Shorten this to 200 characters to use it as a name.");
         }
+        let all = text.with_untracked(|t| detail.with_untracked(|d| units(&joined(t, d))));
+        if long || (ai.get_untracked() && all > WORDS) {
+            return app.error("This is too long for one meal. Shorten it or send it in two parts.");
+        }
+        let meal = line.sending(day.get_untracked());
         if ai.get_untracked() {
+            sending.set_value(Some(meal));
             estimate(app, prepare);
         } else {
-            let entry = blank(app, &day.get_untracked(), &text.get_untracked());
+            let entry = blank(app, &meal.day, &meal.text);
             app.push(Route::Food(Draft {
                 entry,
                 new: true,
                 proposed_name: None,
             }));
-            next();
+            next(&meal);
         }
     };
     let choose = move |ev: web_sys::Event| {
@@ -964,10 +1529,120 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
             }
         });
     };
-    let recents = Memo::new(move |_| {
-        app.state
-            .with(|s| s.recent_foods(10).into_iter().cloned().collect::<Vec<_>>())
+    // Stays in sight until its row has folded away.
+    let shown = RwSignal::new(None::<String>);
+    Effect::new(move |_| match photo.get() {
+        Some(src) => shown.set(Some(src)),
+        None => set_timeout(
+            move || {
+                if photo.try_with_untracked(Option::is_none) == Some(true) {
+                    shown.set(None)
+                }
+            },
+            Duration::from_millis(settle().into()),
+        ),
     });
+    let logged = Memo::new(move |_| app.state.with(|s| !s.foods.is_empty()));
+    // Said once, not at every letter.
+    let warned = StoredValue::new(false);
+    // What was there when this screen opened is not a change.
+    Effect::watch(
+        move || (text.track(), detail.track()),
+        move |_, _, _| {
+            let lost = !line.keep();
+            if lost && !warned.get_value() {
+                app.error(
+                    "Couldn’t keep this draft on your device. Send it before you close Burnout.",
+                )
+            }
+            warned.set_value(lost)
+        },
+        false,
+    );
+    // The pad folds when someone taps elsewhere, presses Escape or leaves the
+    // tab. iOS keeps the focus then. With nothing written there is nothing left
+    // to see, otherwise the words stay as a draft.
+    let whole = NodeRef::<leptos::html::Div>::new();
+    let fold = move || {
+        if let Some(el) = document()
+            .active_element()
+            .filter(|el| whole.get_untracked().is_some_and(|w| w.contains(Some(el))))
+            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            let _ = el.blur();
+        }
+        writing.set(false);
+        choosing.set(false);
+        resting.set(true);
+        if detail.with_untracked(|t| t.trim().is_empty()) {
+            detailed.set(false);
+        }
+    };
+    let outside = window_event_listener(leptos::ev::click, move |ev| {
+        let target = ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+        // A control that has just replaced itself is no longer on the page.
+        let gone = target.as_ref().is_some_and(|t| !t.is_connected());
+        if !gone
+            && whole
+                .get_untracked()
+                .is_some_and(|el| !el.contains(target.as_ref()))
+        {
+            fold()
+        }
+    });
+    on_cleanup(move || outside.remove());
+    // Android hides the keyboard without leaving the field.
+    let hidden = window_event_listener_untyped("keyboardhidden", move |_| fold());
+    on_cleanup(move || hidden.remove());
+    let Active(front) = expect_context::<Active>();
+    Effect::new(move |_| {
+        if front.get() {
+            line.refresh()
+        } else {
+            untrack(fold)
+        }
+    });
+    let drafted = Memo::new(move |_| {
+        !writing.get()
+            && (!text.with(|t| t.trim().is_empty()) || !detail.with(|t| t.trim().is_empty()))
+    });
+    let also =
+        move || drafted.get() && resting.get() && ai.get() && detail.with(|t| !t.trim().is_empty());
+    // A draft shows its first line, wherever the caret was.
+    Effect::new(move |_| {
+        if let Some(el) = field.get_untracked().filter(|_| drafted.get()) {
+            el.set_scroll_top(0);
+        }
+    });
+    let discarded = StoredValue::new(None::<(String, String, Option<String>)>);
+    // Belongs to the composer: the notice outlives whatever offered it.
+    let restore = Callback::new(move |()| {
+        let Some((words, more, picture)) = discarded.try_update_value(Option::take).flatten()
+        else {
+            return;
+        };
+        // Words written in the meantime stay, below the old ones.
+        let join = |old: String, new: String| match (old.is_empty(), new.trim().is_empty()) {
+            (_, true) => old,
+            (true, _) => new,
+            _ => format!("{old}\n{new}"),
+        };
+        text.update(|t| *t = join(words, std::mem::take(t)));
+        detail.update(|t| *t = join(more, std::mem::take(t)).replace('\n', ". "));
+        detailed.set(detail.with_untracked(|t| !t.is_empty()));
+        if ai.get_untracked() && photo.with_untracked(Option::is_none) {
+            photo.set(picture);
+        }
+    });
+    let discard = move |_| {
+        discarded.set_value(Some((
+            text.get_untracked(),
+            detail.get_untracked(),
+            photo.get_untracked(),
+        )));
+        line.clear();
+        app.offer("Draft discarded.", "Undo", restore);
+    };
     // Typing stops without a word once the pad is full, so say so in time.
     let room = move || {
         let left = most(ai.get()).saturating_sub(text.with(|t| t.encode_utf16().count()));
@@ -975,12 +1650,25 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
     };
     let full = move || {
         ai.get()
-            && (detailed.get()
+            && (more.get()
                 || choosing.get()
                 || photo.with(Option::is_some)
                 || decoding.with(Option::is_some))
     };
-    let blank_line = move || text.with(|t| t.trim().is_empty());
+    // Ready to go, the arrow springs up. Once, not on every visit.
+    let launch = Flourish::new(320);
+    Effect::new(move |before: Option<bool>| {
+        let now = ready();
+        if now && before == Some(false) {
+            launch.play()
+        }
+        now
+    });
+    Effect::new(move |_| {
+        if !here.get() {
+            launch.stop()
+        }
+    });
     let toggle = move |_| {
         if ai.get_untracked() {
             app.preferences(|s| s.food_mode = FoodMode::Manual)
@@ -991,78 +1679,65 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
         }
     };
     view! {
-        <div class="composer" class:journal=move || ai.get() class:full=full>
+        <div node_ref=whole class="composer" class:journal=move || ai.get() class:full=full
+            on:keydown=move |ev| if ev.key() == "Escape" && !ev.is_composing() { fold() }>
             <div class="chips" role="group" aria-label="Shortcuts">
-                // The switch says which mode this is. Its limit only matters while on.
+                // The switch says which mode this is, the star how much is left.
                 <div class="ai" class:on=move || ai.get()>
+                    <Star app ai here/>
                     <button type="button" role="switch" aria-label="AI estimates" aria-checked=move || ai.get().to_string() on:click=toggle>
-                        {icon("spark")}"AI"<i class="toggle" aria-hidden="true"></i></button>
-                    <Show when=move || ai.get()><Limits app/></Show>
+                        "AI"<i class="toggle" aria-hidden="true"></i></button>
                 </div>
                 <button type="button" class="day" on:click=move |_| app.push(Route::PickDay(chosen))>
                     {icon("calendar")}{move || day_name(app, &day.get())}</button>
+                <Show when=move || logged.get()>
+                    <button type="button" on:click=move |_| app.push(Route::Again(day.get_untracked()))>{icon("clock")}"Add again"</button>
+                </Show>
                 <Show when=move || ai.get()>
                     <button type="button" aria-label="Use my location" aria-pressed=move || located.get().to_string()
                         on:click=move |_| toggle_location(app)>{icon("pin")}"Location"</button>
                 </Show>
                 <Show when=move || ai.get() && ready() && !detailed.get()>
-                    <button type="button" on:click=move |_| detailed.set(true)>"Add more detail"</button>
-                </Show>
-                <Show when=blank_line>
-                    <For each=move || recents.get() key=|f| format!("{f:?}") let:food>
-                        {
-                            let label = format!("Add {} again, {} kilocalories", food.name, food.nutrition.kcal);
-                            let name = food.name.clone();
-                            view! {
-                                <button type="button" aria-label=label on:click=move |_| {
-                                    let mut entry = blank(app, &day.get_untracked(), &food.name);
-                                    entry.nutrition = food.nutrition;
-                                    entry.items = food.items.clone();
-                                    entry.detail = food.detail.clone();
-                                    entry.source = food.source;
-                                    entry.edited = food.edited;
-                                    app.meals.land(entry.id.clone());
-                                    if app.change(|s| s.add_food(entry)) {
-                                        app.tap("success");
-                                        backend::show_latest()
-                                    }
-                                }>{name}</button>
-                            }
-                        }
-                    </For>
+                    <button type="button" on:click=move |_| { resting.set(false); detailed.set(true) }>"Add more detail"</button>
                 </Show>
             </div>
-            <Show when=move || decoding.with(Option::is_some)>
-                <div class="extra"><span class="shot blank"></span><small role="status">"Preparing photo…"</small></div>
-            </Show>
-            <Show when=move || photo.with(Option::is_some)>
-                <div class="extra">
-                    <img alt="Your photo" src=move || photo.get().unwrap_or_default()/>
-                    <span class="quiet" style="flex:1">"Add a few words if the photo can’t show it."</span>
-                    <button type="button" class="icon" aria-label="Remove photo" on:click=move |_| photo.set(None)>{icon("close")}</button>
-                </div>
-            </Show>
-            <Show when=move || choosing.get() && ai.get()>
+            <Reveal open=Signal::derive(move || decoding.with(Option::is_some) || photo.with(Option::is_some)) after=Callback::new(to_snap)>
+                {move || if decoding.with(Option::is_some) {
+                    view! { <div class="extra"><span class="shot blank"></span><small role="status">"Preparing photo…"</small></div> }.into_any()
+                } else {
+                    shown.get().map(|src| view! {
+                        <div class="extra">
+                            <img alt="Your photo" src=src/>
+                            <span class="quiet" style="flex:1">"Add a few words if the photo can’t show it."</span>
+                            <button type="button" class="icon" aria-label="Remove photo" on:click=move |_| photo.set(None)>{icon("close")}</button>
+                        </div>
+                    }).into_any()
+                }}
+            </Reveal>
+            <Reveal open=Signal::derive(move || choosing.get() && ai.get()) after=Callback::new(to_snap)>
                 <div class="extra">
                     <label class="btn soft file">"Take photo"<input type="file" accept="image/*" capture="environment" aria-label="Take photo" on:change=choose/></label>
                     <label class="btn soft file">"Choose photo"<input type="file" accept="image/*" aria-label="Choose photo" on:change=choose/></label>
                 </div>
-            </Show>
-            <form novalidate on:submit=move |ev| { ev.prevent_default(); send() }>
+            </Reveal>
+            <form novalidate class:drafted=move || drafted.get() class:detailed=also on:submit=move |ev| { ev.prevent_default(); send() }>
+                <button type="button" class="draft" aria-label="Discard draft" inert=move || !drafted.get() on:click=discard>"Draft"{icon("close")}</button>
+                // Put away with the words, so it is not forgotten.
+                <small class="also" aria-hidden=move || (!also()).to_string()><span class="heard">"More detail: "</span>{detail}</small>
                 <Show when=move || ai.get()>
-                    <button type="button" class="icon snap" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()
+                    <button node_ref=snap type="button" class="icon snap" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()
                         on:click=move |_| choosing.update(|c| *c = !*c)>{icon("camera")}</button>
                 </Show>
                 <textarea node_ref=field rows="1" maxlength=move || most(ai.get()).to_string() enterkeyhint=move || if ai.get() { "enter" } else { "next" }
                     aria-label="What did you eat?" placeholder=move || if ai.get() && writing.get() { "What did you eat?\n2 eggs on toast\nFlat white with oat milk" } else if ai.get() { "What did you eat?" } else { "Name of the food" }
-                    on:focus=move |_| writing.set(true) on:blur=move |_| writing.set(false)
+                    on:focus=move |_| { writing.set(true); resting.set(false) } on:blur=move |_| writing.set(false)
                     prop:value=move || text.get()
                     on:input=move |ev| text.set(event_target_value(&ev))
                     on:keydown=move |ev| if ev.key() == "Enter" && !ev.is_composing() && (ev.meta_key() || ev.ctrl_key() || !(ai.get() || ev.shift_key())) {
                         ev.prevent_default();
                         send()
                     }></textarea>
-                <button class="icon send" aria-label=move || if ai.get() { "Estimate" } else { "Next" } disabled=move || !ready()>{icon("up")}</button>
+                <button class="icon send" class:launch=move || launch.name().is_some() aria-label=move || if ai.get() { "Estimate" } else { "Next" } disabled=move || !ready()>{icon("up")}</button>
                 {move || room().map(|n| view! { <small class="room tnum" aria-hidden="true">{format!("{n} left")}</small> })}
                 // Said aloud twice on the way, not at every letter.
                 <span class="heard" role="status">{move || match room() {
@@ -1072,12 +1747,12 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
                     Some(_) => "60 characters left",
                 }}</span>
             </form>
-            <Show when=move || detailed.get() && ai.get()>
-                <label class="field gap-3"><span>"More detail"</span><input type="text" maxlength="600"
+            <Reveal open=more>
+                <label class="field"><span>"More detail"</span><input type="text" maxlength=MORE.to_string()
                     placeholder="Brand, portion, how it was cooked" prop:value=move || detail.get()
                     on:input=move |ev| detail.set(event_target_value(&ev))
                     on:keydown=move |ev| if ev.key() == "Enter" && !ev.is_composing() { ev.prevent_default(); send() }/></label>
-            </Show>
+            </Reveal>
         </div>
     }
 }
@@ -1149,7 +1824,7 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
         };
         ((read(protein) * 4 + read(carbs) * 4 + read(fat) * 9 + 500) / 1000) as u32
     };
-    let original = StoredValue::new(entry.clone());
+    let original_entry = StoredValue::new(entry.clone());
     let read = move || -> Result<Nutrition, String> {
         let bad = |what: &str| format!("Check the {what}.");
         let energy = match milli(&kcal.get_untracked(), MAX_KCAL * 1000) {
@@ -1175,12 +1850,20 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
         next.validate()?;
         Ok(next)
     };
-    app.guard_form(move || {
-        name.with_untracked(|v| original.with_value(|e| v.trim() != e.name.trim()))
+    let rewritten = RwSignal::new(false);
+    let rewriting = RwSignal::new(false);
+    // The name or numbers differ from the entry.
+    let touched = move || {
+        name.with_untracked(|v| original_entry.with_value(|e| v.trim() != e.name.trim()))
             || read().ok() != Some(n)
-    });
+    };
+    app.guard_form(move || touched() || rewritten.get_untracked());
     let save = move || {
-        let mut e = original.get_value();
+        // Return in a field must not save over words that are being changed.
+        if rewriting.get_untracked() {
+            return;
+        }
+        let mut e = original_entry.get_value();
         let title = name.get_untracked();
         if title.trim().is_empty() {
             return problem.set("Give this food a name.".into());
@@ -1212,7 +1895,7 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
         }
     };
     let delete = move |_| {
-        let key = original.with_value(|e| e.id.clone());
+        let key = original_entry.with_value(|e| e.id.clone());
         let mut gone = None;
         app.change(|s| {
             gone = s.delete_food(&key);
@@ -1252,6 +1935,150 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
     let skip = Signal::derive(|| "–".to_owned());
     let items = entry.items.clone();
     let estimated = entry.source == FoodSource::Estimate;
+    let Wording {
+        words: written,
+        known,
+        rest: assumed,
+        mixed,
+    } = original(&entry.name, &entry.detail);
+    let pictured = assumed.starts_with(PHOTO);
+    let written = StoredValue::new(written);
+    let words = RwSignal::new(written.get_value());
+    // As much as the pad and its detail hold together, or what is there already.
+    let most = (PAD + 1 + MORE).max(written.with_value(|w| units(w)));
+    // An entry from an earlier version can hold a little more than fits now.
+    let excess = move || words.with(|w| units(w.trim())).saturating_sub(WORDS);
+    let guard = expect_context::<burnout_anim_ui::BackGuard>();
+    let retyped = NodeRef::<leptos::html::Textarea>::new();
+    let [rewrite_button, again_button, return_button, rescue_button] =
+        [(); 4].map(|()| NodeRef::<leptos::html::Button>::new());
+    // By the next frame it is in sight, since nothing folded takes the focus.
+    let focus = |to: NodeRef<leptos::html::Button>| {
+        request_animation_frame(move || {
+            if let Some(el) = to.try_get_untracked().flatten() {
+                let _ = el.focus();
+            }
+        })
+    };
+    // Why the words cannot be sent from here any more, once someone tried.
+    let outdated = RwSignal::new(None::<&'static str>);
+    // A sync can change the entry underneath this sheet. Its new numbers were
+    // never seen here, so nothing is sent that would replace them.
+    let moved_on = move || {
+        let why = app.state.with_untracked(|s| {
+            original_entry.with_value(|e| match s.foods.iter().find(|f| f.id == e.id) {
+                None => Some(DELETED_ELSEWHERE),
+                Some(now) => (now != e).then_some(CHANGED_ELSEWHERE),
+            })
+        });
+        if why.is_some() {
+            outdated.set(why);
+            focus(rescue_button)
+        }
+        why.is_some()
+    };
+    let redo: Prepare = StoredValue::new(Box::new(move || {
+        if moved_on() {
+            return None;
+        }
+        let key = id();
+        // What was on screen here, so that a change that arrives while the
+        // estimate is on its way is noticed as well.
+        let entry = original_entry.get_value();
+        app.meals.list.update(|l| {
+            l.push(Meal {
+                key: key.clone(),
+                draft: Draft {
+                    entry,
+                    new: false,
+                    proposed_name: None,
+                },
+                text: words.get_untracked().trim().to_owned(),
+                detail: String::new(),
+                photo: None,
+                stage: Stage::Working,
+                since: now(),
+            })
+        });
+        // This sheet closes by itself, even from under the consent sheet.
+        guard.set(None);
+        app.back();
+        app.tap("tap");
+        Some(key)
+    }));
+    let copied = RwSignal::new(false);
+    let fresh = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
+    let copy = move |text: String| {
+        copy_text(app, text, move || {
+            // The sheet may have closed in the meantime.
+            copied.try_set(true);
+            fresh.try_set_value(Some(gloo_timers::callback::Timeout::new(1500, move || {
+                copied.try_set(false);
+            })));
+        })
+    };
+    let cost = move || match (excess(), left_today(app)) {
+        (1.., _) => format!("Shorten this by {} first.", quantity(excess(), "character")),
+        (_, Some((0, _, Some(wait)))) => format!("None left today. Resets in {}.", ahead(wait)),
+        (_, Some((left, ..))) => {
+            format!("Uses 1 of the {} you have left today.", thousands(left))
+        }
+        _ => "Counts toward your daily limit.".into(),
+    };
+    let blocked = move || {
+        matches!(left_today(app), Some((0, ..)))
+            || words.with(|w| w.trim().is_empty())
+            || excess() > 0
+    };
+    let focus_words = move || {
+        request_animation_frame(move || {
+            if let Some(el) = retyped.try_get_untracked().flatten() {
+                let _ = el.focus();
+                let end = units(&el.value()) as u32;
+                let _ = el.set_selection_range(end, end);
+            }
+        })
+    };
+    let rewrite = move |_| {
+        rewriting.set(true);
+        focus_words();
+    };
+    // Only the words go back. A name or number changed by hand stays.
+    let cancel = move |_| {
+        words.set(written.get_value());
+        rewritten.set(false);
+        rewriting.set(false);
+        focus(rewrite_button);
+    };
+    // A new estimate replaces what was changed by hand, so ask before it does.
+    let asking = RwSignal::new(false);
+    let go_back = move |_| {
+        asking.set(false);
+        // Words can be cleared and the last estimate used while it asks. A
+        // button that is off cannot take the focus.
+        if untrack(blocked) {
+            focus_words()
+        } else {
+            focus(again_button)
+        }
+    };
+    let again = move |_| {
+        if moved_on() {
+            return;
+        }
+        if touched() {
+            asking.set(true);
+            focus(return_button)
+        } else {
+            estimate(app, redo)
+        }
+    };
+    let more = NodeRef::<leptos::html::Div>::new();
+    let to_more = move |()| {
+        if let Some(el) = more.get_untracked() {
+            let _ = el.focus();
+        }
+    };
     view! {
         <SheetHead app title=if new { "Add food" } else { "Edit food" }/>
         <div class="sheet-body">
@@ -1265,26 +2092,86 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
                 <div class="pair three">
                     {number("Protein", "g", protein, none)}{number("Carbs", "g", carbs, none)}{number("Fat", "g", fat, none)}
                 </div>
-                <Show when=move || extra.get() fallback=move || view! {
-                    <button type="button" class="link" style="justify-self:start;padding:0 4px" on:click=move |_| extra.set(true)>"Fibre, sugar, salt…"</button>
-                }>
-                    <div class="pair">
-                        {number("Fibre", "g", fibre, skip)}{number("Sugar", "g", sugar, skip)}
-                        {number("Saturated fat", "g", sat, skip)}{number("Sodium", "mg", sodium, skip)}
-                    </div>
-                </Show>
+                // One takes the place of the other, without a gap for both.
+                <div>
+                    <Reveal open=Signal::derive(move || !extra.get()) after=Callback::new(to_more)>
+                        <button type="button" class="link" style="padding:0 4px" on:click=move |_| extra.set(true)>"Fibre, sugar, salt…"</button>
+                    </Reveal>
+                    <Reveal open=extra>
+                        <div node_ref=more class="pair" role="group" aria-label="Fibre, sugar, salt" tabindex="-1">
+                            {number("Fibre", "g", fibre, skip)}{number("Sugar", "g", sugar, skip)}
+                            {number("Saturated fat", "g", sat, skip)}{number("Sodium", "mg", sodium, skip)}
+                        </div>
+                    </Reveal>
+                </div>
                 {(estimated && !items.is_empty()).then(|| view! {
                     <div class="parts"><h2 class="label gap-1">"What the estimate counted"</h2>
                         {items.iter().map(|i| view! {
                             <div><span>{i.name.clone()}<small>{format!("  {}", i.amount)}</small></span>
                                 <b class="tnum">{thousands(i.nutrition.kcal)}</b></div>
                         }).collect_view()}
-                        {(!entry.detail.is_empty()).then(|| view! { <p class="quiet gap-3" style="white-space:pre-line">{entry.detail.clone()}</p> })}
+                        {(!assumed.is_empty()).then(|| view! { <p class="quiet gap-3" style="white-space:pre-line">{assumed.clone()}</p> })}
+                    </div>
+                })}
+                {(estimated && !new).then(|| view! {
+                    <div class="wrote"><h2 class="label gap-1">{if known { "What you wrote" } else { "Description" }}</h2>
+                        <Reveal open=Signal::derive(move || !rewriting.get())>
+                            <p>{written.get_value()}</p>
+                            {mixed.then(|| view! { <small class="mixed">{MIXED}</small> })}
+                            <span class="acts">
+                                // Both words share one place, so nothing beside them moves.
+                                <button type="button" class="link morph" class:done=move || copied.get()
+                                    aria-label=move || if copied.get() { "Copied" } else { "Copy" } on:click=move |_| copy(written.get_value())>
+                                    <span>{icon("copy")}"Copy"</span><span>{icon("check")}"Copied"</span></button>
+                                {app.session.with_untracked(Session::may_estimate).then(|| view! {
+                                    <button node_ref=rewrite_button type="button" class="link" on:click=rewrite>{icon("edit")}"Edit and estimate again"</button>
+                                })}
+                            </span>
+                        </Reveal>
+                        <Reveal open=rewriting>
+                            <div class="redo">
+                                <textarea node_ref=retyped rows="3" maxlength=most.to_string() aria-label="What to estimate" prop:value=move || words.get()
+                                    on:input=move |ev| {
+                                        words.set(event_target_value(&ev));
+                                        rewritten.set(words.with_untracked(|w| written.with_value(|o| w != o)));
+                                    }></textarea>
+                                {mixed.then(|| view! { <small>{MIXED}</small> })}
+                                {pictured.then(|| view! { <small>"The photo wasn’t kept, so say what was in it."</small> })}
+                                // One takes the place of the other here too.
+                                <div>
+                                    <Reveal open=Signal::derive(move || !asking.get() && outdated.with(Option::is_none))><div class="choice">
+                                        <div class="duo">
+                                            <button type="button" class="btn soft" on:click=cancel>"Cancel"</button>
+                                            <button node_ref=again_button type="button" class="btn warm" disabled=blocked on:click=again>"Estimate again"</button>
+                                        </div>
+                                        <small>{cost}" It replaces the numbers above."</small>
+                                    </div></Reveal>
+                                    <Reveal open=Signal::derive(move || asking.get() && outdated.with(Option::is_none))><div class="choice" role="group" aria-labelledby="replace-question">
+                                        <p id="replace-question">"You also changed the name or numbers by hand. A new estimate replaces those changes."</p>
+                                        <div class="duo">
+                                            <button node_ref=return_button type="button" class="btn soft" aria-describedby="replace-question"
+                                                on:click=go_back>"Go back"</button>
+                                            <button type="button" class="btn warm" disabled=blocked on:click=move |_| estimate(app, redo)>"Replace and estimate"</button>
+                                        </div>
+                                    </div></Reveal>
+                                    <Reveal open=Signal::derive(move || outdated.with(Option::is_some))><div class="choice" role="group" aria-labelledby="outdated">
+                                        <p id="outdated">{move || outdated.get()}</p>
+                                        <div class="duo">
+                                            <button node_ref=rescue_button type="button" class="btn warm" aria-describedby="outdated"
+                                                on:click=move |_| copy(words.get_untracked())>"Copy your words"</button>
+                                        </div>
+                                    </div></Reveal>
+                                </div>
+                            </div>
+                        </Reveal>
                     </div>
                 })}
                 <p class="problem" role="alert">{move || problem.get()}</p>
-                <button class="btn">{if new { "Add to diary" } else { "Save" }}</button>
-                {(!new).then(|| view! { <button type="button" class="quiet-btn" on:click=delete>"Delete"</button> })}
+                // Put away while the words are being changed: saving would drop them.
+                <Reveal open=Signal::derive(move || !rewriting.get())><div class="commit">
+                    <button class="btn">{if new { "Add to diary" } else { "Save" }}</button>
+                    {(!new).then(|| view! { <button type="button" class="quiet-btn" on:click=delete>"Delete"</button> })}
+                </div></Reveal>
             </form>
         </div>
     }
@@ -1473,70 +2360,365 @@ mod tests {
     }
 
     #[test]
-    fn shortened_names_keep_the_original_words() {
+    fn names_are_never_longer_than_what_was_written() {
+        let name = |typed: &str, short: &str| short_name(typed, "", false, short);
         let long = " a chicken burrito bowl from Chipotle with rice and beans ";
+        assert_eq!(name(long, "Chipotle chicken bowl"), "Chipotle chicken bowl");
+        assert_eq!(name("", "Chicken wrap"), "Chicken wrap");
+        assert_eq!(name("Tea", " "), "Tea");
+        assert_eq!(name(&"é".repeat(400), "").chars().count(), 200);
+        // A pad has lines, a name does not.
+        assert_eq!(name("2 eggs\n\n toast, \ntea", ""), "2 eggs, toast, tea");
+        assert_eq!(name("eggs\ntoast", "Eggs\nToast"), "Eggs, Toast");
+        // Answers count as written.
         assert_eq!(
-            wording(long, "", false, "Chipotle chicken bowl"),
-            (
-                "Chipotle chicken bowl".into(),
-                Some(format!("You wrote: {}", long.trim()))
-            )
+            name("2 eggs n toast", "2 eggs and buttered toast"),
+            "2 eggs n toast"
         );
         assert_eq!(
-            wording("big mac", "", false, "Big Mac"),
-            ("Big Mac".into(), None)
-        );
-        assert_eq!(
-            wording("", "", false, "Chicken wrap"),
-            ("Chicken wrap".into(), None)
-        );
-        assert_eq!(wording("Tea", "", false, " "), ("Tea".into(), None));
-        assert_eq!(
-            wording(&"é".repeat(400), "", false, "").0.chars().count(),
-            200
-        );
-        // A pad has lines, a name does not. Joining them changes no words.
-        assert_eq!(
-            wording("2 eggs\n\n toast, \ntea", "", false, "2 eggs, toast, tea"),
-            ("2 eggs, toast, tea".into(), None)
-        );
-        assert_eq!(
-            wording(
-                "2 eggs\ntoast\nlarge flat white",
-                "",
-                false,
-                "2 eggs, toast"
-            ),
-            (
-                "2 eggs, toast".into(),
-                Some("You wrote: 2 eggs\ntoast\nlarge flat white".into())
-            )
-        );
-        assert_eq!(
-            wording("eggs\ntoast", "", false, "Eggs\nToast").0,
-            "Eggs, Toast"
-        );
-        // Never longer than what the person wrote, answers included.
-        assert_eq!(
-            wording("2 eggs n toast", "", false, "2 eggs and buttered toast"),
-            ("2 eggs n toast".into(), None)
-        );
-        assert_eq!(
-            wording("stuff", "a large chicken wrap", false, "Chicken wrap").0,
+            short_name("stuff", "a large chicken wrap", false, "Chicken wrap"),
             "Chicken wrap"
         );
         // Room for the letters of a typo, and for what only a photo shows.
+        assert_eq!(name("2 egs, tost", "2 eggs, toast"), "2 eggs, toast");
         assert_eq!(
-            wording("2 egs, tost", "", false, "2 eggs, toast").0,
-            "2 eggs, toast"
+            short_name("half of it", "", true, "Pepperoni pizza"),
+            "Pepperoni pizza"
         );
+    }
+
+    #[test]
+    fn the_original_words_can_be_read_back() {
+        let assumed = ["Two slices".to_owned(), "With butter".to_owned()];
+        let back = |typed: &str, detail: &str, photo, assumed: &[String]| {
+            let read = original("Toast", &describe(typed, detail, photo, assumed));
+            assert!(!read.mixed);
+            (read.known.then_some(read.words), read.rest)
+        };
         assert_eq!(
-            wording("half of it", "", true, "Pepperoni pizza"),
+            back(" 2 eggs\ntoast ", "large", false, &assumed),
             (
-                "Pepperoni pizza".into(),
-                Some("You wrote: half of it".into())
+                Some("2 eggs\ntoast\nlarge".into()),
+                "Two slices. With butter".into()
             )
         );
+        // Empty lines and indents are the person's own, whatever follows. So are
+        // words that look like a heading.
+        for words in [
+            "Breakfast:\n\n  2 eggs\n\n\n  toast\n \nLunch: soup",
+            "You wrote: eggs\ntoast",
+            "You wrote:\neggs\n\ntoast",
+            "Estimated with a photo.\n\nhalf of it",
+        ] {
+            for (photo, assumed) in [
+                (false, &[][..]),
+                (false, &assumed),
+                (true, &[]),
+                (true, &assumed),
+            ] {
+                assert_eq!(back(words, "", photo, assumed).0, Some(words.into()));
+            }
+        }
+        // Nothing assumed still ends where it ends.
+        assert_eq!(
+            back("eggs\ntoast", "", false, &[]),
+            (Some("eggs\ntoast".into()), String::new())
+        );
+        assert_eq!(
+            back("half of it", "", true, &assumed[..1]),
+            (Some("half of it".into()), format!("{PHOTO}\nTwo slices"))
+        );
+        assert_eq!(back("", "", true, &[]), (None, PHOTO.into()));
+        // Without words the name stands in for them, apart from the rest.
+        assert_eq!(
+            original("Toast", &describe("", "", true, &assumed)),
+            Wording {
+                words: "Toast".into(),
+                known: false,
+                rest: format!("{PHOTO}\nTwo slices. With butter"),
+                mixed: false
+            }
+        );
+        // An assumption cannot pass for the end of the words.
+        assert_eq!(
+            back("eggs", "", false, &["Two\n\nlarge ".into(), " ".into()]),
+            (Some("eggs".into()), "Two large".into())
+        );
+    }
+
+    /// How earlier versions put it together.
+    fn as_before(typed: &str, detail: &str, assumptions: &[&str]) -> String {
+        let all = [
+            format!("You wrote: {}", typed.trim()),
+            detail.trim().into(),
+            assumptions.join(". "),
+        ];
+        let all = all.into_iter().filter(|s| !s.is_empty());
+        let text = all.collect::<Vec<_>>().join("\n");
+        text.chars().take(1000).collect()
+    }
+
+    #[test]
+    fn entries_from_earlier_versions_lose_nothing() {
+        for typed in [
+            "Two eggs",
+            "Two eggs\ntoast",
+            "Breakfast:\n\n  two eggs\n\ntoast",
+        ] {
+            for detail in ["", "fried in butter"] {
+                for assumed in [&[][..], &["One serving"], &["One serving", "Large\n\neggs"]] {
+                    let stored = as_before(typed, detail, assumed);
+                    let read = original("Eggs", &stored);
+                    let words = read.words;
+                    assert!(read.known);
+                    // All of it, in order, whoever it came from.
+                    assert_eq!(format!("You wrote: {words}"), stored);
+                    assert_eq!(read.rest, "");
+                    assert!(words.starts_with(typed) && words.contains(detail));
+                    assert!(assumed.iter().all(|a| words.contains(a)));
+                    // One line can only be the words. Any more need a look.
+                    assert_eq!(read.mixed, words.contains('\n'));
+                    // Sent as it is or trimmed, it is certain from then on.
+                    for next in [words.as_str(), typed] {
+                        let read =
+                            original("Eggs", &describe(next, "", false, &["Two eggs".into()]));
+                        assert_eq!(
+                            read,
+                            Wording {
+                                words: next.into(),
+                                known: true,
+                                rest: "Two eggs".into(),
+                                mixed: false
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            original("Eggs", "You wrote: Two eggs\ntoast\nOne serving").words,
+            "Two eggs\ntoast\nOne serving"
+        );
+        // Cut off at the limit.
+        let long = as_before(&"é\n".repeat(200), "", &[&"x".repeat(900)]);
+        assert_eq!(
+            original("Eggs", &long).words.chars().count(),
+            1000 - ONCE_WROTE.len()
+        );
+    }
+
+    #[test]
+    fn details_under_an_unchanged_name_are_not_taken_for_assumptions() {
+        // Earlier versions wrote no heading when the name said the same.
+        let assumed = "One large wrap. Grilled, not fried";
+        for detail in [
+            format!("Fresh tortilla\n{assumed}"),
+            "Fresh tortilla".into(),
+            assumed.into(),
+            // Someone's own words, not the note on a photo.
+            format!("{PHOTO} Half of it\n{assumed}"),
+        ] {
+            assert_eq!(
+                original("Grilled wrap", &detail),
+                Wording {
+                    words: format!("Grilled wrap\n{detail}"),
+                    known: false,
+                    rest: String::new(),
+                    mixed: true
+                }
+            );
+        }
+        // Nothing beside the name leaves nothing to check.
+        let read = original("Grilled wrap", "");
+        assert_eq!((read.words.as_str(), read.mixed), ("Grilled wrap", false));
+        // Nor does a photo without words, whose note is on a line of its own.
+        for assumed in [vec![], vec!["Two slices".to_owned()]] {
+            let read = original("Grilled wrap", &describe("", "", true, &assumed));
+            assert_eq!((read.words.as_str(), read.mixed), ("Grilled wrap", false));
+            assert!(read.rest.starts_with(PHOTO));
+            assert_eq!(read.rest.contains("Two slices"), !assumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_longest_meal_keeps_every_word() {
+        let filled = |start: &str, length: usize| {
+            let mut text = start.to_owned();
+            text.extend(std::iter::repeat_n('é', length - 1 - units(start)));
+            text + "!"
+        };
+        let pad = filled("Breakfast:\n\n  2 eggs\n\nLunch:", PAD);
+        let more = filled("Large", MORE);
+        // Questions can go on until there is no room for another answer.
+        let mut detail = more.clone();
+        let mut answers = vec![];
+        loop {
+            let room = answer_room(&pad, &detail);
+            if room == 0 {
+                break;
+            }
+            let answer = "b".repeat(room);
+            detail = answered(&detail, &answer);
+            answers.push(answer);
+        }
+        assert!(answers[0].len() > 200, "{}", answers[0].len());
+        let words = joined(&pad, &detail);
+        assert!(units(&words) <= WORDS);
+        for photo in [true, false] {
+            let kept = describe(&pad, &detail, photo, &["Assumed ".repeat(200)]);
+            assert_eq!(kept.chars().count(), MAX_FOOD_DETAIL);
+            let Wording {
+                words: back, rest, ..
+            } = original("Eggs", &kept);
+            assert_eq!(back, words);
+            assert!(words.starts_with(&pad) && words.contains(&more));
+            assert!(answers.iter().all(|a| words.contains(a)));
+            assert_eq!(rest.starts_with(PHOTO), photo);
+            // Estimated again as it is, it comes back the same.
+            assert_eq!(
+                original("Eggs", &describe(&words, "", photo, &[])).words,
+                words
+            );
+        }
+        // The longest words of all still leave room for the note on a photo.
+        let full = filled("", WORDS);
+        let kept = describe(&full, "", true, &["Assumed".into()]);
+        let read = original("Eggs", &kept);
+        assert_eq!((read.words, read.rest), (full, PHOTO.into()));
+        assert!(kept.chars().count() <= MAX_FOOD_DETAIL);
+        // What can be typed when estimating again fits, with room for an answer.
+        assert!(answer_room(&filled("", PAD + 1 + MORE), "") > 200);
+    }
+
+    #[test]
+    fn answers_read_as_sentences() {
+        assert_eq!(answered("", " One wrap "), "One wrap");
+        assert_eq!(answered("Large", "One wrap"), "Large. One wrap");
+        assert_eq!(answered("Large!", "One wrap"), "Large! One wrap");
+    }
+
+    #[test]
+    fn a_meal_estimated_again_keeps_its_place() {
+        let entry = |id: &str, day: &str| FoodEntry {
+            id: id.into(),
+            day: day.into(),
+            tz_offset_min: 0,
+            at_ms: 0,
+            name: id.into(),
+            detail: String::new(),
+            nutrition: Nutrition::default(),
+            source: FoodSource::Estimate,
+            edited: false,
+            items: vec![],
+        };
+        let meal = |id: &str, day: &str, new| Meal {
+            key: format!("meal-{id}"),
+            draft: Draft {
+                entry: entry(id, day),
+                new,
+                proposed_name: None,
+            },
+            text: id.into(),
+            detail: String::new(),
+            photo: None,
+            stage: Stage::Working,
+            since: 0,
+        };
+        let foods = ["a", "b", "c"].map(|id| entry(id, "today"));
+        let meals = [
+            meal("new", "today", true),
+            meal("b", "today", false),
+            meal("gone", "today", false),
+            meal("other", "yesterday", true),
+        ];
+        let shown = |foods: &[FoodEntry], meals: &[Meal]| {
+            slots(foods.iter(), meals, "today")
+                .into_iter()
+                .map(|s| match s {
+                    Slot::Logged(f) => f.id,
+                    Slot::Pending(m) => m.key,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(&foods, &meals),
+            ["a", "meal-b", "c", "meal-new", "meal-gone"]
+        );
+        // An entry that has changed is never hidden.
+        let mut changed = foods.clone();
+        changed[1].name = "Changed".into();
+        let order = ["a", "b", "meal-b", "c", "meal-new", "meal-gone"];
+        assert_eq!(shown(&changed, &meals), order);
+        // Nor by words left over from a conflict, even once it is as it was.
+        let mut left = meals.to_vec();
+        left[1].stage = Stage::Conflict {
+            message: CHANGED_MEANWHILE.into(),
+        };
+        assert_eq!(shown(&changed, &left), order);
+        assert_eq!(shown(&foods, &left), order);
+        // Estimated again after that, it has both in its place.
+        let mut next = meal("b", "today", false);
+        next.key = "again-b".into();
+        left.push(next);
+        assert_eq!(
+            shown(&foods, &left),
+            ["a", "meal-b", "again-b", "c", "meal-new", "meal-gone"]
+        );
+    }
+
+    #[test]
+    fn the_star_is_empty_half_full_and_full_where_it_should_be() {
+        for limit in [1, 2, 20, 999, 1_000, 10_000] {
+            assert_eq!((level(0, limit), level(limit, limit)), (0, 1000));
+            let steps = (0..=limit).map(|n| level(n, limit)).collect::<Vec<_>>();
+            assert!(steps.windows(2).all(|w| w[0] <= w[1]), "{limit}");
+            // Any left shows as a pool, any used as a gap.
+            assert!(
+                steps[1..limit as usize]
+                    .iter()
+                    .all(|l| (200..1000).contains(l))
+            );
+        }
+        let steps = (0..=20).map(|n| level(n, 20)).collect::<Vec<_>>();
+        assert!(steps.windows(2).all(|w| w[0] < w[1]), "{steps:?}");
+        assert_eq!(steps[10], 500);
+        assert!(steps[3] > steps[1] + 80, "{steps:?}");
+        // No wave, at most 1.3 high, shows in an empty star or leaves a gap in
+        // a full one. Even a single estimate does.
+        assert!(surface(0) - 1.3 > 22.5 && surface(1000) + 1.3 < 1.5);
+        assert!(
+            (17. ..18.5).contains(&surface(steps[1])),
+            "{}",
+            surface(steps[1])
+        );
+    }
+
+    #[test]
+    fn what_is_left_is_short_to_read_and_full_to_hear() {
+        const HOUR: i64 = 3_600_000;
+        let said = |left, limit, wait| {
+            let r = readout(left, limit, wait);
+            (r.text, r.day, r.spoken)
+        };
+        assert_eq!(
+            said(0, 20, Some(6 * HOUR)),
+            (
+                "0 left · resets in 6h".into(),
+                false,
+                "0 of 20 left today, resets in 6 hours".into()
+            )
+        );
+        assert_eq!(said(0, 20, Some(HOUR * 3 / 4)).0, "0 left · resets in 45m");
+        assert_eq!(
+            said(999, 1_000, Some(HOUR)),
+            (
+                "999 of 1,000 left".into(),
+                true,
+                "999 of 1,000 left today".into()
+            )
+        );
+        // An unreadable reset time is left out.
+        assert_eq!(said(0, 20, None).0, "0 of 20 left");
     }
 
     #[test]

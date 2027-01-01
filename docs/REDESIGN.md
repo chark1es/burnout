@@ -54,6 +54,7 @@ Scale: 13 / 15 / 17 / 19 / 24 / 30 / 52 / 76, as `--note` to `--figure`. Space: 
 - Entrances of screens are transitions, never keyframes, so going back halfway turns around from where the screen is.
 - Transform and opacity only, apart from a few single elements. Never change an inherited property or `inert` on a whole screen as it moves: that restyles every element on it. Figures rest until the screen has settled.
 - A change made on another screen waits until people come back to see it (`held`). Numbers roll from what is on screen (`rolling`).
+- What opens in place unfolds (`Reveal`) and stays on the page while folded, hidden from readers and taps. A flourish that can repeat uses `Flourish`.
 - A moment plays once (`once`). Showing a hidden tab restarts CSS animations, so a class that stays would replay it on every visit.
 - What an animation covers or hides must also be right without it. With reduced motion nothing runs, so nothing may be left waiting to be moved away.
 - A class that comes and goes on a tab ends its selectors in a class. One ending in `*` or `:not()` restyles every element inside.

@@ -178,7 +178,7 @@
   const reveal = () => {
     const field = document.activeElement;
     if (field?.matches(".composer textarea")) return pinned && follow();
-    if (field?.matches("input,textarea,select")) field.scrollIntoView({block: "nearest", behavior: "auto"});
+    if (field?.matches("input,textarea,select")) field.scrollIntoView({block: "nearest", behavior: field.matches(".redo textarea") && !reduced.matches ? "smooth" : "auto"});
   };
   window.visualViewport?.addEventListener("resize", () => { layout(); requestAnimationFrame(reveal); });
   window.visualViewport?.addEventListener("scroll", layout);
@@ -206,6 +206,7 @@
     const open = parseFloat(root.style.getPropertyValue("--keyboard")) > 40;
     if (root.classList.contains("kb") === open) return;
     root.classList.toggle("kb", open);
+    if (!open) window.dispatchEvent(new Event("keyboardhidden"));
     if (open && pinned && document.activeElement?.matches(".composer textarea")) follow();
   }).observe(root, {attributes: true, attributeFilter: ["style"]});
 
@@ -224,6 +225,20 @@
     const buttons = top().querySelectorAll("button");
     event.preventDefault();
     buttons[event.target === buttons[0] ? 1 : 0].focus();
+  });
+  // In a sheet the keyboard goes round: behind it is nothing to reach. Messages
+  // come after it on the page and stay part of the round.
+  document.addEventListener("keydown", event => {
+    const layer = top();
+    if (event.key !== "Tab" || !layer?.matches(".sheet-layer") || event.defaultPrevented) return;
+    const stops = [...document.querySelectorAll("button,input,textarea,select,summary,a[href]")].filter(el => !el.disabled && el.tabIndex >= 0
+      && (layer.contains(el) || el.closest(".notices")) && !el.closest("[inert]") && el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+    const at = stops.indexOf(document.activeElement);
+    // The sheet itself has the focus as it opens, before its first control.
+    const outside = at < 0 && (event.shiftKey || !layer.contains(document.activeElement));
+    if (!stops.length || !(outside || at === (event.shiftKey ? 0 : stops.length - 1))) return;
+    event.preventDefault();
+    stops[event.shiftKey ? stops.length - 1 : 0].focus();
   });
   const below = element => {
     let node = element.previousElementSibling;
@@ -256,7 +271,8 @@
     if (layer.classList.contains("sheet-layer")) {
       const panel = layer.querySelector(".sheet");
       if (!panel?.contains(event.target) || event.target.closest("input,textarea,select,[data-own-drag]")) return;
-      const scroller = panel.querySelector(".sheet-body");
+      // A sheet can hold more than one list, side by side.
+      const scroller = event.target.closest(".sheet-body");
       const handle = event.target.closest(".sheet-head");
       if (!handle && scroller && scroller.scrollTop > 0) return;
       gesture = {...start, kind: "sheet", panel, scrim: layer.querySelector(".scrim"), size: panel.offsetHeight};
@@ -346,6 +362,29 @@
       const ground = getComputedStyle(root).getPropertyValue(bars === "dark" && name !== "dark" ? "--panel" : "--ground").trim();
       document.querySelector("meta[name=theme-color]")?.setAttribute("content", ground);
     },
+    async copy(text) {
+      try { return await navigator.clipboard.writeText(text); } catch (_) { /* Not offered or refused. */ }
+      const field = document.createElement("textarea"), before = document.activeElement;
+      field.value = text;
+      field.readOnly = true;
+      field.style.cssText = "position:fixed;top:0;opacity:0";
+      // Inside the sheet, which keeps focus to itself.
+      try {
+        (before?.closest(".layer") || document.body).append(field);
+        field.select();
+        if (!document.execCommand("copy")) throw Error("Copy refused");
+      } finally {
+        field.remove();
+        before?.focus?.({preventScroll: true});
+      }
+    },
+    // Words not sent yet, beside the diary they belong to: a demo has its own.
+    draft() {
+      try { return localStorage.getItem(key + ".draft"); } catch (_) { return null; }
+    },
+    keepDraft(text) {
+      if (text) localStorage.setItem(key + ".draft", text); else localStorage.removeItem(key + ".draft");
+    },
     // Resize before upload: smaller, faster, and without the photo's location.
     async photo(file) {
       const image = new Image();
@@ -408,7 +447,7 @@
         case "save_sync": localStorage.setItem(key + ".sync", data.json); break;
         case "clear_sync": localStorage.removeItem(key + ".sync"); break;
         case "wipe_account_data":
-          for (const end of ["", ".restore", ".restore.next", ".sync", ".service"]) localStorage.removeItem(key + end);
+          for (const end of ["", ".restore", ".restore.next", ".sync", ".service", ".draft"]) localStorage.removeItem(key + end);
           break;
         case "account_info": return JSON.stringify(await accountInfo());
         case "account_request": return JSON.stringify(await accountRequest(data));
@@ -553,6 +592,13 @@
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const pane = document.querySelector(".pane:not([hidden])");
         pane?.scrollTo({top: pane.scrollHeight, behavior: reduced.matches ? "auto" : "smooth"});
+      }));
+    },
+    // The same for a meal estimated again: it keeps its place in the day, and
+    // the page only moves if its question or problem is out of sight.
+    showMeal(id) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.querySelector(`.ask[data-meal="${id}"]`)?.scrollIntoView({block: "nearest", behavior: reduced.matches ? "auto" : "smooth"});
       }));
     },
     newestWeek() {

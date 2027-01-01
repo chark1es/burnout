@@ -132,19 +132,28 @@ Sam’s account includes estimates. In **Food**, Sam turns on the **AI** switch 
   <img src="screenshots/light/food.png" width="320" alt="Food diary showing daily totals and recent foods">
 </picture>
 
-The ring beside the switch empties as Sam uses estimates. Tapping it shows how many are left today.
+The star beside the switch is filled to what is left of today’s estimates. Tapping it says how many.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food-limits.png">
   <img src="screenshots/light/food-limits.png" width="320" alt="17 of 20 estimates left today">
 </picture>
 
-Sam taps the box, which unfolds into a small ruled pad, writes “Grilled chicken wrap” and sends it with the arrow. Return starts a new line for another food. Nothing is worked out before that. The first time, Burnout asks for permission to use estimates and web search. The meal moves into the diary, where squares fill up while Burnout works, then give way to the calories and grams, and the daily totals follow. The box is free for the next meal straight away. **Add more detail** lets Sam specify a portion. The camera in the box offers **Take photo** and **Choose photo**. **Location** explains what it is for, asks once, and from then on sends the rough area with meals logged for today. If Burnout asks a question, Sam can answer right in the diary.
+**Add again** lists earlier foods to log with one tap, either the latest or the ones eaten most often.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food-again.png">
+  <img src="screenshots/light/food-again.png" width="320" alt="Recent foods to add again">
+</picture>
+
+Sam taps the box, which unfolds into a small ruled pad, writes “Grilled chicken wrap” and sends it with the arrow. Return starts a new line for another food. Nothing is worked out before that. The first time, Burnout asks for permission to use estimates and web search. The meal moves into the diary, where squares fill up while Burnout works, then give way to the calories and grams, and the daily totals follow. The box is free for the next meal straight away. **Add more detail** lets Sam specify a portion. The camera in the box offers **Take photo** and **Choose photo**. **Location** explains what it is for, asks once, and from then on sends the rough area with meals logged for today. If Burnout asks a question, Sam can answer right in the diary. Tapping outside the box folds it away. Anything already written stays there as a draft, even after closing the app.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food-estimate.png">
   <img src="screenshots/light/food-estimate.png" width="320" alt="The new wrap entry marked with approximately 471 kcal">
 </picture>
+
+Opening the entry shows what Sam wrote, with **Copy** and **Edit and estimate again**. A new estimate replaces the old numbers and counts toward the daily limit.
 
 The diary shows a shortened name: “i had like 2 eggs n toast w butter lol” becomes “2 eggs, toast”. The **≈** marks an estimate. Sam can tap the wrap to see what was counted and the words as typed. Changing a value and saving removes the mark. If an estimate is slow, Sam can stop it or enter the numbers by hand. If it fails, Sam can also try again.
 

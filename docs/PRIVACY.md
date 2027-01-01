@@ -1,6 +1,6 @@
 # Burnout privacy policy
 
-Effective January 1, 2027
+Effective December 31, 2026
 
 - **Operator** — chark1es, also doing business as spwnd
 - **Privacy and deletion requests** — support@spwnd.dev
@@ -39,8 +39,6 @@ We send those inputs to **OpenRouter and the AI model provider it routes the req
 Our service keeps no photo, location or separate copy of the estimate request text. A successful estimate automatically adds or updates a diary entry. The model shortens your wording into a name and the entry keeps what you typed. Its name and details can include words you typed, your answers and the model’s assumptions. That entry syncs like a manual entry. You can edit or delete it. The photo is never part of the diary.
 
 We store your access to estimates and count successful requests, including clarification questions, to enforce a daily limit. The service keeps a random request ID and day for each use. Routine cleanup removes usage records older than the previous UTC day.
-
-The operator manages access with a private tool in **Discord**. When the operator looks up an account or changes its access, Discord receives the name, email address, account ID, access, daily limit and number of estimates used that day for the accounts shown. It never receives your diary, meals or photos.
 
 ## Apple Health and Health Connect
 

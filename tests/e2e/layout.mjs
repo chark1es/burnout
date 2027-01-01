@@ -53,6 +53,30 @@ export async function contrast(page, screen) {
   assert.deepEqual(results.filter(r => r.ratio < r.minimum), [], screen + ' panel contrast');
 }
 
+// One control against whatever surfaces lie behind it, seen through or not.
+export async function readable(control, name, minimum = 4.5) {
+  await visible(control);
+  const ratio = await control.evaluate(el => {
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const light = () => {
+      const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data, v => {
+        const c = v / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const chain = [];
+    for (let e = el; e; e = e.parentElement) chain.unshift(getComputedStyle(e).backgroundColor);
+    for (const color of chain) { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); }
+    const base = light();
+    ctx.fillStyle = getComputedStyle(el).color;
+    ctx.fillRect(0, 0, 1, 1);
+    const text = light();
+    return (Math.max(base, text) + 0.05) / (Math.min(base, text) + 0.05);
+  });
+  assert.ok(ratio >= minimum, name + ' has a contrast of ' + ratio.toFixed(2));
+}
+
 export async function logLayout(page) {
   const issues = await top(page).evaluate((root, ui) => {
     const elements = [root.querySelector(ui.panel), ...root.querySelectorAll(ui.dial), root.querySelector(ui.logButton)];

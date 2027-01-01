@@ -146,15 +146,22 @@ export async function suite(cases, origin = null, audit = null) {
   await mkdir(out, { recursive: true });
   const browser = await chromium.launch();
   try {
-    for (const [name, run] of Object.entries(cases)) {
+    // ONLY=diary,journal runs just those, for work on one screen.
+    const only = process.env.ONLY?.split(',');
+    // PART=1/2 runs every second case, so two machines share the work.
+    const [part, parts] = (process.env.PART || '1/1').split('/').map(Number);
+    assert.ok(part >= 1 && part <= parts, 'PART has to look like 1/2');
+    for (const [name, run] of Object.entries(cases).filter(([name], i) => i % parts === part - 1 && (!only || only.includes(name)))) {
       const pages = [], errors = [], log = [];
       const began = Date.now();
       let status = 'failed';
-      async function open(query = '', { width = 390, height = 844, colorScheme = 'light', motion = false } = {}) {
-        const page = await browser.newPage({
+      async function open(query = '', { width = 390, height = 844, colorScheme = 'light', motion = false, beside = null } = {}) {
+        // A second tab beside another page shares its storage.
+        const context = beside?.context() || await browser.newContext({
           viewport: { width, height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true,
           locale: 'en-GB', timezoneId: 'UTC', colorScheme, reducedMotion: motion ? 'no-preference' : 'reduce',
         });
+        const page = await context.newPage();
         pages.push(page);
         page.setDefaultTimeout(10000);
         // Headless Chromium has no notch. Give every page the insets of a phone,
@@ -201,7 +208,7 @@ export async function suite(cases, origin = null, audit = null) {
           page.screenshot({ path: out + '/' + name + '-' + i + '.png', timeout: 4000 }).catch(console.error)));
       } finally {
         await appendFile(out + '/cases.txt', name + ' ' + status + ' (' + (Date.now() - began) + ' ms)\n');
-        await Promise.all(pages.map(page => page.close().catch(console.error)));
+        await Promise.all([...new Set(pages.map(page => page.context()))].map(context => context.close().catch(console.error)));
       }
     }
   } finally {

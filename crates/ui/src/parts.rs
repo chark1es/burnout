@@ -27,10 +27,11 @@ pub(crate) fn icon(name: &'static str) -> impl IntoView {
         "calendar" => {
             "M5.5 6h13a1.5 1.5 0 0 1 1.5 1.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6ZM4 10.5h16M8.5 3.8v3.7M15.5 3.8v3.7"
         }
-        "clock" => "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17ZM12 7.5V12l3 2",
-        "spark" => {
-            "M12 3.5c.9 5 3.5 7.6 8.5 8.5-5 .9-7.6 3.5-8.5 8.5-.9-5-3.5-7.6-8.5-8.5 5-.9 7.6-3.5 8.5-8.5Z"
+        "copy" => {
+            "M10 8.5h8a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 18 20h-8a1.5 1.5 0 0 1-1.5-1.5V10A1.5 1.5 0 0 1 10 8.5ZM5.8 15.5A1.3 1.3 0 0 1 4.5 14.2V5.5A1.5 1.5 0 0 1 6 4h8.200a1.3 1.3 0 0 1 1.3 1.3"
         }
+        "edit" => "M5 19l.9-3.900L16 5a2.100 2.100 0 0 1 3 3L8.900 18.100ZM14 7l3 3",
+        "clock" => "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17ZM12 7.5V12l3 2",
         "star" => "M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8Z",
         "flame" => {
             "M12.2 3.5c.4 3.300 5.300 5.2 5.300 10.400a5.5 5.5 0 0 1-11 0c0-1.900.9-3.300 2-4.400.2 1.5.9 2.2 1.8 2.5-.4-3 .1-6.300 1.900-8.5Z"
@@ -94,6 +95,42 @@ pub(crate) fn SheetHead(app: App, #[prop(into)] title: String) -> impl IntoView 
             <h1 id=id>{title}</h1>
             <button class="icon" aria-label="Close" on:click=move |_| app.back()>{icon("close")}</button>
         </div></header>
+    }
+}
+
+/// Something that unfolds in place and folds away again. While folded it stays
+/// on the page, out of reach of taps, the keyboard and screen readers from the
+/// first frame, however long it takes to close.
+#[component]
+pub(crate) fn Reveal(
+    #[prop(into)] open: Signal<bool>,
+    /// Moves the focus on if the keyboard is inside when this folds. A tap
+    /// needs no such place, and focusing a field would open the keyboard.
+    #[prop(into, optional)]
+    after: Option<Callback<()>>,
+    children: Children,
+) -> impl IntoView {
+    let whole = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if open.get() {
+            return;
+        }
+        let inside = document().active_element().is_some_and(|el| {
+            whole.get_untracked().is_some_and(|w| w.contains(Some(&el)))
+                && el.matches(":focus-visible").unwrap_or(false)
+        });
+        if let Some(after) = after.filter(|_| inside) {
+            // What takes over may only be unfolding now.
+            request_animation_frame(move || {
+                after.try_run(());
+            });
+        }
+    });
+    view! {
+        <div node_ref=whole class="reveal" class:open=move || open.get() inert=move || !open.get()
+            aria-hidden=move || (!open.get()).to_string()>
+            <div>{children()}</div>
+        </div>
     }
 }
 
