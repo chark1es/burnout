@@ -36,7 +36,7 @@ fn describe(v: Value) -> Result<String, String> {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum OtaStage {
     #[default]
     Checking,
