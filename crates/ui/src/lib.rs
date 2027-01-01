@@ -450,7 +450,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         provide_context(SheetTitle(title_id.clone()));
     }
     let content = match entry.route {
-        Route::Home => view! { <Home app/> }.into_any(),
+        Route::Home => view! { <Home app place/> }.into_any(),
         Route::Welcome => view! { <account::Welcome app/> }.into_any(),
         Route::Pick => view! { <exercises::Pick app/> }.into_any(),
         Route::Log => view! { <logging::Log app/> }.into_any(),
@@ -514,13 +514,45 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
 }
 
 #[component]
-fn Home(app: App) -> impl IntoView {
+fn Home(app: App, place: Memo<Place>) -> impl IntoView {
     // Build a tab on first visit, then keep it with its scroll position.
     let seen = RwSignal::new(vec![Tab::Train]);
+    let food_seen = Signal::derive(move || seen.with(|s| s.contains(&Tab::Food)));
+    let composing = Memo::new(move |_| app.tab.get() == Tab::Food && app.meals.composing.get());
+    // Keep the dock and the space above it until the tray has folded away.
+    let (closing, set_closing) = signal(false);
+    Effect::new(move |before: Option<bool>| {
+        let open = composing.get();
+        if open {
+            set_closing.set(false);
+        } else if before == Some(true) {
+            let ms = settle();
+            if ms > 0
+                && let Ok(timer) = set_timeout_with_handle(
+                    move || {
+                        set_closing.try_set(false);
+                    },
+                    Duration::from_millis(ms.into()),
+                )
+            {
+                set_closing.set(true);
+                on_cleanup(move || timer.clear());
+            }
+        }
+        open
+    });
     Effect::new(move |_| {
         let tab = app.tab.get();
         if !seen.with_untracked(|s| s.contains(&tab)) {
             seen.update(|s| s.push(tab))
+        }
+    });
+    // Keep the draft open behind sheets that change its day or permissions.
+    Effect::new(move |_| {
+        if (app.tab.get() != Tab::Food || place.get() == Place::Under)
+            && app.meals.composing.get_untracked()
+        {
+            app.meals.close_composer();
         }
     });
     let intro = RwSignal::new(true);
@@ -553,7 +585,7 @@ fn Home(app: App) -> impl IntoView {
                         <Provider value=active>
                         {match tab {
                             Tab::Train => view! { <train::Today app/> }.into_any(),
-                            Tab::Food => view! { <food::Food app/> }.into_any(),
+                            Tab::Food => view! { <food::Food app closing/> }.into_any(),
                             Tab::Activity => view! { <activity::ActivityTab app/> }.into_any(),
                             Tab::Moves => view! { <exercises::Library app/> }.into_any(),
                             Tab::You => view! { <settings::You app/> }.into_any(),
@@ -573,15 +605,16 @@ fn Home(app: App) -> impl IntoView {
     view! {
         <div class="tide" aria-hidden="true"></div>
         {[Tab::Train, Tab::Food, Tab::Activity, Tab::Moves, Tab::You].map(pane)}
-        <nav class="tabs" aria-label="Main" style=("--at", move || (app.tab.get() as u8).to_string())>
-            <div class="dock">
-            <i class="pill" aria-hidden="true"></i>
-            {tab(Tab::Train, "Train", "train")}
-            {tab(Tab::Food, "Food", "food")}
-            {tab(Tab::Activity, "Activity", "activity")}
-            {tab(Tab::Moves, "Moves", "moves")}
-            {tab(Tab::You, "You", "you")}
-            </div>
+        <nav class="tabs" class:composing=composing class:closing=closing aria-label="Main"
+            style=("--at", move || (app.tab.get() as u8).to_string())>
+            <food::Dock app composing=composing.into() food_seen>
+                <i class="pill" aria-hidden="true"></i>
+                {tab(Tab::Train, "Train", "train")}
+                {tab(Tab::Food, "Food", "food")}
+                {tab(Tab::Activity, "Activity", "activity")}
+                {tab(Tab::Moves, "Moves", "moves")}
+                {tab(Tab::You, "You", "you")}
+            </food::Dock>
         </nav>
     }
 }

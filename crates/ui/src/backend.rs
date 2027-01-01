@@ -23,6 +23,14 @@ extern "C" {
     pub fn ready();
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=focusScreen)]
     pub fn focus_screen();
+    #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=focusComposer)]
+    pub fn focus_composer();
+    #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=focusFab)]
+    pub fn focus_fab();
+    #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=focusField)]
+    pub fn focus_field(detail: bool);
+    #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=fitComposer)]
+    pub fn fit_composer(field: &web_sys::HtmlTextAreaElement);
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=newestWeek)]
     pub fn newest_week();
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=scrollTop)]

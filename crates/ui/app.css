@@ -110,6 +110,7 @@
 
 /* Set on a page as it moves. Inherited, it would restyle everything on it. */
 @property --tall { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --dock-height { syntax: "<length>"; inherits: false; initial-value: 0px; }
 
 /* -------------------------------------------------------------- base */
 *, *::before, *::after { box-sizing: border-box; }
@@ -176,7 +177,7 @@ svg.i {
   .sheet::after { top: 100%; right: 0; left: 0; }
   .notices { top: calc(var(--safe-top) + 8px); left: 12px; right: 12px; }
   .col { padding: 0 var(--gutter); margin: 0 auto; }
-  .hero, .strip, .bar, .stage, .composer, .chips { margin-left: calc(-1 * var(--gutter)); margin-right: calc(-1 * var(--gutter)); }
+  .hero, .strip, .bar, .stage { margin-left: calc(-1 * var(--gutter)); margin-right: calc(-1 * var(--gutter)); }
   .sheet, .discard section, .notices { margin: 0 auto; }
 }
 .app { position: fixed; inset: 0; overflow: hidden; background: var(--ground); }
@@ -242,36 +243,107 @@ svg.i {
 
 /* A capsule that floats over the page, clear of the home indicator. The page
    fades out under it. `--dock` is everything it takes from the bottom. */
-.tabs { position: absolute; z-index: 8; inset: auto 0 0; height: calc(var(--dock) - 12px); pointer-events: none; }
-.tabs::before { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: linear-gradient(to top, var(--ground) 30%, transparent); }
+.tabs { position: absolute; z-index: 8; inset: auto 0 0; height: calc(var(--rest) + 60px); pointer-events: none; }
+.tabs::before {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--rest) + 60px);
+  background: linear-gradient(to top, var(--ground) 30%, transparent); transition: height var(--slow) var(--ease);
+}
+.tabs.composing::before { height: 110px; background: linear-gradient(to top, var(--ground) 24%, transparent); }
 .dock {
-  --pad: 6px;
-  position: absolute; left: 50%; bottom: var(--rest); width: min(364px, 100% - 2 * var(--gutter)); height: 60px; padding: var(--pad);
-  transform: translateX(-50%); display: flex; pointer-events: auto;
-  border-radius: 30px; background: var(--raised);
+  --dock-edge: max(10px, var(--safe-left), var(--safe-right));
+  position: absolute; left: 50%; bottom: var(--rest); transform: translateX(-50%);
+  width: min(364px, calc(100% - 2 * var(--gutter))); padding: 6px; border-radius: 30px;
+  display: flex; flex-direction: column; pointer-events: auto; background: var(--raised);
   box-shadow: 0 10px 30px rgb(0 0 0 / .16), 0 1px 4px rgb(0 0 0 / .08), inset 0 0 0 1px rgb(128 128 128 / .12);
+  transition: width var(--slow) var(--ease), bottom var(--base) var(--ease), border-radius var(--slow) var(--ease),
+              background-color var(--base) var(--ease), box-shadow var(--slow) var(--ease);
+}
+.dock.composing, .tabs.closing .dock {
+  max-height: calc(100vh - var(--keyboard) - var(--safe-top) - var(--rest) - 8px);
+}
+.dock.composing {
+  width: min(calc(var(--column) - 2 * var(--dock-edge)), calc(100% - 2 * var(--dock-edge))); border-radius: 26px;
+  box-shadow: 0 14px 36px rgb(0 0 0 / .22), 0 2px 6px rgb(0 0 0 / .10), inset 0 0 0 1px rgb(128 128 128 / .16);
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (color: color-mix(in srgb, red, white)) {
   .dock { background: color-mix(in srgb, var(--raised) 76%, transparent); -webkit-backdrop-filter: blur(22px) saturate(1.7); backdrop-filter: blur(22px) saturate(1.7); }
+  .dock.composing { background: color-mix(in srgb, var(--raised) 94%, transparent); -webkit-backdrop-filter: blur(28px) saturate(1.8); backdrop-filter: blur(28px) saturate(1.8); }
 }
-.kb .tabs { visibility: hidden; }
-.tabs button { position: relative; flex: 1 1 0; min-width: 0; display: grid; place-items: center; color: var(--ink-2); border-radius: 24px; }
-.tabs button:focus-visible { outline-offset: -3px; }
-.tabs button:not(:disabled):active { transform: scale(.88); }
+.kb .tabs:not(.composing):not(.closing) { visibility: hidden; }
+.kb .tabs.composing .dock { bottom: 8px; }
+.kb .tabs.composing .dock, .kb .tabs.closing .dock { max-height: calc(100vh - var(--keyboard) - var(--safe-top) - 16px); }
+
+/* The bar keeps its full height. The tray scrolls in the space left above it. */
+.dock-tray {
+  flex: 0 1 auto; min-height: 0;
+  display: grid; grid-template-rows: minmax(0, 0fr); visibility: hidden; pointer-events: none;
+  transition: grid-template-rows var(--slow) var(--ease), visibility 0s var(--slow);
+}
+.dock.composing .dock-tray {
+  grid-template-rows: minmax(0, 1fr); visibility: visible; pointer-events: auto;
+  transition: grid-template-rows var(--slow) var(--ease), visibility 0s;
+}
+.no-inert .dock:not(.composing) .dock-tray .reveal { visibility: hidden !important; }
+.dock-tray-clip {
+  min-width: 0; min-height: 0; max-height: 100%; overflow: hidden; overflow: clip;
+  display: flex; flex-direction: column;
+}
+.dock-tray-body {
+  flex: 0 1 auto; min-height: 0; max-height: 100%; position: relative; padding: 20px 6px 6px;
+  overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none;
+  opacity: 0; transform: translate3d(0,10px,0); transition: opacity 160ms var(--ease), transform var(--base) var(--ease);
+}
+@media (max-height: 460px) {
+  .kb .dock-tray-body { padding-top: 10px; }
+  .kb .dock-tray-body::before { display: none; }
+}
+.dock.composing .dock-tray-body { opacity: 1; transform: none; transition: opacity 260ms 40ms var(--ease), transform var(--slow) var(--ease); }
+/* Keep the punched edge above the photo and the writing. */
+.dock-tray-body::before {
+  content: ""; position: absolute; top: 8px; left: 16px; right: 16px; height: 8px; pointer-events: none;
+  background: radial-gradient(circle, var(--inset) 3.5px, transparent 4px) 0 0 / 20px 8px round;
+  opacity: 0; transition: opacity var(--base) var(--ease);
+}
+.dock.composing .dock-tray-body::before { opacity: 1; }
+.dock-bar { flex: none; height: 48px; display: grid; grid-template: 1fr / 1fr; }
+.dock.composing .dock-bar { height: auto; min-height: 48px; }
+.dock-nav, .dock-tools { grid-area: 1 / 1; min-width: 0; min-height: 0; display: flex; }
+.dock-nav {
+  position: relative; align-self: center; height: 48px;
+  transition: opacity 260ms 90ms var(--ease), transform var(--slow) 60ms var(--ease), visibility 0s;
+}
+.dock.composing .dock-nav {
+  opacity: 0; transform: translate3d(0,4px,0) scale(.94); pointer-events: none; visibility: hidden;
+  transition: opacity 160ms var(--ease), transform 220ms var(--ease), visibility 0s 160ms;
+}
+.dock-tools {
+  align-items: center; gap: 6px; opacity: 0; transform: translate3d(0,6px,0) scale(.96); pointer-events: none; visibility: hidden;
+  transition: opacity 150ms var(--ease), transform 200ms var(--ease), visibility 0s 150ms;
+}
+.dock.composing .dock-tools {
+  opacity: 1; transform: none; pointer-events: auto; visibility: visible;
+  transition: opacity 260ms 80ms var(--ease), transform var(--slow) 40ms var(--ease), visibility 0s;
+}
+.dock-cancel { display: grid; place-items: center; width: 44px; height: 44px; flex: none; border-radius: var(--r-pill); background: var(--well); color: var(--ink); }
+.dock-cancel svg.i { transform: rotate(-45deg); transition: transform var(--slow) var(--ease); }
+.dock.composing .dock-cancel svg.i { transform: rotate(0); }
+.dock-nav button { position: relative; flex: 1 1 0; min-width: 0; display: grid; place-items: center; color: var(--ink-2); border-radius: 24px; }
+.dock-nav button:focus-visible { outline-offset: -3px; }
+.dock-nav button:not(:disabled):active { transform: scale(.88); }
 /* The wrapper moves, not the drawing: SVG elements animate on the main thread.
    So does anything with a transition and an animation on one property, which is
    why the button takes the press and the wrapper takes the flourish. */
-.tabs svg.i { width: 26px; height: 26px; }
-.tabs [aria-current] { color: var(--accent); } .tabs [aria-current] svg.i { stroke-width: 2.3; }
+.dock-nav svg.i { width: 26px; height: 26px; }
+.dock-nav [aria-current] { color: var(--accent); } .dock-nav [aria-current] svg.i { stroke-width: 2.3; }
 /* One pill follows the choice. */
-.tabs .pill { position: absolute; top: var(--pad); bottom: var(--pad); left: var(--pad); width: calc((100% - 2 * var(--pad)) / 5); border-radius: 24px; background: var(--well); transform: translate3d(calc(var(--at) * 100%),0,0); transition: transform var(--lively) var(--spring); }
-@supports (color: color-mix(in srgb, red, white)) { .tabs .pill { background: color-mix(in srgb, var(--accent) 13%, transparent); } }
+.dock-nav .pill { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% / 5); border-radius: 24px; background: var(--well); transform: translate3d(calc(var(--at) * 100%),0,0); transition: transform var(--lively) var(--spring); }
+@supports (color: color-mix(in srgb, red, white)) { .dock-nav .pill { background: color-mix(in srgb, var(--accent) 13%, transparent); } }
 /* Each tab answers in its own way. */
-.tabs [aria-current] .art { animation: tab-lift var(--lively) var(--ease); }
-.tabs [aria-current] .art-food { animation-name: tab-tilt; }
-.tabs [aria-current] .art-activity { animation-name: tab-rise; transform-origin: bottom; }
-.tabs [aria-current] .art-moves { animation-name: tab-run; }
-.tabs [aria-current] .art-you { animation-name: tab-nod; }
+.dock-nav [aria-current] .art { animation: tab-lift var(--lively) var(--ease); }
+.dock-nav [aria-current] .art-food { animation-name: tab-tilt; }
+.dock-nav [aria-current] .art-activity { animation-name: tab-rise; transform-origin: bottom; }
+.dock-nav [aria-current] .art-moves { animation-name: tab-run; }
+.dock-nav [aria-current] .art-you { animation-name: tab-nod; }
 @keyframes tab-lift { 35% { transform: translateY(-5px) rotate(-7deg); } 65% { transform: translateY(1px) rotate(2deg); } }
 @keyframes tab-tilt { 30% { transform: rotate(-15deg); } 60% { transform: rotate(9deg); } }
 @keyframes tab-rise { 25% { transform: scaleY(.55); } 60% { transform: scaleY(1.12); } }
@@ -280,13 +352,14 @@ svg.i {
 
 .kb { --dock: 0px; }
 .pane > .col { padding-bottom: var(--dock); }
-.pane .stick, .pane .composer, .pane .finder { bottom: var(--dock); }
+.pane .stick, .pane .finder { bottom: var(--dock); }
 /* Rows must not show between a bar and the dock below it. */
-.pane .stick::after, .pane .composer::after { content: ""; position: absolute; z-index: -1; top: 100%; left: 0; right: 0; height: var(--dock); margin-top: -1px; background: var(--ground); pointer-events: none; }
+.pane .stick::after { content: ""; position: absolute; z-index: -1; top: 100%; left: 0; right: 0; height: var(--dock); margin-top: -1px; background: var(--ground); pointer-events: none; }
 /* Pages change under one panel, see `slide` in platform.js. The one being left
    keeps `hidden`, so readers, taps and tests already see the new tab alone. */
 .pane.sliding, .pane.sliding[hidden] { display: block !important; }
 .pane.sliding[hidden] { pointer-events: none; }
+.pane.sliding[hidden] .fab, .pane.sliding[hidden] .search { pointer-events: none; }
 .pane.sliding::after { content: ""; position: absolute; top: 0; left: 0; width: 1px; height: var(--tall); visibility: hidden; pointer-events: none; }
 @keyframes enter { from { opacity: 0; transform: translate3d(var(--way, 0),var(--rise, 0),0); } }
 @keyframes fade { from { opacity: 0; } }
@@ -576,7 +649,17 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .macros b { display: block; font-size: 1.375rem; font-weight: 580; letter-spacing: -.035em; line-height: 1.15; font-variant-numeric: tabular-nums; }
 /* A meal takes two lines: what it was, with its grams in words, and the energy
    to compare down the edge. */
-.foods { flex: 1; padding: 14px 0 var(--s4); isolation: isolate; font-variant-numeric: tabular-nums; }
+.foods { flex: 1; padding: 14px 0 calc(56px + var(--s4)); isolation: isolate; font-variant-numeric: tabular-nums; }
+/* The column already reserves the resting 60px dock unless the keyboard is up. */
+.foods.composing, .foods.closing { padding-bottom: max(216px, calc(var(--dock-height, 0px) - 60px + 16px)); }
+.kb .foods.composing, .kb .foods.closing { padding-bottom: max(240px, calc(var(--dock-height, 0px) + 8px + 12px)); }
+.food-fab { transition: transform var(--lively) 100ms var(--spring), opacity var(--base) 100ms var(--ease), visibility 0s; }
+.food-fab:not(:disabled):active { transition-delay: 0s; }
+.food-fab.composing {
+  opacity: 0; transform: translate3d(0,18px,0) scale(.84); pointer-events: none; visibility: hidden;
+  transition: transform 240ms var(--ease), opacity var(--fast) var(--ease), visibility 0s 240ms;
+}
+.food-fab .dot-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--glow-2); }
 /* `arriving` goes away again, or every visit to the tab would replay it. */
 .food { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--s4); min-height: 68px; padding: 11px 0; }
 .food.arriving { animation: enter var(--base) var(--ease); --rise: 8px; }
@@ -639,66 +722,54 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .ask form { display: flex; gap: var(--s2); }
 .ask input { flex: 1; min-height: 48px; padding: 0 var(--s4); border-radius: var(--r-pill); background: var(--well); }
 .ask .acts { display: flex; gap: 20px; margin-block: -4px; }
-.composer { background: var(--ground); position: sticky; bottom: 0; z-index: 5; margin-inline: calc(-1 * var(--gutter)); padding: 6px var(--gutter) 0; }
-/* Whole above the keyboard too, with its outline and round corners. */
-.kb .pane .composer { padding-bottom: 10px; }
-/* Meals fade out as they pass under it. */
-.composer::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 22px; background: linear-gradient(to top, var(--ground), transparent); pointer-events: none; }
-/* A bar at rest, a pad while writing. The buttons keep to the bottom corners
-   and the text box alone changes size, so nothing jumps on the way. */
-.composer form { --line: 1.7647em; position: relative; background: var(--well); border-radius: 28px; padding: 4px; transition: border-radius var(--slow) var(--ease), box-shadow var(--slow) var(--ease); }
+.composer form { background: none; }
 .composer textarea {
-  display: block; width: calc(100% - 68px); min-height: 48px; max-height: 126px; margin: 0 0 0 16px; padding: 13px 4px;
-  resize: none; line-height: 1.3; field-sizing: content; outline: none; border-radius: 0; scrollbar-width: none;
-  transition: width var(--slow) var(--ease), min-height var(--slow) var(--ease), margin var(--slow) var(--ease), padding var(--slow) var(--ease), line-height var(--slow) var(--ease);
+  --line: 1.7647em; --free: calc(100vh - var(--keyboard)); --rule: var(--track);
+  display: block; width: 100%; padding: 0 12px; line-height: 1.7647;
+  min-height: max(var(--line), min(4 * var(--line), .24 * var(--free))); max-height: min(8 * var(--line), .36 * var(--free));
+  resize: none; field-sizing: content; outline: none; border-radius: 0; scrollbar-width: none;
+  background: repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) calc(var(--line) - 1px) var(--line)) local;
 }
-.composer .snap + textarea { width: calc(100% - 100px); margin-left: 48px; }
-.composer form > .icon { position: absolute; bottom: 4px; } .composer .snap { left: 4px; } .composer .send { right: 4px; }
-.composer .room { position: absolute; bottom: 17px; left: 60px; right: 60px; text-align: center; opacity: 0; transition: opacity var(--base); }
-/* Punched along the top, like a page about to be torn off. */
-.composer form::before { content: ""; position: absolute; top: 9px; left: 18px; right: 18px; height: 8px; opacity: 0; background: radial-gradient(circle, var(--ground) 3.5px, transparent 4px) 0 0 / 20px 8px round; transition: opacity var(--base); pointer-events: none; }
-.composer form:focus-within { border-radius: 26px; box-shadow: 0 14px 34px rgb(0 0 0 / .13), 0 0 0 1.5px var(--accent); }
-.composer form:focus-within::before, .composer form:focus-within .room { opacity: 1; }
-.composer form:focus-within textarea {
-  --free: calc(100vh - var(--keyboard));
-  width: calc(100% - 28px); min-height: min(6 * var(--line), .28 * var(--free)); max-height: calc(.4 * var(--free));
-  margin: 22px 14px 54px; padding-block: 0; line-height: 1.7647;
-  background: repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--track) calc(var(--line) - 1px) var(--line)) local;
+.composer textarea:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); border-radius: var(--r-thumb); }
+@media (forced-colors: active) {
+  .composer textarea:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
 }
-/* A phone on its side has room for the pad alone. */
-@media (max-height: 460px) { .kb .composer .chips { display: none; } }
-/* A photo or more detail shares what a small phone has left with the pad. */
-@media (max-height: 700px) {
-  .kb .composer.full .chips { display: none; }
-  .kb .composer.full form:focus-within textarea { min-height: calc(.12 * var(--free)); max-height: calc(.24 * var(--free)); }
+@supports (color: color-mix(in srgb, red, white)) {
+  .composer textarea { --rule: color-mix(in srgb, var(--ink) 12%, transparent); }
 }
-.composer form .icon { color: var(--ink-2); border-radius: var(--r-pill); }
+@media (max-height: 740px) {
+  .composer.full textarea { min-height: max(var(--line), min(2.5 * var(--line), .14 * var(--free))); max-height: calc(.22 * var(--free)); }
+}
+.pad-foot { display: grid; grid-template-columns: minmax(44px, 1fr) auto minmax(44px, 1fr); align-items: center; gap: 8px; padding: 6px 2px 2px; }
+.composer.journal .pad-foot { grid-template-columns: minmax(92px, 1fr) auto minmax(92px, 1fr); }
+.pad-tools { grid-column: 1; justify-self: start; display: flex; align-items: center; gap: 4px; }
+.pad-foot .icon { width: 44px; height: 44px; border-radius: var(--r-pill); }
+.pad-foot .snap { color: var(--ink-2); cursor: pointer; }
+.pad-foot .icon.file:active { transform: scale(.84); transition-duration: var(--press); }
+.pad-foot .file:focus-within { outline-offset: -2px; }
+.pad-foot .room { grid-column: 2; min-width: 0; text-align: center; font-size: var(--note); }
+.pad-foot .send { grid-column: 3; justify-self: end; }
 .send { background: var(--ink) !important; color: var(--ground) !important; border-radius: var(--r-pill); }
 .composer .launch svg.i { animation: launch var(--base) var(--spring); }
 @keyframes launch { from { transform: translateY(9px) scale(.6); } }
 .composer .send:disabled { background: transparent !important; color: var(--ink-2) !important; }
-/* Folded with words in it: still there, and easy to throw away. */
-.composer .draft { position: absolute; right: 56px; bottom: 11px; display: inline-flex; align-items: center; gap: 3px; min-height: 34px; padding: 0 8px 0 12px; border-radius: var(--r-pill); background: var(--ground); font-size: var(--note); font-weight: 600; color: var(--accent); transform: scale(.7); transform-origin: right; opacity: 0; visibility: hidden; pointer-events: none; transition: transform var(--base) var(--ease), opacity var(--fast), visibility 0s var(--base); }
-.composer .drafted .draft { transform: none; opacity: 1; visibility: visible; pointer-events: auto; transition: transform var(--lively) var(--spring), opacity var(--fast), visibility 0s; }
-.composer .drafted .draft:active { transform: scale(.93); transition-duration: var(--press); }
-.composer .draft::after { content: ""; position: absolute; inset: -7px 0; }
-.composer .draft svg.i { width: 15px; height: 15px; }
-/* One line of it, fading out before the button. */
-.composer .drafted textarea { width: calc(100% - 156px); max-height: max(48px, 1.3em + 26px); line-height: max(48px, 1.3em + 26px); padding-block: 0; overflow: hidden; white-space: pre; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 30px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 30px), transparent); } .composer .drafted .snap + textarea { width: calc(100% - 188px); }
-/* More detail goes away with the pad, and shows under the words instead. */
-.composer .also { position: absolute; left: 56px; right: 128px; bottom: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--note); line-height: 1.3; opacity: 0; pointer-events: none; transition: opacity var(--fast); }
-.composer .detailed .also { opacity: 1; transition: opacity var(--base) 80ms; }
-/* The mask ends with the first line, or a second would show through the detail. */
-.composer .detailed textarea { --two: max(48px, 1.3em + 1.3 * var(--note) + 9px); --over: max(4.5px, (48px - 1.3em - 1.3 * var(--note)) / 2); min-height: var(--two); max-height: var(--two); line-height: 1.3; padding-block: var(--over) 0; -webkit-mask-size: 100% calc(var(--over) + 1.3em); mask-size: 100% calc(var(--over) + 1.3em); -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
 .composer .extra { padding: 2px 0 var(--gap); display: flex; align-items: center; gap: 10px; }
-.composer .reveal .field { margin: var(--gap) 0 3px; }
-.composer .extra .btn { flex: 1 1 0; width: auto; min-width: 0; min-height: 48px; padding-inline: var(--s3); font-size: 1rem; }
-.chips { display: flex; gap: var(--s2); overflow-x: auto; margin-inline: calc(-1 * var(--gutter)); padding: 1px var(--gutter) var(--gap); scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent); }
-.chips::-webkit-scrollbar { display: none; }
-.chips button { flex: none; min-height: 44px; padding: 0 15px; border-radius: var(--r-pill); background: var(--well); font-weight: 500; font-size: var(--small); max-width: 210px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.composer .reveal .field { margin: 6px 4px 2px; }
+.dock-chips {
+  flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: var(--s2); overflow: auto hidden; scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+}
+/* The last chip can scroll past the fade, even on older WebViews. */
+.dock-chips::after { content: ""; flex: none; width: 16px; }
+.dock-chips::-webkit-scrollbar, .dock-tray-body::-webkit-scrollbar, .composer textarea::-webkit-scrollbar { display: none; }
+.chips button {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 0 12px;
+  border-radius: var(--r-pill); background: var(--well); font-weight: 500; font-size: var(--small); white-space: nowrap;
+}
+.chips button:focus-visible { outline-offset: -3px; }
 .journal .food .name { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
 .journal textarea { caret-color: var(--accent); }
-.chips button:has(svg) { display: inline-flex; align-items: center; gap: 5px; padding-inline: 11px; }
 .chips svg.i { width: 20px; height: 20px; }
 /* The AI switch, and the star that holds what is left of today's estimates. */
 .ai { display: flex; flex: none; border-radius: var(--r-pill); background: var(--well); transition: background-color var(--base); }
@@ -716,7 +787,10 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
    they take a second line before they reach it. `--beside` is what the star,
    the hairline and the switch take. */
 .ai { --beside: calc(128px + 1.25rem); }
-.words { flex: none; width: max-content; max-width: calc(100vw - var(--gutter) - 36px - var(--beside)); padding-block: 4px; white-space: normal; text-align: left; line-height: 1.15; }
+.words {
+  flex: none; width: max-content; max-width: max(56px, calc(min(100vw, var(--column)) - 2 * var(--dock-edge, 10px) - 12px - 50px - 24px - var(--beside)));
+  padding-block: 4px; white-space: normal; overflow-wrap: anywhere; text-align: left; line-height: 1.15;
+}
 @media (max-width: 360px) {
   .ai { --beside: calc(106px + 1.25rem); font-size: var(--note); }
   .ai .star { padding-inline: 8px 3px; }
@@ -724,13 +798,19 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
   .ai [role=switch] { gap: 6px; padding-right: 10px; }
   .words { font-size: var(--note); } .words .wide { display: none; }
 }
-.say { display: grid; grid-template-columns: 0fr; visibility: hidden; transition: grid-template-columns var(--slow) var(--ease), visibility 0s var(--slow); }
-.say.open { grid-template-columns: 1fr; visibility: visible; transition: grid-template-columns var(--slow) var(--ease), visibility 0s; }
-.say > span { min-width: 0; overflow: hidden; }
+.say {
+  display: grid; grid-template-columns: 0fr; grid-template-rows: 0fr; visibility: hidden;
+  transition: grid-template-columns var(--slow) var(--ease), grid-template-rows var(--slow) var(--ease), visibility 0s var(--slow);
+}
+.say.open {
+  grid-template-columns: 1fr; grid-template-rows: 1fr; visibility: visible;
+  transition: grid-template-columns var(--slow) var(--ease), grid-template-rows var(--slow) var(--ease), visibility 0s;
+}
+.say > span { min-width: 0; min-height: 0; overflow: hidden; }
 .say > span > span { display: flex; align-items: center; padding-left: 7px; color: var(--ink); opacity: 0; transform: translate3d(-10px,0,0); transition: transform var(--slow) var(--ease), opacity var(--fast); }
 .say.open > span > span { opacity: 1; transform: none; transition: transform var(--slow) var(--ease), opacity var(--base) 80ms; }
 .say > span > span::after { content: ""; flex: none; width: 1px; height: 20px; margin: 0 5px 0 12px; background: currentColor; opacity: .16; }
-.star .glass { fill: var(--ground); } .star .rim { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; transition: stroke var(--base); }
+.star .glass { fill: var(--well); } .star .rim { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; transition: stroke var(--base); }
 .ai.on .rim { stroke: var(--accent); }
 /* It pours in or drains, and every change stirs it until it comes to rest. The
    two waves cross, and both end where they lie still. */
@@ -742,10 +822,10 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .liquid[data-play=a] .far { animation: swash-a 3.5s cubic-bezier(.2,.65,.35,1); } .liquid[data-play=b] .far { animation: swash-b 3.5s cubic-bezier(.2,.65,.35,1); }
 @keyframes slosh-a { from { transform: scaleY(1.7); } to { transform: translateX(-36px); } } @keyframes slosh-b { from { transform: scaleY(1.7); } to { transform: translateX(-36px); } }
 @keyframes swash-a { from { transform: translate(-31px,-1.2px) scaleY(1.7); } } @keyframes swash-b { from { transform: translate(-31px,-1.2px) scaleY(1.7); } }
-.chips [aria-pressed=true] { color: var(--accent); font-weight: 570; }
+.chips [aria-pressed=true] { color: var(--on-tint); font-weight: 570; }
 @supports (color: color-mix(in srgb, red, white)) {
-  .ai.on { background: color-mix(in srgb, var(--accent) 10%, var(--ground)); }
-  .ai.on [role=switch] { color: color-mix(in srgb, var(--accent) 84%, var(--ink)); }
+  .ai.on { background: color-mix(in srgb, var(--accent) 14%, var(--well)); }
+  .ai.on [role=switch] { color: color-mix(in srgb, var(--on-tint) 88%, var(--ink)); }
 }
 .parts, .wrote { background: var(--well); border-radius: var(--radius-control); padding: 10px var(--s4) var(--s3); }
 .parts div { display: flex; justify-content: space-between; gap: var(--s4); padding: 5px 0; }
@@ -767,10 +847,10 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .redo .duo { flex-wrap: wrap; } .redo .duo .btn { min-height: 48px; padding-inline: var(--s3); font-size: 1rem; } .redo .duo .btn.soft { background: none; color: var(--ink-2); }
 /* Warm like the squares while they work: it asks for a new estimate, and Save
    stays the only dark button. */
-.btn.warm, .composer .draft { background: var(--ground); color: var(--on-tint); }
-[data-theme=dark] .btn.warm, [data-theme=dark] .draft { --heat: 26%; }
+.btn.warm { background: var(--ground); color: var(--on-tint); }
+[data-theme=dark] .btn.warm { --heat: 26%; }
 @supports (color: color-mix(in srgb, red, white)) {
-  .btn.warm, .composer .draft { background: color-mix(in srgb, var(--accent) var(--heat, 15%), var(--ground)); color: color-mix(in srgb, var(--accent) 80%, var(--ink)); }
+  .btn.warm { background: color-mix(in srgb, var(--accent) var(--heat, 15%), var(--ground)); color: color-mix(in srgb, var(--accent) 80%, var(--ink)); }
 }
 /* Foods to add again. Both lists lie side by side and slide with the switch, so
    the sheet keeps the height of the longer one and a tap halfway turns back. */

@@ -151,7 +151,8 @@
     if (next !== covered) root.style.setProperty("--keyboard", covered = next);
     if (hidden > 80) window.scrollTo(0, 0);
   };
-  // The pad grows over the diary. Keep the latest meals above it as it does.
+  // The dock grows over the diary. Keep the latest meals above it as it does.
+  const composerField = ".composer textarea, .composer label.field input";
   let following = 0, pinned = false;
   const follow = () => {
     const pane = document.querySelector(".pane:not([hidden])"), until = performance.now() + 520, turn = ++following;
@@ -165,49 +166,101 @@
   };
   // Whoever scrolls away to look something up stays there.
   for (const kind of ["touchmove", "wheel"]) document.addEventListener(kind, ({target}) => {
-    if (!target.closest?.(".composer")) { following++; pinned = false; }
+    if (!target.closest?.(".dock.composing")) { following++; pinned = false; }
   }, {passive: true});
-  // Losing the caret folds the pad and moves the page. A button must not slip
-  // from under the finger that way, so it leaves the caret where it is.
+  // Using a shortcut should leave the caret and keyboard where they are.
   document.addEventListener("mousedown", event => {
     const {target} = event;
-    // Nor may a button beside the pad take the focus, which would unfold it.
-    if (!document.activeElement?.closest(".composer") && !target.closest(".composer")) return;
-    if (target.closest(".pane") && target.closest("button,label,.composer") && !target.matches("textarea,input:not([type=file])")) event.preventDefault();
+    if (target.closest(".dock.composing") && !target.closest("textarea,input:not([type=file]),.dock-cancel,.file")) event.preventDefault();
   });
+  // A short tray scrolls independently of the diary. Keep the label with its
+  // field when both fit, without moving the page or the animated clip.
+  const revealInTray = field => {
+    const body = field?.closest(".dock-tray-body");
+    if (!body) return false;
+    if (body.scrollHeight > body.clientHeight) {
+      const bounds = body.getBoundingClientRect();
+      const label = field.closest(".field")?.getBoundingClientRect();
+      const box = label && label.height <= bounds.height ? label : field.getBoundingClientRect();
+      // Move the nearer edge. A field spanning the whole tray stays put.
+      const top = box.top - bounds.top, bottom = box.bottom - bounds.bottom;
+      if (top < 0 && bottom < 0) body.scrollTop += Math.max(top, bottom);
+      else if (top > 0 && bottom > 0) body.scrollTop += Math.min(top, bottom);
+    }
+    return true;
+  };
   const reveal = () => {
     const field = document.activeElement;
-    if (field?.matches(".composer textarea")) return pinned && follow();
+    if (revealInTray(field)) {
+      if (pinned && field.matches(composerField)) follow();
+      return;
+    }
     if (field?.matches("input,textarea,select")) field.scrollIntoView({block: "nearest", behavior: field.matches(".redo textarea") && !reduced.matches ? "smooth" : "auto"});
   };
-  window.visualViewport?.addEventListener("resize", () => { layout(); requestAnimationFrame(reveal); });
-  window.visualViewport?.addEventListener("scroll", layout);
   document.addEventListener("focusin", ({target}) => {
-    if (!target.matches(".composer textarea")) return void setTimeout(reveal, 280);
+    revealInTray(target);
+    if (!target.matches(composerField)) return void setTimeout(reveal, 280);
     pinned = true;
     follow();
   });
-  if (!CSS.supports("field-sizing", "content")) {
-    const fit = ({target}) => {
-      if (!target.matches(".composer textarea")) return;
-      target.style.height = "auto";
-      if (target.value) target.style.height = target.scrollHeight + "px";
-    };
-    document.addEventListener("input", fit);
-    // The bar and the pad have heights of their own. Measure once it is either.
-    for (const kind of ["focusin", "focusout"]) document.addEventListener(kind, event => {
-      if (!event.target.matches(".composer textarea")) return;
-      event.target.style.height = "";
-      setTimeout(fit, reduced.matches ? 0 : 420, event);
+  // Leptos updates the value on input and when a draft is restored or cleared.
+  const autoSize = CSS.supports("field-sizing", "content");
+  const fitComposer = field => {
+    if (autoSize || !field) return;
+    if (!field.value) {
+      field.style.height = "";
+      return;
+    }
+    field.style.height = "auto";
+    field.style.minHeight = "0px";
+    field.style.height = field.scrollHeight + "px";
+    field.style.minHeight = "";
+  };
+  // A viewport resize and a new keyboard inset often arrive in the same frame.
+  let resizing = false;
+  const resize = () => {
+    if (resizing) return;
+    resizing = true;
+    requestAnimationFrame(() => {
+      resizing = false;
+      if (!autoSize) fitComposer(document.querySelector(".dock.composing textarea"));
+      reveal();
     });
-  }
+  };
+  window.visualViewport?.addEventListener("resize", () => { layout(); resize(); });
+  window.visualViewport?.addEventListener("scroll", layout);
+  // A wrapped quota can grow the bar or shrink the tray. Keep the field
+  // in view in the tray and reserve the whole dock at the end of the diary.
+  const traySize = window.ResizeObserver && new ResizeObserver(entries => {
+    for (const {target} of entries) {
+      const dock = target.closest(".dock.composing");
+      if (!dock) continue;
+      revealInTray(document.activeElement);
+      const foods = document.querySelector(".foods");
+      const height = dock.offsetHeight + "px";
+      if (foods && foods.style.getPropertyValue("--dock-height") !== height) {
+        foods.style.setProperty("--dock-height", height);
+        if (pinned && document.activeElement?.matches(composerField)) follow();
+      }
+      break;
+    }
+  });
+  document.addEventListener("transitionend", ({target, propertyName}) => {
+    if (!autoSize && propertyName === "width" && target.matches(".dock.composing")) fitComposer(target.querySelector("textarea"));
+    // At max-height the tray itself no longer resizes as the detail unfolds.
+    if (propertyName === "grid-template-rows" && target.matches(".composer .reveal")) revealInTray(document.activeElement);
+  });
   // One class for "keyboard open", whoever reported it.
+  let keyboard;
   new MutationObserver(() => {
-    const open = parseFloat(root.style.getPropertyValue("--keyboard")) > 40;
+    const inset = root.style.getPropertyValue("--keyboard");
+    if (keyboard === inset) return;
+    keyboard = inset;
+    resize();
+    const open = parseFloat(inset) > 40;
     if (root.classList.contains("kb") === open) return;
     root.classList.toggle("kb", open);
     if (!open) window.dispatchEvent(new Event("keyboardhidden"));
-    if (open && pinned && document.activeElement?.matches(".composer textarea")) follow();
   }).observe(root, {attributes: true, attributeFilter: ["style"]});
 
   // --------------------------------------------------------------- gestures
@@ -218,7 +271,7 @@
   // CSS and aria-hidden keep taps and readers out of covered screens.
   if (!("inert" in HTMLElement.prototype)) root.classList.add("no-inert");
   document.addEventListener("focusin", event => {
-    if (event.target.closest(".layer.covered,[inert]")) focusTarget(top())?.focus({preventScroll: true});
+    if (event.target.closest(".layer.covered,[inert],.pane.sliding[hidden]")) focusTarget(top())?.focus({preventScroll: true});
   }, true);
   document.addEventListener("keydown", event => {
     if (event.key !== "Tab" || !event.target.closest(".discard")) return;
@@ -494,6 +547,48 @@
       osc.connect(gain).connect(audio.destination);
       osc.start(t); osc.stop(t + 0.3);
     },
+    // Mobile keyboards require focus during the tap, before reactive DOM
+    // updates run. Older WebViews also need the inert attribute removed.
+    focusComposer() {
+      if (!document.querySelector('.pane[data-tab="1"]:not([hidden])')) return;
+      const tabs = document.querySelector(".tabs"), dock = tabs?.querySelector(".dock");
+      const tray = dock?.querySelector(".dock-tray"), field = tray?.querySelector("textarea");
+      if (!field) return;
+      tabs.classList.add("composing");
+      dock.classList.add("composing");
+      tray.inert = false;
+      tray.removeAttribute("inert");
+      tray.removeAttribute("aria-hidden");
+      field.focus({preventScroll: true});
+      traySize?.observe(dock);
+      const body = tray.querySelector(".dock-tray-body");
+      if (body) traySize?.observe(body);
+    },
+    focusField(detail) {
+      if (detail) {
+        // Open the mounted field during the tap so iOS can show the keyboard.
+        const input = document.querySelector(".layer:not(.covered) .dock.composing .dock-tray .reveal input[type=text]");
+        if (!input) return;
+        const row = input.closest(".reveal");
+        row.removeAttribute("inert");
+        row.removeAttribute("aria-hidden");
+        row.classList.add("open");
+        input.focus({preventScroll: true});
+        requestAnimationFrame(() => revealInTray(input));
+        return;
+      }
+      requestAnimationFrame(() => {
+        const field = document.querySelector(".layer:not(.covered) .dock.composing .composer textarea");
+        field?.focus({preventScroll: true});
+        revealInTray(field);
+      });
+    },
+    focusFab() {
+      requestAnimationFrame(() => {
+        document.querySelector('.pane[data-tab="1"]:not([hidden]) .food-fab:not(.composing)')?.focus({preventScroll: true});
+      });
+    },
+    fitComposer,
     // Move screen-reader focus to the new top layer without scrolling it.
     focusScreen() {
       requestAnimationFrame(() => {
@@ -520,6 +615,7 @@
       // Still in sight, but already gone for a screen reader.
       out.setAttribute("aria-hidden", "true");
       into.removeAttribute("aria-hidden");
+      if (out.contains(document.activeElement)) into.focus({preventScroll: true});
 
       const foot = el => el ? el.getBoundingClientRect().bottom : 0;
       const edge = el => Math.max(foot(el.querySelector(".strip")), foot(el.querySelector(".hero")));
@@ -554,7 +650,7 @@
         play(col, "opacity", a.o, b.o, {duration, delay, easing: "ease-out"});
         // The panel and whatever floats above the dock keep their height.
         for (const el of col.children) {
-          if (!el.matches(".strip,.hero,.composer,.stick,.finder")) continue;
+          if (!el.matches(".strip,.hero,.stick,.finder")) continue;
           const back = ({x, y}) => move({x: el.matches(".strip") ? -x : 0, y: -y});
           play(el, "transform", back(a), back(b), {duration: MS, easing: ease});
         }
