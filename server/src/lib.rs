@@ -1,3 +1,4 @@
+mod admin;
 mod auth;
 pub mod config;
 pub mod db;
@@ -93,11 +94,15 @@ impl App {
                 self.clone(),
                 auth::authenticate,
             ));
-        let v1 = protected
+        let mut v1 = protected
             .route("/config", get(configuration))
             .route("/auth/code", post(auth::code))
             .route("/auth/verify", post(auth::verify))
             .route_layer(middleware::from_fn_with_state(self.clone(), auth::client));
+        // Not behind the client check: these callers are not the app.
+        if self.cfg.admin_token.is_some() {
+            v1 = v1.merge(admin::router(self));
+        }
         let mut router = Router::new().nest("/v1", v1);
         if self.cfg.ota_token.is_some() {
             router = router.route("/updates/{name}", get(updates::get).put(updates::put));

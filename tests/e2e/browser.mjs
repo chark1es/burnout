@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { PNG } from 'pngjs';
 import { backup, deviceSettings, legacy, migrated } from './legacy.mjs';
 import { addFood, begin, button, checkKeyboard, compose, field, food, guest, introduce, layout, see, skipPlan, start, state, suite, tap, top, visible } from './web.mjs';
-import { day, meal, send, streak, theme, ui } from './selectors.mjs';
+import { ai, day, meal, send, streak, theme, ui } from './selectors.mjs';
 import { gestures, editor } from './touch.mjs';
-import { checkGraph, contrast, logLayout } from './layout.mjs';
+import { checkGraph, contrast, logLayout, readable } from './layout.mjs';
 
 async function shortcuts(page, colorScheme) {
   await visible(theme(page, colorScheme));
@@ -207,7 +208,7 @@ async function diary(page) {
   await visible(button(page, 'Email me a code'));
   await guest(page);
   await tap(page, 'Food');
-  await visible(button(page, 'Estimate for me'));
+  await visible(ai(page, false));
   await visible(button(page, 'Next'));
   await layout(page, 'empty diary');
   const composer = meal(page);
@@ -262,8 +263,16 @@ async function diary(page) {
   await field(page, 'Calories').fill('300');
   await tap(page, 'Save');
   await visible(button(page, '22 left'));
-  await tap(page, 'Add Apple again, 90 kilocalories');
+  await tap(page, 'Add again');
+  await see(page, 'Add again');
+  await layout(page, 'foods to add again');
+  await tap(page, 'Add Apple again, 90 kilocalories, Today');
   await totals(368, [8, 30, 4]);
+  await tap(page, 'Add again');
+  await tap(page, 'Most often');
+  await visible(button(page, 'Add Apple again, 90 kilocalories, 2 times'));
+  assert.equal(await button(page, /^Add Porridge again/).count(), 0);
+  await tap(page, 'Close');
   await tap(page, '68 over');
   await see(page, 'Your day');
 }
@@ -281,7 +290,7 @@ async function watchMeals(page) {
       }
       if (command === 'account_request' && window.title) return browser(command, args).then(text => {
         const reply = JSON.parse(text);
-        reply.body.estimate.name = window.title;
+        if (reply.body?.estimate) reply.body.estimate.name = window.title;
         return JSON.stringify(reply);
       });
       return browser(command, args);
@@ -368,13 +377,14 @@ async function journal(page) {
 }
 
 // The words with a photo often say how much, and only the photo says of what.
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 async function photos(page) {
   const sent = await watchMeals(page);
   await tap(page, 'Food');
   await tap(page, 'Add a photo');
   await top(page).getByLabel('Choose photo').setInputFiles({
     name: 'meal.png', mimeType: 'image/png',
-    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+    buffer: pixel,
   });
   await visible(button(page, 'Remove photo'));
   assert.deepEqual(await sent(), []);
@@ -386,12 +396,193 @@ async function photos(page) {
   assert.match(body.image, /^data:image\/jpeg;base64,/);
   assert.equal(await button(page, 'Remove photo').count(), 0);
   await food(page, 'Pepperoni pizza').click();
-  await see(page, /You wrote: half of it/);
+  await see(page, 'half of it');
+  await tap(page, 'Edit and estimate again');
+  await see(page, 'The photo wasn’t kept, so say what was in it.');
+  await tap(page, 'Close');
+  // Without words, what was assumed is never taken for someone's own.
+  await page.evaluate(() => {
+    window.title = null;
+    navigator.clipboard.writeText = async text => { window.copied = text; };
+  });
+  await tap(page, 'Add a photo');
+  await top(page).getByLabel('Choose photo').setInputFiles({ name: 'meal.png', mimeType: 'image/png', buffer: pixel });
+  await visible(button(page, 'Remove photo'));
+  await send(page).click();
+  await see(page, 'Photo of a meal');
+  await tap(page, /^Chicken wrap, about 471/);
+  await see(page, 'Description');
+  assert.equal(await top(page).locator('.parts p').innerText(), 'Estimated with a photo.\nOne large wrap. Grilled, not fried');
+  const older = top(page).getByText(/^Saved by an earlier version/);
+  assert.equal(await older.count(), 0);
+  await tap(page, 'Copy');
+  await page.waitForFunction(() => window.copied === 'Chicken wrap');
+  await tap(page, 'Edit and estimate again');
+  assert.equal(await rewritten(page).inputValue(), 'Chicken wrap');
+  await see(page, 'The photo wasn’t kept, so say what was in it.');
+  assert.equal(await older.count(), 0);
+}
+
+// The original words can be copied, changed and sent again in place.
+async function reestimate(page) {
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async text => { window.copied = text; };
+  });
+  const count = () => top(page).locator('.row.food').count();
+  const before = await count();
+  await compose(page, 'i had a wrap lol');
+  await visible(button(page, /^A wrap, about 471/));
+  await tap(page, /^A wrap, about 471/);
+  await field(page, 'Calories').fill('500');
+  await tap(page, 'Save');
+  await tap(page, /^A wrap, 500 kilocalories/);
+  await tap(page, 'Copy');
+  await visible(page.getByText('Copied.'));
+  assert.equal(await page.evaluate(() => copied), 'i had a wrap lol');
+  await tap(page, 'Edit and estimate again');
+  const words = top(page).getByRole('textbox', { name: 'What to estimate' });
+  assert.equal(await words.inputValue(), 'i had a wrap lol');
+  await rewrite(page, 'Two falafel wraps');
+  const cost = await top(page).getByText(/^Uses 1 of the \d+ you have left today/).innerText();
+  const left = Number(cost.match(/of the (\d+)/)[1]);
+  await layout(page, 'estimate again');
+  // Cancel goes back to the words as they were, and nothing is left unsaved.
+  await tap(page, 'Cancel');
+  await visible(button(page, 'Copy'));
+  assert.equal(await words.count(), 0);
+  await tap(page, 'Edit and estimate again');
+  assert.equal(await words.inputValue(), 'i had a wrap lol');
+  await tap(page, 'Cancel');
+  await tap(page, 'Close');
+  await tap(page, /^A wrap, 500 kilocalories/);
+  await tap(page, 'Edit and estimate again');
+  await rewrite(page, 'Two falafel wraps');
+  // Changed words are not lost by accident.
+  await tap(page, 'Close');
+  await tap(page, 'Keep editing');
+  await tap(page, 'Estimate again');
+  await see(page, 'Working it out…');
+  assert.equal(await count(), before, 'The old numbers stay next to the new estimate');
+  // The same entry, estimated again, and one less for today.
+  await tap(page, /^Two falafel wraps, about 471/);
+  await see(page, 'Two falafel wraps');
+  await tap(page, 'Edit and estimate again');
+  await see(page, new RegExp(`^Uses 1 of the ${left - 1} you have left today`));
+  await tap(page, 'Close');
+  assert.equal(await count(), before + 1);
+}
+
+// An empty pad folds when someone taps elsewhere. Written words stay as a draft.
+async function drafts(page) {
+  await tap(page, 'Food');
+  const input = meal(page);
+  const focused = () => input.evaluate(el => el === document.activeElement);
+  const elsewhere = () => top(page).locator('.macros').click();
+  const height = () => input.evaluate(el => el.closest('form').offsetHeight);
+  const bar = await height();
+  const resting = await top(page).locator('.composer').evaluate(el => el.offsetHeight);
+  const draft = button(page, 'Discard draft');
+  await input.click();
+  assert.ok(await height() > bar + 80);
+  await elsewhere();
+  assert.equal(await focused(), false);
+  assert.equal(await height(), bar);
+  assert.equal(await draft.count(), 0);
+  // Escape folds it too, and takes the photo buttons with it.
+  await input.click();
+  await tap(page, 'Add a photo');
+  assert.equal(await button(page, 'Add a photo').getAttribute('aria-expanded'), 'true');
+  await input.press('Escape');
+  assert.equal(await focused(), false);
+  assert.equal(await height(), bar);
+  assert.equal(await button(page, 'Add a photo').getAttribute('aria-expanded'), 'false');
+  // Android can hide the keyboard and leave the field focused.
+  await input.click();
+  await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '265px'));
+  await visible(page.locator(ui.keyboard));
+  await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '0px'));
+  await page.waitForFunction(() => !document.activeElement.matches('textarea'));
+  await input.fill('Half a pizza');
+  assert.equal(await draft.count(), 0);
+  await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '265px'));
+  await visible(page.locator(ui.keyboard));
+  await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '0px'));
+  await visible(draft);
+  assert.equal(await height(), bar);
+  await input.click();
+  // Controls beside the pad belong to it.
+  await tap(page, 'Add more detail');
+  assert.equal(await field(page, 'More detail').count(), 1);
+  await field(page, 'More detail').fill('Thin crust');
+  await tap(page, 'You');
+  await tap(page, 'Food');
+  await visible(draft);
+  await layout(page, 'draft');
+  assert.equal(await focused(), false);
+  // More detail folds away with the pad, and its first words stay as a cue.
+  const composer = () => top(page).locator('.composer').evaluate(el => el.offsetHeight);
+  const cue = top(page).locator('.also');
+  const put = async () => {
+    await visible(cue);
+    assert.equal(await field(page, 'More detail').isVisible(), false);
+    assert.equal(await height(), bar);
+    assert.equal(await composer(), resting, 'A draft takes more room than an empty bar');
+    const [camera, hint] = [await button(page, 'Add a photo').boundingBox(), await cue.boundingBox()];
+    assert.ok(hint.x >= camera.x + camera.width, 'The detail lies on the camera');
+  };
+  await put();
+  assert.match(await cue.innerText(), /Thin crust$/);
+  // Coming back to the pad brings both back.
+  await input.click();
+  await visible(field(page, 'More detail'));
+  assert.equal(await field(page, 'More detail').inputValue(), 'Thin crust');
+  await elsewhere();
+  await put();
+  await page.reload();
+  await tap(page, 'Food');
+  await visible(draft);
+  assert.equal(await input.inputValue(), 'Half a pizza');
+  assert.equal(await field(page, 'More detail').inputValue(), 'Thin crust');
+  await put();
+  await draft.click();
+  assert.equal(await input.inputValue(), '');
+  await page.getByRole('status').getByRole('button', { name: 'Undo' }).click();
+  assert.equal(await input.inputValue(), 'Half a pizza');
+  assert.equal(await field(page, 'More detail').inputValue(), 'Thin crust');
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('burnout.preview.1.draft'))), ['Half a pizza', 'Thin crust']);
+  // However much was written, a draft folds to one line.
+  await input.fill(Array(9).fill('Chicken with rice and beans').join('\n'));
+  await input.press('Escape');
+  await visible(draft);
+  assert.equal(await height(), bar);
+  // Its second line does not show through the detail either.
+  const look = async words => {
+    await input.fill(words);
+    await input.press('Escape');
+    await put();
+    await page.waitForTimeout(100);
+    return PNG.sync.read(await top(page).locator('.composer form').screenshot()).data;
+  };
+  assert.ok((await look('Half a pizza')).equals(await look('Half a pizza\nCola')), 'A second line runs into the detail');
+  await input.fill('Half a pizza');
+  await send(page).click();
+  await visible(button(page, /^Half a pizza, about 471/));
+  assert.equal(await draft.count(), 0);
+  assert.equal(await page.evaluate(() => localStorage.getItem('burnout.preview.1.draft')), null);
 }
 
 async function estimates(page) {
   await tap(page, 'Food');
-  await visible(button(page, 'Enter myself'));
+  await visible(ai(page, true));
+  // Folded until asked for, then it follows each estimate.
+  const left = n => see(page, `${n} of 20 left today`);
+  const panel = top(page).locator('.composer');
+  const before = (await panel.boundingBox()).height;
+  await tap(page, 'Daily estimates');
+  await left(17);
+  // It opens in place, without taking any room from the diary.
+  assert.equal((await panel.boundingBox()).height, before);
+  await layout(page, 'estimate limits');
   await tap(page, /^\d+ kilocalories\. Daily total and targets$/);
   await see(page, 'Your day');
   for (const nutrient of ['Fibre', 'Sugar', 'Saturated fat', 'Sodium']) await see(page, nutrient);
@@ -409,9 +600,12 @@ async function estimates(page) {
   const wrap = food(page, 'Grilled wrap');
   await visible(wrap);
   assert.match(await wrap.innerText(), /≈\s*471/);
+  await left(16);
+  await tap(page, '16 of 20 left today');
+  await visible(button(page, 'Daily estimates'));
   await wrap.click();
   await see(page, 'What the estimate counted');
-  await see(page, /Fresh tortilla/);
+  await see(page, 'Grilled wrap\nFresh tortilla');
   await field(page, 'Calories').fill('490');
   await tap(page, 'Save');
   await visible(wrap);
@@ -440,9 +634,11 @@ async function estimates(page) {
   await field(page, 'Calories').fill('620');
   await tap(page, 'Add to diary');
   await visible(button(page, /^fail, 620 kilocalories/));
+  await reestimate(page);
   // Too long for a name: say so and keep every word.
   await meal(page).fill('a'.repeat(236));
-  await tap(page, 'Enter myself');
+  await ai(page, true).click();
+  await visible(ai(page, false));
   await send(page).click();
   await visible(page.getByRole('alert').filter({ hasText: 'Shorten this to 200 characters' }));
   assert.equal((await meal(page).inputValue()).length, 236);
@@ -638,6 +834,45 @@ async function unfold(page) {
   const folded = await heights('blur');
   assert.equal(folded.at(-1), bar);
   assert.ok(new Set(folded.filter(h => h > bar + 2 && h < pad - 2)).size > 3, 'The pad snapped shut: ' + folded);
+}
+
+// What is left glides out of the star and back, and the star pours and drains.
+async function star(page) {
+  await tap(page, 'Food');
+  await page.waitForTimeout(700);
+  const watch = (act, measure) => page.evaluate(async ([act, measure]) => {
+    const read = { width: () => document.querySelector('.ai').offsetWidth, level: () => new DOMMatrix(getComputedStyle(document.querySelector('.liquid')).transform).m42,
+      card: () => document.querySelector('.wrote').offsetHeight }[measure];
+    const seen = [read()], bar = document.querySelector('.composer').offsetHeight;
+    document.querySelector(act).click();
+    for (const end = performance.now() + 1300; performance.now() < end;) {
+      await new Promise(requestAnimationFrame);
+      seen.push(read());
+      if (document.querySelector('.composer').offsetHeight !== bar) throw Error('The composer changed its height');
+    }
+    return seen;
+  }, [act, measure]);
+  const glides = (seen, way, name) => {
+    const [a, b] = [seen[0], seen.at(-1)];
+    assert.ok(Math.sign(b - a) === way, name + ' went from ' + a + ' to ' + b);
+    assert.ok(new Set(seen.filter(v => Math.min(a, b) + 1 < v && v < Math.max(a, b) - 1)).size > 3, name + ' snapped: ' + seen);
+  };
+  glides(await watch('.star', 'width'), 1, 'Opening');
+  await see(page, '17 of 20 left today');
+  glides(await watch('.star', 'width'), -1, 'Closing');
+  await visible(button(page, 'Daily estimates'));
+  assert.ok(!await top(page).getByText('17 of 20 left today').isVisible());
+  glides(await watch('.ai [role=switch]', 'level'), 1, 'Draining');
+  glides(await watch('.ai [role=switch]', 'level'), -1, 'Pouring');
+  await page.waitForTimeout(2600);
+  assert.equal(await page.locator('.star [data-play]').count(), 0, 'It never comes to rest');
+  // The card in the sheet opens up for editing and closes again.
+  await compose(page, 'Grilled wrap');
+  await food(page, 'Grilled wrap').click();
+  await see(page, 'What you wrote');
+  await page.waitForTimeout(500);
+  glides(await watch('.wrote .acts button:last-child', 'card'), 1, 'Editing');
+  glides(await watch('.redo .btn.soft', 'card'), -1, 'Cancelling');
 }
 
 // Buttons work at the first tap while the pad is open, though it folds.
@@ -1034,7 +1269,8 @@ async function location(page) {
   assert.deepEqual(await page.evaluate(() => places), []);
   // The original words stay in the entry.
   await food(page, '2 eggs and toast').click();
-  await see(page, /You wrote: i just had 2 eggs n toast lol/);
+  await see(page, 'What you wrote');
+  await see(page, 'i just had 2 eggs n toast lol');
   await tap(page, 'Close');
   const chip = button(page, 'Use my location');
   await tap(page, 'Use my location');
@@ -1057,7 +1293,8 @@ async function location(page) {
   const long = 'big chicken burrito bowl with white rice, black beans, extra cheese and guac';
   await log(long, 'Big chicken burrito bowl');
   await food(page, 'Big chicken burrito bowl').click();
-  await see(page, new RegExp('You wrote: ' + long));
+  await see(page, 'What you wrote');
+  await see(page, long);
   await tap(page, 'Close');
   // Access taken away in the phone's settings never blocks a meal.
   await page.clock.setFixedTime(await page.evaluate(() => { window.refuse = true; return Date.now() + 16 * 60000; }));
@@ -1068,7 +1305,1090 @@ async function location(page) {
   assert.equal(await top(page).getByRole('switch', { name: 'Rough location with estimates' }).getAttribute('aria-checked'), 'false');
 }
 
+// What the service says is left, from the next time it is asked.
+async function quota(page, estimates) {
+  await page.evaluate(next => {
+    if (!window.quota) {
+      const browser = BurnoutPlatform.browser.bind(BurnoutPlatform);
+      BurnoutPlatform.browser = (command, args) => browser(command, args).then(text => {
+        const reply = command === 'account_request' && JSON.parse(text);
+        if (!reply?.body?.estimates) return text;
+        Object.assign(reply.body.estimates, window.quota);
+        return JSON.stringify(reply);
+      });
+    }
+    window.quota = next;
+  }, estimates);
+}
+
+// However much it says, the star and its switch stay whole beside the fade.
+async function quotaFits(page, scales) {
+  await tap(page, 'Food');
+  const star = top(page).locator('.star');
+  const hours = '2026-12-30T00:00:00Z', minutes = '2026-12-29T18:45:00Z';
+  const states = [
+    [{ used: 20, limit: 20, resets_at: hours }, '0 of 20 left today, resets in 6 hours', '0 left · resets in 6h'],
+    [{ used: 20, limit: 20, resets_at: minutes }, '0 of 20 left today, resets in 45 minutes', '0 left · resets in 45m'],
+    [{ used: 3, limit: 20, resets_at: hours }, '17 of 20 left today', '17 of 20 left'],
+    [{ used: 1, limit: 1000, resets_at: hours }, '999 of 1,000 left today', '999 of 1,000 left'],
+    [{ used: 1, limit: 10000, resets_at: hours }, '9,999 of 10,000 left today', '9,999 of 10,000 left'],
+  ];
+  for (const scale of scales) {
+    await page.evaluate(scale => { document.documentElement.style.fontSize = scale + '%'; }, scale);
+    for (const [estimates, spoken, shown] of states) {
+      const name = shown + ' at ' + scale + '%';
+      await quota(page, estimates);
+      // Scrolled along the row, it comes back whole.
+      await top(page).locator('.chips').evaluate(el => { el.scrollLeft = 12; });
+      await star.click();
+      await visible(button(page, spoken));
+      const found = await page.evaluate(() => {
+        const chips = document.querySelector('.chips'), ai = chips.querySelector('.ai'), words = ai.querySelector('.words');
+        const fade = Number(getComputedStyle(chips).maskImage.match(/100% - (\d+)px/)[1]);
+        const inside = (a, b) => a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
+        const box = el => el.getBoundingClientRect(), toggle = ai.querySelector('[role=switch]'), at = box(toggle);
+        return {
+          left: box(ai).left, right: box(ai).right, edge: box(chips).right - fade,
+          whole: [...ai.querySelectorAll('svg,.words,[role=switch],.toggle')].every(el => inside(box(el), box(ai))) && inside(box(words), box(ai.querySelector('.star')))
+            && words.scrollWidth <= words.clientWidth && inside(box(ai), { ...box(chips).toJSON() }),
+          apart: box(words).right <= at.left,
+          reached: [0.05, 0.5, 0.95].every(x => toggle.contains(document.elementFromPoint(at.left + at.width * x, at.top + at.height / 2))),
+          text: words.innerText.replace(/\s+/g, ' ').trim(),
+        };
+      });
+      assert.ok(found.left >= 0 && found.right <= found.edge, name + ' reaches the fade: ' + JSON.stringify(found));
+      assert.ok(found.whole && found.apart && found.reached, name + ' is cut off: ' + JSON.stringify(found));
+      assert.ok(found.text.startsWith(shown), found.text);
+      await layout(page, name);
+      await star.click();
+    }
+  }
+}
+
+// The last estimate shows, and every one after it a little more.
+async function lastEstimate(page) {
+  await tap(page, 'Food');
+  const star = top(page).locator('.star');
+  const look = async left => {
+    await quota(page, { used: 20 - left });
+    await star.click();
+    await visible(button(page, new RegExp('^' + left + ' of 20 left today')));
+    const box = await star.locator('svg').boundingBox();
+    const image = PNG.sync.read(await page.screenshot({ clip: box }));
+    await star.click();
+    return image;
+  };
+  const shots = {};
+  for (const left of [0, 1, 3, 10, 17, 20]) shots[left] = await look(left);
+  const changed = (a, b) => {
+    let n = 0;
+    for (let i = 0; i < a.data.length; i += 4) n += Math.hypot(...[0, 1, 2].map(c => a.data[i + c] - b.data[i + c])) > 60;
+    return n;
+  };
+  const filled = [1, 3, 10, 17, 20].map(left => changed(shots[left], shots[0]));
+  assert.ok(filled[0] >= 60, 'One left looks like none: ' + filled + ' pixels');
+  // Clearly less than three, and always growing.
+  assert.ok(filled[1] > filled[0] * 1.3, 'One looks like three: ' + filled);
+  assert.ok(filled.every((n, i) => !i || n > filled[i - 1]), 'Not in order: ' + filled);
+  // Off is as empty as none.
+  await ai(page, true).click();
+  await visible(ai(page, false));
+  const level = () => page.locator('.liquid').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).m42);
+  assert.equal(await level(), 25);
+}
+
+// Without an answer from the service nobody knows the limit. That is not a no.
+async function unknownQuota(open) {
+  const page = await open('?demo=1');
+  await page.addInitScript(() => {
+    window.offline = true;
+    let platform;
+    Object.defineProperty(window, 'BurnoutPlatform', { configurable: true, get: () => platform, set(value) {
+      platform = value;
+      const browser = value.browser.bind(value);
+      value.browser = (command, args) => command === 'account_request' && window.offline
+        ? new Promise((_, no) => setTimeout(no, 400, Error('offline'))) : browser(command, args);
+    } });
+  });
+  await page.reload();
+  await tap(page, 'Food');
+  await page.waitForTimeout(600);
+  await tap(page, 'Daily estimates');
+  await visible(button(page, 'Checking limit…'));
+  assert.equal(await top(page).getByText('Estimates are a paid extra').count(), 0);
+  await visible(button(page, 'Limit unknown. Burnout can’t be reached.'));
+  await layout(page, 'unknown limit');
+  await top(page).locator('.star').click();
+  await page.evaluate(() => { window.offline = false; });
+  await tap(page, 'Daily estimates');
+  await visible(button(page, '17 of 20 left today'));
+  // Someone without access still gets the explanation.
+  const other = await open('?demo=empty');
+  await guest(other);
+  await tap(other, 'Food');
+  await tap(other, 'Daily estimates');
+  await visible(top(other).getByRole('heading', { name: 'Estimates' }));
+}
+
+const rewritten = page => top(page).getByRole('textbox', { name: 'What to estimate' });
+// The caret arrives a frame after the box opens. Typing waits for it, as people do.
+async function rewrite(page, words) {
+  await page.waitForFunction(() => document.activeElement.ariaLabel === 'What to estimate');
+  await rewritten(page).fill(words);
+}
+const names = page => top(page).locator('.foods').evaluate(el => [...el.children].filter(e => e.matches('.food,.pending'))
+  .map(e => (e.querySelector('.name') || e.querySelector(':scope > span:not(.shot)')).innerText));
+
+// Changing the words and changing the numbers never cost each other.
+async function rewriting(page) {
+  const sent = await watchMeals(page);
+  await tap(page, 'Food');
+  const open = async () => { await tap(page, /^Porridge with banana, /); await tap(page, 'Edit and estimate again'); await visible(rewritten(page)); };
+  await open();
+  // Saving would drop the words, so it is out of reach until they are settled.
+  for (const name of ['Save', 'Delete']) assert.equal(await button(page, name).count(), 0, name + ' competes');
+  await rewrite(page, 'Porridge, two bowls');
+  await field(page, 'Food').press('Enter');
+  await visible(rewritten(page));
+  await layout(page, 'rewriting');
+  await tap(page, 'Cancel');
+  await visible(button(page, 'Save'));
+  // Cancel takes back the words alone.
+  await field(page, 'Food').fill('My porridge');
+  await field(page, 'Calories').fill('401');
+  await tap(page, 'Edit and estimate again');
+  assert.equal(await rewritten(page).inputValue(), 'Porridge with banana');
+  await rewrite(page, 'Something else');
+  await tap(page, 'Cancel');
+  const kept = async () => assert.deepEqual([await field(page, 'Food').inputValue(), await field(page, 'Calories').inputValue()], ['My porridge', '401']);
+  await kept();
+  // Changed by hand, a new estimate asks first and costs nothing until then.
+  await tap(page, 'Edit and estimate again');
+  await rewrite(page, 'Porridge, two bowls');
+  await tap(page, 'Estimate again');
+  await see(page, 'You also changed the name or numbers by hand. A new estimate replaces those changes.');
+  await layout(page, 'replace question');
+  const back = button(page, 'Go back');
+  await page.waitForFunction(() => document.activeElement?.innerText === 'Go back');
+  assert.equal(await button(page, 'Estimate again').count(), 0);
+  await back.click();
+  await page.waitForFunction(() => document.activeElement.innerText === 'Estimate again');
+  assert.equal(await rewritten(page).inputValue(), 'Porridge, two bowls');
+  await kept();
+  assert.deepEqual(await sent(), []);
+  // Kept and saved, without an estimate.
+  await tap(page, 'Cancel');
+  await tap(page, 'Save');
+  await visible(button(page, /^My porridge, 401 kilocalories/));
+  // Replaced on purpose.
+  await tap(page, /^My porridge, 401/);
+  await field(page, 'Calories').fill('402');
+  await tap(page, 'Edit and estimate again');
+  await rewrite(page, 'Porridge, two bowls');
+  await tap(page, 'Estimate again');
+  await tap(page, 'Replace and estimate');
+  await visible(button(page, /^Porridge, two bowls, about 471/));
+  // With nothing changed by hand it takes one tap.
+  await tap(page, /^Porridge, two bowls, about 471/);
+  await tap(page, 'Edit and estimate again');
+  await tap(page, 'Estimate again');
+  await see(page, 'Working it out…');
+  await visible(button(page, /^Porridge, two bowls, about 471/));
+  assert.deepEqual((await sent()).map(m => m.text), ['Porridge, two bowls', 'Porridge, two bowls']);
+}
+
+// Every word comes back as it was typed, however much there was.
+async function wording(page) {
+  const sent = await watchMeals(page);
+  await tap(page, 'Food');
+  const pad = meal(page), start = 'Breakfast:\n\n  2 eggs\n\n\n  toast\n\nLunch: ';
+  const words = start + 'x'.repeat(400 - start.length), more = 'y'.repeat(300);
+  await pad.click();
+  await page.keyboard.insertText(words + 'lost');
+  assert.equal(await pad.inputValue(), words);
+  await tap(page, 'Add more detail');
+  await field(page, 'More detail').click();
+  await page.keyboard.insertText(more + 'lost');
+  assert.equal(await field(page, 'More detail').inputValue(), more);
+  await page.evaluate(() => { window.title = 'Long meal'; });
+  await send(page).click();
+  await tap(page, /^Long meal, about 471/);
+  const shown = top(page).locator('.wrote p').first();
+  assert.equal(await shown.textContent(), words + '\n' + more);
+  assert.ok((await shown.innerText()).startsWith('Breakfast:\n\n  2 eggs\n\n\n  toast\n\nLunch:'), 'Lines or indents are gone');
+  await see(page, 'One large wrap. Grilled, not fried');
+  // The same room when estimating again, so nothing is cut there either.
+  await tap(page, 'Edit and estimate again');
+  assert.equal(await rewritten(page).inputValue(), words + '\n' + more);
+  assert.equal(await rewritten(page).getAttribute('maxlength'), '701');
+  await tap(page, 'Estimate again');
+  await see(page, 'Working it out…');
+  await tap(page, /^Long meal, about 471/);
+  assert.equal(await shown.textContent(), words + '\n' + more);
+  assert.equal((await sent())[1].text, words + '\n' + more);
+  await tap(page, 'Close');
+  // An answer stays with the question it belongs to.
+  await page.evaluate(() => { window.title = null; });
+  await compose(page, 'stuff');
+  const answer = top(page).getByPlaceholder('Your answer');
+  assert.equal(await answer.getAttribute('maxlength'), '300');
+  await answer.fill('One large wrap');
+  await tap(page, 'Send');
+  await tap(page, /^Stuff, about 471/);
+  assert.equal(await shown.textContent(), 'stuff\nOne large wrap');
+}
+
+// Nothing that folds keeps the keyboard, not even while it closes.
+async function folding(page) {
+  await tap(page, 'Food');
+  await tap(page, /^Porridge with banana, /);
+  const edit = button(page, 'Edit and estimate again');
+  await visible(edit);
+  await page.waitForTimeout(600);
+  const tabbing = async (name, keys) => {
+    const seen = new Set();
+    for (const key of keys) {
+      await page.keyboard.press(key);
+      const at = await page.evaluate(() => {
+        const el = document.activeElement;
+        return { folded: !!el.closest('.reveal:not(.open)'), inside: !!el.closest('.sheet,.layer:not(.covered)'), el: el.ariaLabel || el.innerText?.slice(0, 30) || el.tagName };
+      });
+      assert.ok(!at.folded, name + ': ' + key + ' reached ' + at.el + ' in something folded');
+      assert.ok(at.inside, name + ': ' + key + ' left the sheet for ' + at.el);
+      seen.add(at.el);
+    }
+    assert.ok(seen.size > 2, name + ' did not move: ' + [...seen]);
+  };
+  // Moving the focus never pushes what unfolded out of its own box.
+  const settled = async name => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.reveal.open > div')]
+    .filter(el => el.checkVisibility() && (el.scrollTop || el.scrollHeight > el.clientHeight + 1))
+    .map(el => [el.innerText.slice(0, 40), el.scrollTop, el.scrollHeight, el.clientHeight])), [], name + ' is cut off');
+  const keys = [...Array(7).fill('Tab'), ...Array(14).fill('Shift+Tab')];
+  for (let round = 0; round < 2; round++) {
+    // At once, and again when everything has settled.
+    await edit.click();
+    assert.equal(await page.locator('.reveal:not(.open):not([inert])').count(), 0, 'Folded but within reach');
+    await page.waitForFunction(() => document.activeElement.ariaLabel === 'What to estimate');
+    await tabbing('Opening', keys);
+    await page.waitForTimeout(500);
+    await tabbing('Open', keys);
+    await settled('Open');
+    const sheet = await top(page).locator('.sheet').boundingBox();
+    assert.ok(sheet.y >= 59, 'The sheet went under the clock: ' + sheet.y);
+    await layout(page, 'rewriting with the caret in it');
+    await rewritten(page).focus();
+    await button(page, 'Cancel').click();
+    await page.waitForFunction(() => document.activeElement.innerText === 'Edit and estimate again');
+    await tabbing('Closing', keys);
+    await page.waitForTimeout(500);
+    await tabbing('Closed', keys);
+    await settled('Closed');
+  }
+  // What takes the place of a link takes its focus, without opening a keyboard.
+  await page.keyboard.press('Tab');
+  await button(page, 'Fibre, sugar, salt…').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement.ariaLabel === 'Fibre, sugar, salt');
+  await page.keyboard.press('Tab');
+  assert.ok(await field(page, 'Fibre').evaluate(el => el === document.activeElement));
+}
+
+// Saves these foods, as [name, kcal, hour of 29 December], and opens the diary.
+async function seed(page, foods) {
+  await begin(page);
+  await page.evaluate(foods => {
+    const saved = JSON.parse(localStorage.burnout);
+    saved.foods = foods.map(([name, kcal, hour], i) => ({
+      id: 'seed-' + i, day: '2026-12-29', tz_offset_min: 0, at_ms: Date.UTC(2026, 11, 29, 0, 0, i) + hour * 36e5, name, detail: '',
+      nutrition: { kcal, protein_mg: 0, carbs_mg: 0, fat_mg: 0, fiber_mg: null, sugar_mg: null, sat_fat_mg: null, sodium_mg: null },
+      source: 'manual', edited: false, items: [],
+    }));
+    localStorage.burnout = JSON.stringify(saved);
+  }, foods);
+  await page.reload();
+  await tap(page, 'Food');
+  await page.waitForTimeout(700);
+}
+
+// The switch stays under the finger, whatever either list holds.
+async function addAgain(page) {
+  const long = 'Unbroken'.repeat(25);
+  const many = Array.from({ length: 24 }, (_, i) => ['Food ' + i, 100 + i, i % 12]);
+  const still = async name => {
+    await tap(page, 'Add again');
+    await page.waitForTimeout(600);
+    // Back and forth, mostly before the lists have arrived.
+    const seen = await page.evaluate(async () => {
+      const tops = () => ['.sheet-head', '.seg', '.sheet'].map(s => document.querySelector(s).getBoundingClientRect().top);
+      const [recent, often] = document.querySelectorAll('.lists > .sheet-body');
+      const x = () => recent.getBoundingClientRect().left / recent.offsetWidth;
+      const buttons = document.querySelectorAll('.seg button'), places = [tops()], turns = [];
+      const frame = () => new Promise(requestAnimationFrame);
+      for (const [i, frames] of [30, 5, 5, 4, 6, 5, 40, 40].entries()) {
+        const before = x();
+        buttons[(i + 1) % 2].click();
+        await frame(); await frame();
+        turns.push(Math.abs(x() - before));
+        for (let n = 0; n < frames; n++) { await frame(); places.push(tops()); }
+        if (recent.inert === often.inert) throw Error('Both lists are within reach');
+      }
+      return { places, turns, end: [recent.inert, often.inert], x: x() };
+    });
+    for (const at of seen.places) for (const [i, y] of at.entries()) assert.ok(Math.abs(y - seen.places[0][i]) < 0.5, name + ' moved: ' + JSON.stringify([seen.places[0], at]));
+    assert.ok(Math.max(...seen.turns) < 0.6, name + ' snapped over: ' + seen.turns);
+    assert.deepEqual(seen.end, [false, true]);
+    assert.ok(Math.abs(seen.x) < 0.01, name + ' never arrived');
+  };
+  await seed(page, [...many, ['Apple', 90, 13], ['Apple', 90, 14], [long, 1234, 15]]);
+  await still('One favourite');
+  await visible(button(page, 'Add Apple again, 90 kilocalories, Today'));
+  // A name without a space makes room for its calories.
+  const row = button(page, 'Add ' + long + ' again, 1234 kilocalories, Today');
+  assert.ok(await row.evaluate(el => {
+    const [name, kcal] = [el.children[0], el.querySelector('.end')];
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    return range.getBoundingClientRect().right <= kcal.getBoundingClientRect().left && el.scrollWidth <= el.clientWidth;
+  }), 'A long name runs into the calories');
+  await layout(page, 'a long name to add again');
+  await tap(page, 'Most often');
+  await visible(button(page, 'Add Apple again, 90 kilocalories, 2 times'));
+  assert.equal(await button(page, /^Add .* again/).count(), 1);
+  // The last choice is there straight away next time.
+  await page.waitForTimeout(500);
+  await tap(page, 'Close');
+  await tap(page, 'Add again');
+  await visible(button(page, 'Add Apple again, 90 kilocalories, 2 times'));
+  await tap(page, 'Recent');
+  await tap(page, 'Close');
+  await page.evaluate(() => {
+    const saved = JSON.parse(localStorage.burnout);
+    saved.foods = saved.foods.filter(f => f.id !== 'seed-24');
+    localStorage.burnout = JSON.stringify(saved);
+  });
+  await page.reload();
+  await tap(page, 'Food');
+  await page.waitForTimeout(700);
+  await still('No favourites');
+  await tap(page, 'Most often');
+  await see(page, 'No favourites yet');
+}
+
+// An older meal estimated again stays where it is in the day.
+async function inPlace(page) {
+  await tap(page, 'Food');
+  const order = ['Porridge with banana', 'Flat white', 'Chicken wrap and a side salad', 'Greek yoghurt, honey'];
+  assert.deepEqual(await names(page), order);
+  // The diary also shows behind the sheet.
+  const scroll = () => page.locator(ui.pane).evaluate(el => el.scrollTop);
+  const again = async (row, words) => {
+    await tap(page, row);
+    await tap(page, 'Edit and estimate again');
+    await rewrite(page, words);
+    const before = await scroll();
+    await tap(page, 'Estimate again');
+    await top(page).locator('.pending').waitFor();
+    assert.equal(await scroll(), before, 'The page moved as ' + words + ' started waiting');
+  };
+  const first = (name, when) => names(page).then(now => assert.deepEqual(now, [name, ...order.slice(1)], when));
+  // Long enough for someone to have looked at the page before the reply.
+  await again(/^Porridge with banana, /, 'Oats');
+  await first('Oats', 'waiting');
+  const before = await scroll();
+  await visible(button(page, /^Oats, about 471/));
+  await first('Oats', 'done');
+  assert.equal(await scroll(), before, 'The page moved');
+  await again(/^Oats, about/, 'fail');
+  await see(page, 'Estimates aren’t available right now.');
+  await first('fail', 'failed');
+  await layout(page, 'failed in place');
+  await tap(page, 'Try again');
+  await see(page, 'Working it out…');
+  await first('fail', 'trying again');
+  await see(page, 'Estimates aren’t available right now.');
+  // Whoever gives up has the old numbers back.
+  await tap(page, 'Remove');
+  await visible(button(page, /^Oats, about 471/));
+  await first('Oats', 'given up');
+  await again(/^Oats, about/, 'stuff');
+  await see(page, 'What was in it, and roughly how much?');
+  await first('stuff', 'asked');
+  await top(page).getByPlaceholder('Your answer').fill('One wrap');
+  await tap(page, 'Send');
+  await visible(button(page, /^Stuff, about 471/));
+  await first('Stuff', 'answered');
+  await again(/^Stuff, about/, 'slow roast');
+  await page.clock.setFixedTime(await page.evaluate(() => Date.now() + 21000));
+  await tap(page, 'Stop');
+  await see(page, 'Stopped.');
+  await first('slow roast', 'stopped');
+  // A new meal still goes to the end.
+  await compose(page, 'Tea');
+  await visible(food(page, 'Tea'));
+  assert.deepEqual(await names(page), ['slow roast', ...order.slice(1), 'Tea']);
+}
+
+// What played once is over, whenever someone leaves and comes back.
+async function visits(page) {
+  const playing = () => page.evaluate(() => document.getAnimations()
+    .filter(a => a.animationName && a.effect.getTiming().iterations !== Infinity && a.effect.target.closest('.pane:not([hidden]) .foods, .pane:not([hidden]) .composer'))
+    .map(a => a.animationName));
+  const visit = async () => {
+    await button(page, 'Train').click();
+    await page.waitForTimeout(250);
+    await button(page, 'Food').click();
+    const seen = new Set();
+    for (let i = 0; i < 8; i++) { await page.waitForTimeout(40); for (const name of await playing()) seen.add(name); }
+    return [...seen].sort();
+  };
+  await tap(page, 'Food');
+  // Leaving halfway through the first pour and the first rows.
+  await page.waitForTimeout(200);
+  assert.deepEqual(await visit(), [], 'after a first look');
+  await tap(page, 'Daily estimates');
+  await page.waitForTimeout(150);
+  assert.ok((await playing()).some(n => n.startsWith('twinkle')), 'The star did not answer');
+  assert.deepEqual(await visit(), [], 'halfway through a tap on the star');
+  // Halfway through an arrival, with the star pouring and the squares burning out.
+  await compose(page, 'Toast');
+  await page.waitForFunction(() => document.querySelector('.food.fresh .embers') && document.querySelector('.liquid[data-play]'));
+  const arrival = await playing();
+  for (const name of ['burn-out', 'count-in', 'wash']) assert.ok(arrival.includes(name), name + ' did not play: ' + arrival);
+  assert.deepEqual(await visit(), [], 'halfway through an arrival');
+  assert.equal(await page.locator('.embers,.food.fresh').count(), 0, 'Burnt out but still there');
+  // Left alone to finish.
+  await compose(page, 'Soup');
+  await visible(food(page, 'Soup'));
+  await page.waitForTimeout(4200);
+  assert.equal(await page.locator('.embers,.food.fresh,.food.arriving,.star [data-play]').count(), 0);
+  assert.deepEqual(await visit(), [], 'after an arrival');
+  await compose(page, 'fail');
+  await see(page, 'Estimates aren’t available right now.');
+  await page.waitForTimeout(700);
+  assert.deepEqual(await visit(), [], 'with a problem waiting');
+  await tap(page, 'Remove');
+  // What happened elsewhere waits to be seen, and is then seen once.
+  await compose(page, 'Curry');
+  await button(page, 'Train').click();
+  await page.waitForTimeout(2400);
+  await button(page, 'Food').click();
+  await page.waitForTimeout(120);
+  const late = await playing();
+  for (const name of ['count-in', 'slosh']) assert.ok(late.some(n => n.startsWith(name)), name + ' was missed: ' + late);
+  assert.deepEqual(await visit(), [], 'after seeing it');
+}
+
+// A demo never touches the words of someone using the app in this browser.
+async function draftStorage(page) {
+  const stored = key => page.evaluate(key => localStorage.getItem(key), key);
+  await begin(page);
+  await tap(page, 'Food');
+  await meal(page).fill('Real words');
+  await top(page).locator('.macros').click();
+  assert.deepEqual(JSON.parse(await stored('burnout.draft')), ['Real words', '']);
+  const origin = new URL(page.url()).origin;
+  await page.goto(origin + '/?demo=1');
+  await tap(page, 'Food');
+  assert.equal(await meal(page).inputValue(), '');
+  await meal(page).fill('Demo words');
+  await top(page).locator('.macros').click();
+  assert.deepEqual(JSON.parse(await stored('burnout.preview.1.draft')), ['Demo words', '']);
+  await tap(page, 'Discard draft');
+  assert.equal(await stored('burnout.preview.1.draft'), null);
+  assert.deepEqual(JSON.parse(await stored('burnout.draft')), ['Real words', '']);
+  await page.goto(origin + '/');
+  await tap(page, 'Food');
+  assert.equal(await meal(page).inputValue(), 'Real words');
+  // No room: said once, and the words stay on the pad.
+  await page.evaluate(() => {
+    const keep = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.endsWith('.draft')) throw new DOMException('Full', 'QuotaExceededError');
+      return keep.call(this, key, value);
+    };
+  });
+  await meal(page).fill('Real words, and more');
+  const notice = page.getByRole('alert').filter({ hasText: 'Couldn’t keep this draft on your device.' });
+  await visible(notice);
+  await notice.getByRole('button', { name: 'Dismiss' }).click();
+  await notice.waitFor({ state: 'detached' });
+  await meal(page).fill('Real words, and more still');
+  await page.waitForTimeout(100);
+  assert.equal(await notice.count(), 0, 'Said at every letter');
+  assert.equal(await meal(page).inputValue(), 'Real words, and more still');
+}
+
+// Without the clipboard API the words go through a text box that leaves no trace.
+async function clipboard(page) {
+  await tap(page, 'Food');
+  await tap(page, /^Porridge with banana, /);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw Error('refused'); };
+    document.execCommand = () => { window.copied = document.activeElement.value; if (window.broken) throw Error('broken'); return true; };
+  });
+  const copy = async text => {
+    const boxes = await page.locator('textarea').count();
+    await button(page, 'Copy').focus();
+    await page.keyboard.press('Enter');
+    await visible(page.getByText(text));
+    assert.equal(await page.evaluate(() => copied), 'Porridge with banana');
+    assert.equal(await page.locator('textarea').count(), boxes, 'The text box stayed');
+    assert.match(await page.evaluate(() => document.activeElement.ariaLabel), /^Cop(y|ied)$/);
+  };
+  await copy('Copied.');
+  await visible(button(page, 'Copy'));
+  await page.evaluate(() => { window.broken = true; });
+  await copy('Couldn’t copy that. Select the text and copy it.');
+}
+
+// Orange words on a tinted card need more ink than on the page, also in a
+// browser that cannot mix colours.
+async function actions(page, mixing) {
+  if (!mixing) {
+    const dropped = await page.evaluate(() => {
+      let dropped = 0;
+      for (const sheet of document.styleSheets) for (let i = sheet.cssRules.length; i--;) {
+        const rule = sheet.cssRules[i];
+        if (rule instanceof CSSSupportsRule && rule.conditionText.includes('color-mix')) { sheet.deleteRule(i); dropped++; }
+      }
+      return dropped;
+    });
+    assert.ok(dropped > 5, 'Nothing to fall back from');
+  }
+  for (const mode of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: mode });
+    await visible(theme(page, mode));
+    if (mode === 'light') await tap(page, 'Food');
+    await tap(page, /^Porridge with banana, /);
+    for (const name of ['Copy', 'Edit and estimate again']) await readable(button(page, name), name + ' in ' + mode, 4.8);
+    await tap(page, 'Edit and estimate again');
+    await readable(button(page, 'Estimate again'), 'Estimate again in ' + mode);
+    await field(page, 'Calories').fill('1');
+    await tap(page, 'Estimate again');
+    for (const name of ['Go back', 'Replace and estimate']) await readable(button(page, name), name + ' in ' + mode);
+    await tap(page, 'Close');
+    await tap(page, 'Discard changes');
+  }
+}
+
+// Holds every estimate back until release(), as a slow connection would, or
+// another command, like a phone still looking for its location.
+async function hold(page, what = '/nutrition/estimate') {
+  await page.evaluate(what => {
+    const browser = BurnoutPlatform.browser.bind(BurnoutPlatform), gate = new Promise(open => { window.release = open; });
+    BurnoutPlatform.browser = async (command, args) => {
+      if ((command + ' ' + args).includes(what)) await gate;
+      return browser(command, args);
+    };
+  }, what);
+  return () => page.evaluate(() => window.release());
+}
+
+// Another device changes a food, or deletes it without a change, and a sync
+// brings that here. The sheet on top stays as it is.
+async function elsewhere(page, name, change) {
+  const id = (await page.evaluate(() => JSON.parse(localStorage['burnout.preview.1']).foods)).find(f => f.name === name && f.day === '2026-12-29').id;
+  // In step with the account first, or this would be a conflict of two edits.
+  await page.waitForFunction(id => {
+    const sent = window.agreed?.[id], food = JSON.parse(localStorage['burnout.preview.1']).foods.find(f => f.id === id);
+    return JSON.parse(localStorage['burnout.preview.1.sync'] || '{}').known?.['food/' + id] && (!sent || (sent.name === food.name && sent.detail === food.detail));
+  }, id);
+  await page.evaluate(([id, change]) => {
+    if (!window.incoming) {
+      const browser = BurnoutPlatform.browser.bind(BurnoutPlatform);
+      window.incoming = []; window.agreed = {}; window.remote = 1000;
+      BurnoutPlatform.browser = async (command, args) => {
+        const reply = await browser(command, args);
+        if (command !== 'account_request' || !args.includes('/v1/sync')) return reply;
+        // What this phone sends from here on comes after what it received.
+        const page = JSON.parse(reply);
+        if (page.body.results) {
+          for (const result of page.body.results) result.rev = ++window.remote;
+          for (const { id, data } of JSON.parse(args).body.changes) window.agreed[id] = data;
+        } else page.body.records = window.incoming.splice(0);
+        page.body.cursor = window.remote;
+        return JSON.stringify(page);
+      };
+    }
+    const food = JSON.parse(localStorage['burnout.preview.1']).foods.find(f => f.id === id);
+    const data = change && { ...food, ...change, nutrition: { ...food.nutrition, ...change.nutrition } };
+    window.agreed[id] = data;
+    window.incoming.push({ kind: 'food', id, rev: ++window.remote, deleted: !data, data });
+    window.dispatchEvent(new Event('online'));
+  }, [id, change]);
+  await page.waitForFunction(([id, change]) => {
+    const food = JSON.parse(localStorage['burnout.preview.1']).foods.find(f => f.id === id);
+    return change ? food && Object.entries(change).every(([k, v]) => k === 'nutrition' ? food.nutrition.kcal === v.kcal : food[k] === v) : !food;
+  }, [id, change]);
+}
+
+// Numbers that arrived from another device are never replaced unseen.
+async function conflicts(page) {
+  const sent = await watchMeals(page);
+  await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
+  await tap(page, 'Food');
+  const changed = 'This meal was changed on another device, so nothing was sent. Copy your words, then close this and open the meal again.';
+  const edit = async (row, words) => {
+    await tap(page, row);
+    await tap(page, 'Edit and estimate again');
+    await rewrite(page, words);
+  };
+  // Nothing is sent, and the words stay within reach.
+  const refused = async (message, words) => {
+    await see(page, message);
+    await page.waitForFunction(() => document.activeElement.innerText === 'Copy your words');
+    assert.equal(await rewritten(page).inputValue(), words);
+    for (const name of ['Estimate again', 'Replace and estimate', 'Save']) assert.equal(await button(page, name).count(), 0, name + ' is still offered');
+    await layout(page, 'changed elsewhere');
+    await tap(page, 'Copy your words');
+    await visible(page.getByText('Copied.'));
+    assert.equal(await page.evaluate(() => copied), words);
+    await page.waitForTimeout(2000);
+    assert.deepEqual(await sent(), []);
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    await tap(page, 'Close');
+    await tap(page, 'Discard changes');
+    assert.equal(await top(page).locator('.pending').count(), 0);
+  };
+  // Changed before it is sent.
+  await edit(/^Porridge with banana, /, 'Porridge, two bowls');
+  await elsewhere(page, 'Porridge with banana', { name: 'Porridge and nuts', nutrition: { kcal: 999 } });
+  assert.equal(await rewritten(page).inputValue(), 'Porridge, two bowls');
+  await tap(page, 'Estimate again');
+  await refused(changed, 'Porridge, two bowls');
+  await visible(button(page, /^Porridge and nuts, .*999 kilocalories/));
+  // Changed while it asks about numbers changed by hand.
+  await edit(/^Porridge and nuts, /, 'Porridge, three bowls');
+  await field(page, 'Calories').fill('1');
+  await tap(page, 'Estimate again');
+  await visible(button(page, 'Replace and estimate'));
+  await elsewhere(page, 'Porridge and nuts', { nutrition: { kcal: 888 } });
+  await tap(page, 'Replace and estimate');
+  await refused(changed, 'Porridge, three bowls');
+  await visible(button(page, /^Porridge and nuts, .*888 kilocalories/));
+  // Deleted before it is sent.
+  await edit(/^Porridge and nuts, /, 'Porridge, four bowls');
+  await elsewhere(page, 'Porridge and nuts', null);
+  await tap(page, 'Estimate again');
+  await refused('This meal was deleted on another device, so nothing was sent. Copy your words if you want to add it again.', 'Porridge, four bowls');
+  assert.equal(await button(page, /^Porridge/).count(), 0);
+  // The latest numbers can be estimated again once they have been seen.
+  await elsewhere(page, 'Flat white', { source: 'estimate', nutrition: { kcal: 222 } });
+  await edit(/^Flat white, .*222 kilocalories/, 'Large flat white');
+  await tap(page, 'Estimate again');
+  await visible(button(page, /^Large flat white, about 471/));
+  assert.equal((await sent()).length, 1);
+}
+
+// Once the sheet has closed, a change from another device still wins. The words
+// stay beside it, whatever else is being written.
+async function lateConflicts(page) {
+  const sent = await watchMeals(page);
+  await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
+  await tap(page, 'Food');
+  await tap(page, 'Use my location');
+  await see(page, 'Use your location?');
+  await tap(page, 'Use my location');
+  await visible(button(page, 'Use my location').and(page.locator('[aria-pressed=true]')));
+  await meal(page).fill('Half a pizza');
+  await tap(page, 'Add more detail');
+  await field(page, 'More detail').fill('Thin crust');
+  await top(page).locator('.macros').click();
+  const draft = async () => {
+    assert.equal(await meal(page).inputValue(), 'Half a pizza');
+    assert.equal(await field(page, 'More detail').inputValue(), 'Thin crust');
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('burnout.preview.1.draft'))), ['Half a pizza', 'Thin crust']);
+  };
+  const changed = 'This meal was changed on another device, so your estimate didn’t replace it. Copy your words if you still need them.';
+  const deleted = 'This meal was deleted on another device, so your estimate didn’t bring it back. Copy your words if you want to add it again.';
+  const waiting = top(page).locator('.pending');
+  for (const [what, name, change] of [
+    ['location_read', 'Porridge with banana', { name: 'Porridge and nuts', nutrition: { kcal: 999 } }],
+    ['location_read', 'Chicken wrap and a side salad', null],
+    ['/nutrition/estimate', 'Flat white', { nutrition: { kcal: 333 } }],
+    ['/nutrition/estimate', 'Greek yoghurt, honey', null],
+  ]) {
+    const early = what === 'location_read', words = name + ':\n\n  twice as much';
+    await elsewhere(page, name, { source: 'estimate' });
+    const before = (await sent()).length, looks = await page.evaluate(() => places.length);
+    // The last known location has to be too old to use again.
+    await page.clock.setFixedTime(await page.evaluate(() => Date.now() + 16 * 60000));
+    await tap(page, new RegExp('^' + name + ', '));
+    await tap(page, 'Edit and estimate again');
+    await rewrite(page, words);
+    const release = await hold(page, what);
+    await tap(page, 'Estimate again');
+    await see(page, 'Working it out…');
+    await elsewhere(page, name, change);
+    // What arrived is in sight even before the estimate gives up.
+    const row = button(page, new RegExp('^' + (change?.name || name) + ', .*' + (change?.nutrition.kcal || '') + ' kilocalories'));
+    if (change) await visible(row); else assert.equal(await row.count(), 0);
+    assert.equal((await sent()).length, before);
+    await release();
+    await see(page, change ? changed : deleted);
+    await page.waitForTimeout(1900);
+    assert.equal(await page.evaluate(() => places.length), looks + 1);
+    assert.equal((await sent()).length, before + (early ? 0 : 1), 'Estimates used after ' + what);
+    // Nothing anyone does elsewhere takes it away.
+    await top(page).locator('.macros').click();
+    await tap(page, 'You');
+    await tap(page, 'Food');
+    await page.clock.setFixedTime(await page.evaluate(() => Date.now() + 60000));
+    await see(page, change ? changed : deleted);
+    assert.equal(await waiting.count(), 1);
+    assert.equal(await waiting.locator('> span').innerText(), words);
+    assert.equal(await button(page, 'Try again').count(), 0);
+    if (change) {
+      await visible(row);
+      const order = await names(page), at = order.indexOf(change.name || name);
+      assert.equal(order[at + 1], words, 'Not beside its meal');
+    } else assert.equal(await row.count(), 0);
+    await draft();
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await visible(theme(page, colorScheme));
+      await layout(page, 'late conflict in ' + colorScheme);
+      await readable(button(page, 'Copy your words'), 'Copy your words in ' + colorScheme);
+    }
+    await tap(page, 'Copy your words');
+    await visible(page.getByText('Copied.'));
+    assert.equal(await page.evaluate(() => copied), words);
+    assert.equal(await waiting.count(), 1, 'Copying took it away');
+    await tap(page, 'Remove');
+    assert.equal(await waiting.count(), 0);
+    if (change) await visible(row); else assert.equal(await row.count(), 0);
+    await draft();
+  }
+}
+
+// What was sent is what was there when it was sent, however long someone thinks
+// about the permission and whatever another tab writes in the meantime.
+async function permission(open) {
+  const page = await open('?demo=1');
+  const sent = await watchMeals(page);
+  const other = await open('?demo=1', { beside: page });
+  await tap(other, 'Food');
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('burnout.preview.1.draft')));
+  const refuse = async () => {
+    await tap(page, 'You');
+    await top(page).getByRole('switch', { name: 'Meal estimates and web search', checked: true }).click();
+    await visible(top(page).getByRole('switch', { name: 'Meal estimates and web search', checked: false }));
+    await tap(page, 'Food');
+  };
+  const write = async (page, words, detail) => {
+    await meal(page).fill(words);
+    // A draft with more detail folds that away until someone comes back to it.
+    await meal(page).click();
+    if (await button(page, 'Add more detail').count()) await tap(page, 'Add more detail');
+    await visible(field(page, 'More detail'));
+    await field(page, 'More detail').fill(detail);
+    await top(page).locator('.macros').click();
+  };
+  const ask = async () => {
+    await send(page).click();
+    await see(page, 'Allow meal estimates?');
+  };
+  const holds = async (words, detail) => {
+    await page.waitForFunction(words => document.querySelector('.composer textarea').value === words, words);
+    // Also from under the question.
+    assert.equal(await page.locator('.composer label.field input').inputValue(), detail);
+    assert.deepEqual(await stored(), words ? [words, detail] : null);
+  };
+  const last = async () => { const all = await sent(), { text, detail, image } = all.at(-1); return [all.length, text, detail, !!image]; };
+  // The other tab writes, and this one shows that under the question.
+  await refuse();
+  await write(page, 'Grilled wrap', 'Large');
+  await ask();
+  await write(other, 'Unfinished soup', 'With cream');
+  await holds('Unfinished soup', 'With cream');
+  assert.deepEqual(await sent(), []);
+  await tap(page, 'Allow');
+  await visible(food(page, 'Grilled wrap'));
+  assert.deepEqual(await last(), [1, 'Grilled wrap', 'Large', false]);
+  await holds('Unfinished soup', 'With cream');
+  assert.equal(await food(page, 'Unfinished soup').count(), 0);
+  await layout(page, 'a draft from another tab');
+  // With a photo of its own it does not follow, but still erases nothing.
+  await refuse();
+  await write(page, 'Falafel wrap', 'Small');
+  await tap(page, 'Add a photo');
+  await top(page).getByLabel('Choose photo').setInputFiles({ name: 'meal.png', mimeType: 'image/png', buffer: pixel });
+  await visible(button(page, 'Remove photo'));
+  await ask();
+  await write(other, 'Unfinished stew', 'With beans');
+  await page.waitForFunction(() => localStorage.getItem('burnout.preview.1.draft').includes('beans'));
+  assert.equal(await page.locator('.composer textarea').inputValue(), 'Falafel wrap');
+  await tap(page, 'Allow');
+  await visible(food(page, 'Falafel wrap'));
+  assert.deepEqual(await last(), [2, 'Falafel wrap', 'Small', true]);
+  await holds('Unfinished stew', 'With beans');
+  assert.equal(await button(page, 'Remove photo').count(), 0);
+  // Closing the question sends nothing, and the next try sends what is there then.
+  await refuse();
+  await ask();
+  await tap(page, 'Close');
+  await write(page, 'Finished stew', 'No beans');
+  await page.waitForTimeout(300);
+  assert.equal((await sent()).length, 2);
+  await ask();
+  await tap(page, 'Allow');
+  await visible(food(page, 'Finished stew'));
+  assert.deepEqual(await last(), [3, 'Finished stew', 'No beans', false]);
+  await page.waitForFunction(() => document.querySelector('.composer textarea').value === '');
+  assert.equal(await stored(), null);
+}
+
+// Entries from before the words had a clear end keep every line.
+async function oldWording(page) {
+  const sent = await watchMeals(page);
+  await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
+  await tap(page, 'Food');
+  const note = 'Saved by an earlier version, so this can include what the estimate assumed. Check the lines before estimating again.';
+  const shown = top(page).locator('.wrote p').first();
+  let done = 0;
+  const noted = () => visible(top(page).getByText(note, { exact: true }).filter({ visible: true }));
+  for (const [name, words] of [['Porridge with banana', 'Two eggs\ntoast\nOne serving'], ['Flat white', 'Breakfast:\n\n  flat white\n\nlarge\nWhole milk']]) {
+    await elsewhere(page, name, { source: 'estimate', detail: 'You wrote: ' + words });
+    await tap(page, new RegExp('^' + name + ', '));
+    assert.equal(await shown.textContent(), words);
+    await noted();
+    await layout(page, 'words of an earlier version');
+    await tap(page, 'Copy');
+    await visible(page.getByText('Copied.'));
+    assert.equal(await page.evaluate(() => copied), words);
+    await tap(page, 'Edit and estimate again');
+    await visible(rewritten(page));
+    assert.equal(await rewritten(page).inputValue(), words);
+    await noted();
+    await layout(page, 'editing words of an earlier version');
+    // Without the assumption, the next version of it is certain.
+    const mine = words.slice(0, words.lastIndexOf('\n'));
+    await rewrite(page, mine);
+    await page.evaluate(() => { window.title = 'Eaten'; });
+    await tap(page, 'Estimate again');
+    await see(page, 'Working it out…');
+    await top(page).locator('.pending').waitFor({ state: 'detached' });
+    await top(page).getByRole('button', { name: /^Eaten, about 471/ }).nth(done++).click();
+    assert.equal(await shown.textContent(), mine);
+    assert.equal(await top(page).getByText(note).count(), 0);
+    await see(page, 'One large wrap. Grilled, not fried');
+    await tap(page, 'Close');
+    assert.equal((await sent()).at(-1).text, mine);
+  }
+  // The name was left out of the detail when it already said the same.
+  await elsewhere(page, 'Chicken wrap and a side salad', { name: 'Grilled wrap', detail: 'Fresh tortilla\nOne large wrap. Grilled, not fried' });
+  const all = 'Grilled wrap\nFresh tortilla\nOne large wrap. Grilled, not fried';
+  await tap(page, /^Grilled wrap, /);
+  assert.equal(await shown.textContent(), all);
+  await noted();
+  await layout(page, 'an unchanged name of an earlier version');
+  await tap(page, 'Copy');
+  await visible(page.getByText('Copied.'));
+  await page.waitForFunction(all => copied === all, all);
+  await tap(page, 'Edit and estimate again');
+  await visible(rewritten(page));
+  assert.equal(await rewritten(page).inputValue(), all);
+  await noted();
+  assert.equal(await top(page).getByText('The photo wasn’t kept, so say what was in it.').count(), 0);
+  await rewrite(page, 'Grilled wrap\nFresh tortilla');
+  await page.evaluate(() => { window.title = 'Grilled wrap'; });
+  await tap(page, 'Estimate again');
+  await tap(page, /^Grilled wrap, about 471/);
+  assert.equal((await sent()).at(-1).text, 'Grilled wrap\nFresh tortilla');
+  await see(page, 'What you wrote');
+  assert.equal(await shown.textContent(), 'Grilled wrap\nFresh tortilla');
+  assert.equal(await top(page).getByText(note).count(), 0);
+  await tap(page, 'Close');
+  // A single line was never in doubt.
+  await elsewhere(page, 'Greek yoghurt, honey', { source: 'estimate', detail: 'You wrote: yoghurt n honey' });
+  await tap(page, /^Greek yoghurt, honey, /);
+  assert.equal(await shown.textContent(), 'yoghurt n honey');
+  assert.equal(await top(page).getByText(note).count(), 0);
+}
+
+// Signing out says so before it deletes words that exist nowhere else.
+async function signOut(page) {
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('burnout.preview.1.draft')));
+  const ask = async () => {
+    await tap(page, 'You');
+    await tap(page, /^Sam Rivera\s*sam@example\.com/);
+    await tap(page, 'Sign out');
+  };
+  const warning = 'You have a meal you haven’t finished. It’s only on this device, so signing out deletes it for good. Go back to send it first.';
+  await ask();
+  await see(page, 'Everything is saved to your account. It will be removed from this phone until you sign in again.');
+  assert.equal(await top(page).getByText(warning).count(), 0);
+  await tap(page, 'Stay signed in');
+  await tap(page, 'Back');
+  await tap(page, 'Food');
+  await meal(page).fill('Half a pizza');
+  await tap(page, 'Add more detail');
+  await field(page, 'More detail').fill('Thin crust');
+  await ask();
+  await see(page, warning);
+  await see(page, 'Everything else is saved to your account. It will be removed from this phone until you sign in again.');
+  await visible(button(page, 'Sign out and delete draft'));
+  await layout(page, 'signing out with a draft');
+  await tap(page, 'Stay signed in');
+  await tap(page, 'Back');
+  await tap(page, 'Food');
+  assert.equal(await meal(page).inputValue(), 'Half a pizza');
+  assert.equal(await field(page, 'More detail').inputValue(), 'Thin crust');
+  assert.deepEqual(await stored(), ['Half a pizza', 'Thin crust']);
+  // A detail alone counts, and so does a meal still waiting in the diary.
+  await meal(page).fill('');
+  await ask();
+  await see(page, warning);
+  await tap(page, 'Stay signed in');
+  await tap(page, 'Back');
+  await tap(page, 'Food');
+  await tap(page, 'Discard draft');
+  await compose(page, 'fail');
+  await see(page, 'Estimates aren’t available right now.');
+  await ask();
+  await see(page, warning);
+  await tap(page, 'Stay signed in');
+  await tap(page, 'Back');
+  await tap(page, 'Food');
+  await tap(page, 'Remove');
+  // Confirmed, the next person finds nothing.
+  await meal(page).fill('Half a pizza');
+  await tap(page, 'Add more detail');
+  await field(page, 'More detail').fill('Thin crust');
+  await ask();
+  await tap(page, 'Sign out and delete draft');
+  await visible(button(page, 'Email me a code'));
+  assert.equal(await stored(), null);
+  await guest(page);
+  await tap(page, 'Food');
+  assert.equal(await meal(page).inputValue(), '');
+  assert.equal(await stored(), null);
+}
+
+// Tabs share one draft. An older one follows, and never brings back its own.
+async function tabs(open) {
+  const old = await open('?demo=1');
+  // Cut off from the other tab, as a browser does with a tab it has put to sleep.
+  await old.evaluate(() => {
+    window.asleep = true;
+    addEventListener('storage', event => { if (window.asleep) event.stopImmediatePropagation(); }, true);
+  });
+  const fresh = await open('?demo=1', { beside: old });
+  const stored = page => page.evaluate(() => JSON.parse(localStorage.getItem('burnout.preview.1.draft')));
+  const holds = async (page, words, detail) => {
+    await page.waitForFunction(words => document.querySelector('.composer textarea').value === words, words);
+    assert.equal(await field(page, 'More detail').inputValue(), detail);
+  };
+  await tap(fresh, 'Food');
+  await meal(fresh).fill('Half a pizza');
+  await tap(fresh, 'Add more detail');
+  await field(fresh, 'More detail').fill('Thin crust');
+  await top(fresh).locator('.macros').click();
+  // Opened for the first time, the old tab neither erases nor misses it.
+  await tap(old, 'Food');
+  await holds(old, 'Half a pizza', 'Thin crust');
+  await old.waitForTimeout(300);
+  assert.deepEqual(await stored(old), ['Half a pizza', 'Thin crust']);
+  // Nor when it comes back to a diary it had open.
+  await tap(old, 'Train');
+  await meal(fresh).fill('A whole pizza');
+  await top(fresh).locator('.macros').click();
+  await tap(old, 'Food');
+  await holds(old, 'A whole pizza', 'Thin crust');
+  assert.deepEqual(await stored(old), ['A whole pizza', 'Thin crust']);
+  // Awake, it follows while in sight, also when the draft is gone.
+  await old.evaluate(() => { window.asleep = false; });
+  await meal(fresh).fill('Two pizzas');
+  await top(fresh).locator('.macros').click();
+  await holds(old, 'Two pizzas', 'Thin crust');
+  await tap(fresh, 'Discard draft');
+  await holds(old, '', '');
+  assert.equal(await stored(old), null);
+  // What is being typed is not taken away, and the last one to type is kept.
+  await meal(old).fill('Soup');
+  await meal(old).focus();
+  await fresh.evaluate(() => localStorage.setItem('burnout.preview.1.draft', '["Elsewhere",""]'));
+  await old.waitForTimeout(300);
+  assert.equal(await meal(old).inputValue(), 'Soup');
+  await meal(old).fill('Soup and bread');
+  await holds(fresh, 'Soup and bread', '');
+  assert.deepEqual(await stored(fresh), ['Soup and bread', '']);
+}
+
+// Going back never leaves the focus on a button that is off.
+async function goBack(page) {
+  await quota(page, { used: 19 });
+  const release = await hold(page);
+  await tap(page, 'Food');
+  await compose(page, 'Tea');
+  await see(page, 'Working it out…');
+  await tap(page, /^Porridge with banana, /);
+  await field(page, 'Calories').fill('401');
+  await tap(page, 'Edit and estimate again');
+  const ask = async words => {
+    await rewritten(page).fill(words);
+    await tap(page, 'Estimate again');
+    await page.waitForFunction(() => document.activeElement.innerText === 'Go back');
+  };
+  const landed = async name => {
+    await page.waitForFunction(name => (document.activeElement.ariaLabel || document.activeElement.innerText) === name, name);
+    // Still there once everything has folded.
+    await page.waitForTimeout(600);
+    assert.deepEqual(await page.evaluate(() => {
+      const el = document.activeElement;
+      return [el.ariaLabel || el.innerText, el.disabled, el.checkVisibility({ visibilityProperty: true }), !!el.closest('[inert]'), !!el.closest('.layer:not(.covered) [role=dialog]')];
+    }), [name, false, true, false, true]);
+  };
+  await ask('Porridge, two bowls');
+  await tap(page, 'Go back');
+  await landed('Estimate again');
+  // Cleared while it asks.
+  await ask('Porridge, two bowls');
+  await rewritten(page).fill('');
+  assert.ok(await button(page, 'Replace and estimate').isDisabled());
+  await tap(page, 'Go back');
+  await landed('What to estimate');
+  assert.ok(await button(page, 'Estimate again').isDisabled());
+  // The other meal takes the last estimate of the day while it asks.
+  await ask('Porridge, two bowls');
+  await quota(page, { used: 20 });
+  await release();
+  await page.waitForFunction(() => [...document.querySelectorAll('button')].find(b => b.innerText === 'Replace and estimate').disabled);
+  await button(page, 'Go back').focus();
+  await page.keyboard.press('Enter');
+  await landed('What to estimate');
+  assert.ok(await button(page, 'Estimate again').isDisabled());
+  assert.equal(await rewritten(page).inputValue(), 'Porridge, two bowls');
+}
+
 const cases = {
+  'quota-320': async open => quotaFits(await open('?demo=1', { width: 320, height: 568 }), [100, 130]),
+  'quota-large': async open => quotaFits(await open('?demo=1', { width: 320, height: 568, colorScheme: 'dark' }), [150, 200]),
+  'quota-390': async open => quotaFits(await open('?demo=1'), [100, 150]),
+  'last-estimate-light': async open => lastEstimate(await open('?demo=1')),
+  'last-estimate-dark': async open => lastEstimate(await open('?demo=1', { colorScheme: 'dark' })),
+  'unknown-quota': unknownQuota,
+  rewriting: async open => rewriting(await open('?demo=1')),
+  'rewriting-320': async open => rewriting(await open('?demo=1', { width: 320, height: 568, colorScheme: 'dark' })),
+  wording: async open => wording(await open('?demo=1')),
+  folding: async open => folding(await open('?demo=1', { motion: true })),
+  'folding-calm': async open => folding(await open('?demo=1')),
+  'add-again': async open => addAgain(await open('', { motion: true })),
+  'in-place': async open => inPlace(await open('?demo=1', { width: 320, height: 568 })),
+  visits: async open => visits(await open('?demo=1', { motion: true })),
+  'draft-storage': async open => draftStorage(await open()),
+  clipboard: async open => clipboard(await open('?demo=1')),
+  actions: async open => actions(await open('?demo=1'), true),
+  'actions-plain': async open => actions(await open('?demo=1'), false),
+  conflicts: async open => conflicts(await open('?demo=1', { width: 320, height: 568 })),
+  'old-wording': async open => oldWording(await open('?demo=1', { width: 320, height: 568, colorScheme: 'dark' })),
+  'late-conflicts': async open => lateConflicts(await open('?demo=1')),
+  'late-conflicts-320': async open => lateConflicts(await open('?demo=1', { width: 320, height: 568 })),
+  permission,
+  'sign-out': async open => signOut(await open('?demo=1', { width: 320, height: 568 })),
+  tabs,
+  'go-back': async open => goBack(await open('?demo=1', { motion: true })),
+  'go-back-calm': async open => goBack(await open('?demo=1')),
   'plan-390': async open => plan(await open()),
   'plan-320': async open => plan(await open('', { width: 320, height: 568, colorScheme: 'dark' })),
   'activity-390': async open => activity(await open('?demo=1')),
@@ -1083,8 +2403,10 @@ const cases = {
   upgrade: async open => upgrade(await open()),
   journal: async open => journal(await open('?demo=1', {width: 320, height: 568})),
   estimates: async open => estimates(await open('?demo=1')),
+  drafts: async open => drafts(await open('?demo=1')),
   photos: async open => photos(await open('?demo=1')),
   unfold: async open => unfold(await open('?demo=1', { motion: true })),
+  star: async open => star(await open('?demo=1', { motion: true })),
   'first-tap': async open => firstTap(await open('?demo=1')),
   moments: async open => { const page = await open('?demo=empty', { motion: true }); await guest(page); await moments(page); },
   calm: async open => calm(await open('?demo=1')),

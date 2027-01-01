@@ -18,6 +18,9 @@
   --ink-2: #6E6760;
   --accent: #D43E08;
   --on-accent: #FFFFFF;
+  /* Orange words on a tint, for browsers that cannot mix colours: 5.6 to 1 on
+     the well. The accent itself has 4.3 there. */
+  --on-tint: #B33307;
   --panel: #D43E08;
   --glow: #FFC46B;
   --glow-2: #F98237;
@@ -86,6 +89,7 @@
   --ink-2: #A9A199;
   --accent: #FF7A45;
   --on-accent: #1F0B02;
+  --on-tint: #FF7A45;
   --panel: #C23A08;
   --glow: #F2A04A;
   --glow-2: #E0641F;
@@ -184,7 +188,10 @@ svg.i {
   /* A transition, not an animation: going back halfway turns around from
      wherever the screen is. */
   transition: transform var(--slow) var(--ease);
+  /* Clipped, or focusing a field would scroll the layer itself: a sheet reaches
+     far below the edge. */
   overflow: hidden;
+  overflow: clip;
   /* Sticky bars inside a screen must never rise above the sheet over it. */
   isolation: isolate;
 }
@@ -283,6 +290,11 @@ svg.i {
 .pane.sliding::after { content: ""; position: absolute; top: 0; left: 0; width: 1px; height: var(--tall); visibility: hidden; pointer-events: none; }
 @keyframes enter { from { opacity: 0; transform: translate3d(var(--way, 0),var(--rise, 0),0); } }
 @keyframes fade { from { opacity: 0; } }
+/* Unfolds in place. The sides leave room for a focus ring. */
+.reveal { display: grid; grid-template-rows: 0fr; visibility: hidden; opacity: 0; pointer-events: none; transition: grid-template-rows var(--slow) var(--ease), opacity var(--fast), visibility 0s var(--slow); }
+.reveal.open { grid-template-rows: 1fr; visibility: visible; opacity: 1; pointer-events: auto; transition: grid-template-rows var(--slow) var(--ease), opacity var(--base) 60ms, visibility 0s; }
+/* Clipped, or focusing a button near its edge would scroll it out of place. */
+.reveal > div { min-width: 0; min-height: 0; overflow: hidden; overflow: clip; margin-inline: -5px; padding-inline: 5px; }
 
 /* ------------------------------------------------------------- panel */
 .hero {
@@ -419,9 +431,9 @@ button.row:not(:disabled):active > svg.i:last-child { transform: translateX(3px)
 .toggle { flex: none; width: 48px; height: 28px; border-radius: 14px; background: var(--track); padding: 3px; transition: background-color var(--base); }
 .toggle::before { content: ""; display: block; width: 22px; height: 22px; border-radius: 11px; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .18); transition: transform var(--base) var(--ease); }
 [role=switch]:active .toggle::before { transform: scaleX(1.18); transform-origin: left; }
-[role=switch][aria-checked=true]:active .toggle::before { transform: translateX(20px) scaleX(1.18); transform-origin: right; }
+[role=switch][aria-checked=true]:active .toggle::before { transform: translateX(var(--go, 20px)) scaleX(1.18); transform-origin: right; }
 [aria-checked=true] .toggle { background: var(--accent); }
-[aria-checked=true] .toggle::before { transform: translateX(20px); }
+[aria-checked=true] .toggle::before { transform: translateX(var(--go, 20px)); }
 .group { margin-top: var(--s5); }
 .group > h2 { margin-bottom: var(--s2); }
 .group > h2 + p { margin-bottom: 10px; }
@@ -565,13 +577,15 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 /* A meal takes two lines: what it was, with its grams in words, and the energy
    to compare down the edge. */
 .foods { flex: 1; padding: 14px 0 var(--s4); isolation: isolate; font-variant-numeric: tabular-nums; }
-.food { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--s4); min-height: 68px; padding: 11px 0; animation: enter var(--base) var(--ease); --rise: 8px; }
+/* `arriving` goes away again, or every visit to the tab would replay it. */
+.food { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--s4); min-height: 68px; padding: 11px 0; }
+.food.arriving { animation: enter var(--base) var(--ease); --rise: 8px; }
 .food > .what { flex: 1 1 8rem; min-width: 0; }
 .food .name { display: -webkit-box; font-size: var(--control); font-weight: 540; letter-spacing: -.016em; line-height: 1.25; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .grams { display: flex; flex-wrap: wrap; gap: 0 var(--s3); margin-top: 4px; font-size: var(--small); font-weight: 450; line-height: 1.35; color: var(--ink-2); } .grams span { white-space: nowrap; }
 .energy { flex: none; margin-left: auto; font-size: 1.3125rem; font-weight: 600; letter-spacing: -.035em; white-space: nowrap; } .energy small { display: inline; margin: 0 0 0 4px; font-size: var(--note); font-weight: 450; letter-spacing: 0; }
 /* An estimate lands: the figures take the place of the squares, one by one. */
-.food.landed { position: relative; animation: none; }
+.food.landed { position: relative; }
 .food.fresh::before { content: ""; position: absolute; z-index: -1; top: 1px; right: -10px; bottom: 1px; left: -10px; border-radius: var(--r-thumb); background: var(--a1); opacity: 0; animation: wash 1.1s var(--ease); }
 @keyframes wash { from { opacity: .75; } }
 .fresh .energy, .fresh .grams span { animation: count-in var(--lively) var(--spring) backwards; }
@@ -584,10 +598,12 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 @keyframes burn-out { 25% { opacity: 1; transform: scale(1.06); } to { opacity: 0; transform: translate3d(0,-5px,0); } }
 @keyframes count-in { from { opacity: 0; transform: translate3d(0,9px,0) scale(.7); } }
 .pending { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); min-height: 68px; padding-block: 11px; }
-.pending[aria-busy=true] { animation: enter var(--base) var(--ease); --rise: 10px; }
+.pending.arriving { animation: enter var(--base) var(--ease); --rise: 10px; }
 .pending img, .extra img { width: 38px; height: 38px; border-radius: 11px; object-fit: cover; flex: none; display: block; }
 .pending > span:not(.shot) { flex: 1 1 5.5rem; min-width: 0; font-size: var(--control); font-weight: 540; letter-spacing: -.016em; line-height: 1.25; overflow-wrap: anywhere; }
 .pending[aria-busy=true] > span:not(.shot) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Words to copy are shown as written, and can be selected. */
+.pending.verbatim > span { white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 .pending .icon { margin-right: -12px; color: var(--ink-2); }
 /* A light passes over the photo while it is being read. */
 .shot { position: relative; flex: none; border-radius: 11px; overflow: hidden; }
@@ -616,8 +632,9 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .meter.waiting { position: relative; }
 .meter.waiting::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 34%; border-radius: 3px; background: linear-gradient(90deg, transparent, rgb(255 255 255 / .75), transparent); animation: meter 1.5s ease-in-out infinite; }
 @keyframes meter { from { transform: translate3d(-100%,0,0); } to { transform: translate3d(300%,0,0); } }
-.ask { display: grid; gap: var(--s2); padding: 12px 0 var(--s3); animation: enter var(--base) var(--ease); --rise: -10px; }
-.ask[role=alert] > p { animation: nudge 420ms 120ms var(--ease); }
+.ask { display: grid; gap: var(--s2); padding: 12px 0 var(--s3); scroll-margin-block: calc(var(--safe-top) + 12px) calc(var(--dock) + 130px); }
+.ask.arriving { animation: enter var(--base) var(--ease); --rise: -10px; }
+.ask.arriving[role=alert] > p { animation: nudge 420ms 120ms var(--ease); }
 @keyframes nudge { 25% { transform: translate3d(5px,0,0); } 50% { transform: translate3d(-4px,0,0); } 75% { transform: translate3d(2px,0,0); } }
 .ask form { display: flex; gap: var(--s2); }
 .ask input { flex: 1; min-height: 48px; padding: 0 var(--s4); border-radius: var(--r-pill); background: var(--well); }
@@ -657,26 +674,114 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 }
 .composer form .icon { color: var(--ink-2); border-radius: var(--r-pill); }
 .send { background: var(--ink) !important; color: var(--ground) !important; border-radius: var(--r-pill); }
-.composer .send:not(:disabled) svg.i { animation: launch var(--base) var(--spring); }
+.composer .launch svg.i { animation: launch var(--base) var(--spring); }
 @keyframes launch { from { transform: translateY(9px) scale(.6); } }
 .composer .send:disabled { background: transparent !important; color: var(--ink-2) !important; }
-.composer .extra { padding: 2px 0 var(--gap); display: flex; align-items: center; gap: 10px; animation: enter var(--base) var(--ease); --rise: 10px; }
+/* Folded with words in it: still there, and easy to throw away. */
+.composer .draft { position: absolute; right: 56px; bottom: 11px; display: inline-flex; align-items: center; gap: 3px; min-height: 34px; padding: 0 8px 0 12px; border-radius: var(--r-pill); background: var(--ground); font-size: var(--note); font-weight: 600; color: var(--accent); transform: scale(.7); transform-origin: right; opacity: 0; visibility: hidden; pointer-events: none; transition: transform var(--base) var(--ease), opacity var(--fast), visibility 0s var(--base); }
+.composer .drafted .draft { transform: none; opacity: 1; visibility: visible; pointer-events: auto; transition: transform var(--lively) var(--spring), opacity var(--fast), visibility 0s; }
+.composer .drafted .draft:active { transform: scale(.93); transition-duration: var(--press); }
+.composer .draft::after { content: ""; position: absolute; inset: -7px 0; }
+.composer .draft svg.i { width: 15px; height: 15px; }
+/* One line of it, fading out before the button. */
+.composer .drafted textarea { width: calc(100% - 156px); max-height: max(48px, 1.3em + 26px); line-height: max(48px, 1.3em + 26px); padding-block: 0; overflow: hidden; white-space: pre; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 30px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 30px), transparent); } .composer .drafted .snap + textarea { width: calc(100% - 188px); }
+/* More detail goes away with the pad, and shows under the words instead. */
+.composer .also { position: absolute; left: 56px; right: 128px; bottom: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--note); line-height: 1.3; opacity: 0; pointer-events: none; transition: opacity var(--fast); }
+.composer .detailed .also { opacity: 1; transition: opacity var(--base) 80ms; }
+/* The mask ends with the first line, or a second would show through the detail. */
+.composer .detailed textarea { --two: max(48px, 1.3em + 1.3 * var(--note) + 9px); --over: max(4.5px, (48px - 1.3em - 1.3 * var(--note)) / 2); min-height: var(--two); max-height: var(--two); line-height: 1.3; padding-block: var(--over) 0; -webkit-mask-size: 100% calc(var(--over) + 1.3em); mask-size: 100% calc(var(--over) + 1.3em); -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
+.composer .extra { padding: 2px 0 var(--gap); display: flex; align-items: center; gap: 10px; }
+.composer .reveal .field { margin: var(--gap) 0 3px; }
 .composer .extra .btn { flex: 1 1 0; width: auto; min-width: 0; min-height: 48px; padding-inline: var(--s3); font-size: 1rem; }
 .chips { display: flex; gap: var(--s2); overflow-x: auto; margin-inline: calc(-1 * var(--gutter)); padding: 1px var(--gutter) var(--gap); scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent); }
 .chips::-webkit-scrollbar { display: none; }
 .chips button { flex: none; min-height: 44px; padding: 0 15px; border-radius: var(--r-pill); background: var(--well); font-weight: 500; font-size: var(--small); max-width: 210px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chips .mode { color: var(--accent); font-weight: 570; }
 .journal .food .name { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
 .journal textarea { caret-color: var(--accent); }
 .chips button:has(svg) { display: inline-flex; align-items: center; gap: 5px; padding-inline: 11px; }
 .chips svg.i { width: 20px; height: 20px; }
+/* The AI switch, and the star that holds what is left of today's estimates. */
+.ai { display: flex; flex: none; border-radius: var(--r-pill); background: var(--well); transition: background-color var(--base); }
+.ai button { background: none; color: var(--ink-2); }
+.ai [role=switch] { display: inline-flex; align-items: center; gap: 7px; padding: 0 12px 0 0; font-weight: 570; }
+.ai .toggle { --go: 14px; width: 36px; height: 22px; border-radius: 11px; }
+.ai .toggle::before { width: 16px; height: 16px; border-radius: 8px; }
+.ai .star { min-width: 44px; max-width: none; padding-inline: 10px 7px; gap: 0; font-variant-numeric: tabular-nums; }
+.star svg { flex: none; width: 28px; height: 28px; }
+.star svg[data-play=a] { animation: twinkle-a 600ms var(--ease); } .star svg[data-play=b] { animation: twinkle-b 600ms var(--ease); }
+@keyframes twinkle-a { 30% { transform: scale(1.16) rotate(14deg); } 65% { transform: scale(.97) rotate(-4deg); } }
+@keyframes twinkle-b { 30% { transform: scale(1.16) rotate(-14deg); } 65% { transform: scale(.97) rotate(4deg); } }
+/* The words glide out from behind the star, with a hairline before the switch.
+   All of it stays clear of the edge where the row fades out: with large text
+   they take a second line before they reach it. `--beside` is what the star,
+   the hairline and the switch take. */
+.ai { --beside: calc(128px + 1.25rem); }
+.words { flex: none; width: max-content; max-width: calc(100vw - var(--gutter) - 36px - var(--beside)); padding-block: 4px; white-space: normal; text-align: left; line-height: 1.15; }
+@media (max-width: 360px) {
+  .ai { --beside: calc(106px + 1.25rem); font-size: var(--note); }
+  .ai .star { padding-inline: 8px 3px; }
+  .say > span > span { padding-left: 5px; } .say > span > span::after { margin: 0 4px 0 7px; }
+  .ai [role=switch] { gap: 6px; padding-right: 10px; }
+  .words { font-size: var(--note); } .words .wide { display: none; }
+}
+.say { display: grid; grid-template-columns: 0fr; visibility: hidden; transition: grid-template-columns var(--slow) var(--ease), visibility 0s var(--slow); }
+.say.open { grid-template-columns: 1fr; visibility: visible; transition: grid-template-columns var(--slow) var(--ease), visibility 0s; }
+.say > span { min-width: 0; overflow: hidden; }
+.say > span > span { display: flex; align-items: center; padding-left: 7px; color: var(--ink); opacity: 0; transform: translate3d(-10px,0,0); transition: transform var(--slow) var(--ease), opacity var(--fast); }
+.say.open > span > span { opacity: 1; transform: none; transition: transform var(--slow) var(--ease), opacity var(--base) 80ms; }
+.say > span > span::after { content: ""; flex: none; width: 1px; height: 20px; margin: 0 5px 0 12px; background: currentColor; opacity: .16; }
+.star .glass { fill: var(--ground); } .star .rim { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; transition: stroke var(--base); }
+.ai.on .rim { stroke: var(--accent); }
+/* It pours in or drains, and every change stirs it until it comes to rest. The
+   two waves cross, and both end where they lie still. */
+.liquid { transition: transform 1.1s var(--ease); }
+.liquid .far { fill: var(--glow-2); opacity: .55; transform: translate(5px,-1.2px); }
+.star .light { stop-color: var(--glow-2); } .star .deep { stop-color: var(--accent); }
+[data-theme=dark] .star .light { stop-color: var(--glow); } [data-theme=dark] .liquid .far { fill: var(--glow); opacity: .42; }
+.liquid[data-play=a] .near { animation: slosh-a 3.5s cubic-bezier(.2,.65,.35,1); } .liquid[data-play=b] .near { animation: slosh-b 3.5s cubic-bezier(.2,.65,.35,1); }
+.liquid[data-play=a] .far { animation: swash-a 3.5s cubic-bezier(.2,.65,.35,1); } .liquid[data-play=b] .far { animation: swash-b 3.5s cubic-bezier(.2,.65,.35,1); }
+@keyframes slosh-a { from { transform: scaleY(1.7); } to { transform: translateX(-36px); } } @keyframes slosh-b { from { transform: scaleY(1.7); } to { transform: translateX(-36px); } }
+@keyframes swash-a { from { transform: translate(-31px,-1.2px) scaleY(1.7); } } @keyframes swash-b { from { transform: translate(-31px,-1.2px) scaleY(1.7); } }
 .chips [aria-pressed=true] { color: var(--accent); font-weight: 570; }
 @supports (color: color-mix(in srgb, red, white)) {
-  .chips .mode { color: color-mix(in srgb, var(--accent) 84%, var(--ink)); background: color-mix(in srgb, var(--accent) 10%, var(--ground)); }
+  .ai.on { background: color-mix(in srgb, var(--accent) 10%, var(--ground)); }
+  .ai.on [role=switch] { color: color-mix(in srgb, var(--accent) 84%, var(--ink)); }
 }
-.parts { background: var(--well); border-radius: var(--radius-control); padding: 10px var(--s4) var(--s3); }
+.parts, .wrote { background: var(--well); border-radius: var(--radius-control); padding: 10px var(--s4) var(--s3); }
 .parts div { display: flex; justify-content: space-between; gap: var(--s4); padding: 5px 0; }
 .parts small { margin-left: 6px; }
+/* Reading and editing trade places, and the card follows their height. */
+.wrote p { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.wrote { padding-bottom: 2px; }
+.wrote .mixed { display: block; margin-top: 6px; }
+.wrote .acts { display: flex; flex-wrap: wrap; gap: 0 18px; padding-bottom: 4px; }
+.wrote .link { color: var(--on-tint); }
+@supports (color: color-mix(in srgb, red, white)) { .wrote .link { color: color-mix(in srgb, var(--accent) 80%, var(--ink)); } }
+.wrote .link { display: inline-flex; align-items: center; gap: 6px; } .wrote .link svg.i { width: 18px; height: 18px; }
+.wrote .morph { display: grid; justify-items: start; } .morph > span { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: 6px; transition: transform var(--lively) var(--spring), opacity var(--fast); }
+.morph > span:last-child, .morph.done > span:first-child { opacity: 0; transform: scale(.8); } .morph.done > span:last-child { opacity: 1; transform: none; }
+.redo { display: grid; gap: var(--gap); padding-block: 3px 10px; }
+.redo textarea { width: 100%; min-height: 96px; max-height: 200px; padding: var(--s3); border-radius: var(--r-thumb); background: var(--ground); line-height: 1.4; field-sizing: content; resize: none; outline: none; transition: box-shadow var(--fast); scroll-margin-bottom: 140px; }
+.redo textarea:focus { box-shadow: 0 0 0 2px var(--accent); }
+.redo small { margin: 0; } .choice { display: grid; gap: var(--gap); }
+.redo .duo { flex-wrap: wrap; } .redo .duo .btn { min-height: 48px; padding-inline: var(--s3); font-size: 1rem; } .redo .duo .btn.soft { background: none; color: var(--ink-2); }
+/* Warm like the squares while they work: it asks for a new estimate, and Save
+   stays the only dark button. */
+.btn.warm, .composer .draft { background: var(--ground); color: var(--on-tint); }
+[data-theme=dark] .btn.warm, [data-theme=dark] .draft { --heat: 26%; }
+@supports (color: color-mix(in srgb, red, white)) {
+  .btn.warm, .composer .draft { background: color-mix(in srgb, var(--accent) var(--heat, 15%), var(--ground)); color: color-mix(in srgb, var(--accent) 80%, var(--ink)); }
+}
+/* Foods to add again. Both lists lie side by side and slide with the switch, so
+   the sheet keeps the height of the longer one and a tap halfway turns back. */
+.order { flex: none; padding: 0 var(--gutter); }
+.lists { flex: 0 1 auto; min-height: 0; display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); overflow: hidden; }
+.lists > .sheet-body { grid-area: 1 / 1; padding-top: var(--s3); transition: transform var(--slow) var(--ease), opacity var(--base), visibility 0s; }
+.lists > .aside { transform: translate3d(var(--side),0,0); opacity: 0; visibility: hidden; transition: transform var(--slow) var(--ease), opacity var(--base), visibility 0s var(--slow); }
+.again .row > :first-child { overflow-wrap: anywhere; }
+.again .row .end { white-space: nowrap; }
+.again .row > svg.i { width: 20px; height: 20px; margin-left: -2px; }
+.again button.row:not(:disabled):active > svg.i:last-child { transform: scale(1.3) rotate(90deg); color: var(--accent); opacity: 1; }
 .more { display: grid; grid-template-columns: 1fr auto; gap: 6px var(--s4); }
 .more span { color: var(--ink-2); } .more b { font-variant-numeric: tabular-nums; text-align: right; }
 .file { position: relative; overflow: hidden; }
@@ -894,6 +999,7 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 /* ------------------------------------------------------------- account */
 .who h1 { overflow-wrap: anywhere; }
 .form { display: grid; gap: var(--gap); margin-top: var(--s4); } .form > .btn { margin-top: var(--s1); }
+.commit { display: grid; gap: var(--gap); padding-block: 5px; }
 .form .problem { color: var(--accent); font-weight: 530; min-height: 0; } .form .problem:empty { display: none; }
 .form .problem:not(:empty) { animation: nudge 420ms var(--ease); }
 .form:has(.problem:not(:empty)) .code { animation: nudge 420ms var(--ease); }

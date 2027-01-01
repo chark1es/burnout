@@ -29,6 +29,13 @@ extern "C" {
     pub fn scroll_top();
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=showLatest)]
     pub fn show_latest();
+    #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=showMeal)]
+    pub fn show_meal(id: &str);
+    #[wasm_bindgen(js_namespace=BurnoutPlatform)]
+    pub fn draft() -> Option<String>;
+    /// Nothing to keep removes what was there. Fails when storage is full.
+    #[wasm_bindgen(catch,js_namespace=BurnoutPlatform,js_name=keepDraft)]
+    pub fn keep_draft(text: &str) -> Result<(), JsValue>;
     /// Change tabs under one panel that grows or shrinks to fit.
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
     pub fn slide(from: u8, to: u8);
@@ -39,6 +46,8 @@ extern "C" {
     pub fn calm() -> bool;
     #[wasm_bindgen(js_namespace=BurnoutPlatform)]
     pub fn theme(name: &str, bars: &str);
+    #[wasm_bindgen(catch,js_namespace=BurnoutPlatform)]
+    pub async fn copy(text: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_namespace=BurnoutPlatform)]
     pub async fn photo(file: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_namespace=BurnoutPlatform)]

@@ -112,6 +112,44 @@ impl Bump {
     }
 }
 
+/// A short CSS animation that can be played again, even halfway. Its name goes
+/// away afterwards, or coming back to the tab would replay it.
+#[derive(Clone, Copy)]
+pub(crate) struct Flourish {
+    turn: RwSignal<u8>,
+    rest: StoredValue<Option<Timeout>, LocalStorage>,
+    ms: u32,
+}
+impl Flourish {
+    pub(crate) fn new(ms: u32) -> Self {
+        Self {
+            turn: RwSignal::new(0),
+            rest: StoredValue::new_local(None),
+            ms,
+        }
+    }
+    pub(crate) fn play(self) {
+        if backend::calm() {
+            return;
+        }
+        self.turn.update(|n| *n = if *n == 1 { 2 } else { 1 });
+        // Replacing the timer drops it, so the latest one gets its full time.
+        self.rest.set_value(Some(Timeout::new(self.ms, move || {
+            self.turn.try_set(0);
+        })));
+    }
+    /// Over at once, for when nobody is there to see the rest.
+    pub(crate) fn stop(self) {
+        self.rest.set_value(None);
+        if self.turn.get_untracked() != 0 {
+            self.turn.set(0)
+        }
+    }
+    pub(crate) fn name(self) -> Option<&'static str> {
+        [None, Some("a"), Some("b")][usize::from(self.turn.get())]
+    }
+}
+
 /// Holding a stepper repeats it, faster after a while.
 #[derive(Clone, Copy)]
 pub(crate) struct Hold {
@@ -167,6 +205,28 @@ pub(crate) fn once(play: bool, ms: u64) -> ReadSignal<bool> {
             },
             Duration::from_millis(ms),
         );
+    }
+    on
+}
+
+/// True for one arrival on a tab. It waits until the tab is in sight, plays
+/// once, and is over for good if people leave halfway.
+pub(crate) fn arrival(play: bool, ms: u32, here: Signal<bool>) -> ReadSignal<bool> {
+    let play = play && !backend::calm();
+    let (on, set) = signal(play);
+    if play {
+        let rest = StoredValue::new_local(None::<Timeout>);
+        Effect::new(move |seen: Option<bool>| {
+            let (here, seen) = (here.get(), seen.unwrap_or(false));
+            if here && !seen {
+                rest.set_value(Some(Timeout::new(ms, move || {
+                    set.try_set(false);
+                })));
+            } else if !here && seen && on.get_untracked() {
+                set.set(false)
+            }
+            here || seen
+        });
     }
     on
 }

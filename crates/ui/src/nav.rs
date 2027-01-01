@@ -55,6 +55,8 @@ pub(crate) enum Route {
     FilterMoves(filter::Moves),
     FilterPage(filter::Page),
     PickDay(food::Chosen),
+    /// Foods to add again, to this day.
+    Again(String),
     SignOut,
 }
 
@@ -75,6 +77,7 @@ impl Route {
                 | Route::FilterMoves(_)
                 | Route::FilterPage(_)
                 | Route::PickDay(_)
+                | Route::Again(_)
                 | Route::SignOut
         )
     }

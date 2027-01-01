@@ -10,9 +10,7 @@ use axum::{
 };
 use burnout_api::ErrorCode::*;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
-use subtle::ConstantTimeEq;
 use tokio::sync::OwnedSemaphorePermit;
 
 const MANIFEST: &str = "manifest.json";
@@ -132,13 +130,7 @@ pub async fn put(
     let (parts, body) = req.into_parts();
     check_rate(&app, peer, &parts.headers, &name).await?;
     let expected = app.cfg.ota_token.as_ref().ok_or_else(missing)?;
-    let token = parts
-        .headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    if !bool::from(Sha256::digest(token).ct_eq(&Sha256::digest(expected))) {
+    if !auth::bearer(&parts.headers, Some(expected)) {
         return Ok(StatusCode::UNAUTHORIZED);
     }
     let _permit = slot(&app).await?;

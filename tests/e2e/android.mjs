@@ -222,7 +222,7 @@ async function keyboard(page) {
   await page.tap(/^Next$/);
   await page.see(/Add food/);
   await back();
-  await page.see(/Estimate for me/);
+  await until('the AI switch', () => page.evaluate(() => !!document.querySelector('[role=switch][aria-label="AI estimates"]')));
   await back();
   await page.see(/Pick another move/);
 }

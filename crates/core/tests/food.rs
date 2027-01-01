@@ -70,6 +70,28 @@ fn frozen_day_many_entries_and_known_totals() {
 }
 
 #[test]
+fn foods_eaten_often_come_first_and_keep_their_latest_numbers() {
+    let mut state = AppState::default();
+    for (i, name) in ["Tea", "Oats", "tea ", "Oats", "Soup", "Oats"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut f = food(&format!("f{i}"), i as i64 * 1000, name);
+        f.nutrition.kcal = i as u32;
+        state.add_food(f).unwrap();
+    }
+    let often = |n| {
+        state
+            .frequent_foods(n)
+            .into_iter()
+            .map(|(f, count)| (f.id.as_str(), count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(often(10), [("f5", 3), ("f2", 2)]);
+    assert_eq!(often(1), [("f5", 3)]);
+}
+
+#[test]
 fn invalid_food_never_replaces_an_entry_or_enters_a_backup() {
     let mut state = AppState::default();
     let mut f = food("meal", 0, "Rice");

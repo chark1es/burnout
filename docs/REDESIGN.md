@@ -54,6 +54,7 @@ Scale: 13 / 15 / 17 / 19 / 24 / 30 / 52 / 76, as `--note` to `--figure`. Space: 
 - Entrances of screens are transitions, never keyframes, so going back halfway turns around from where the screen is.
 - Transform and opacity only, apart from a few single elements. Never change an inherited property or `inert` on a whole screen as it moves: that restyles every element on it. Figures rest until the screen has settled.
 - A change made on another screen waits until people come back to see it (`held`). Numbers roll from what is on screen (`rolling`).
+- What opens in place unfolds (`Reveal`) and stays on the page while folded, hidden from readers and taps. A flourish that can repeat uses `Flourish`.
 - A moment plays once (`once`). Showing a hidden tab restarts CSS animations, so a class that stays would replay it on every visit.
 - What an animation covers or hides must also be right without it. With reduced motion nothing runs, so nothing may be left waiting to be moved away.
 - A class that comes and goes on a tab ends its selectors in a class. One ending in `*` or `:not()` restyles every element inside.
@@ -138,6 +139,8 @@ The base path is `/v1`. Requests and replies use JSON. Client revision 3 uses `X
 | `GET /sync?since=<cursor>&limit=` | `{ generation, records: [Record], cursor, more }` |
 | `POST /sync` | `{ changes: [Change] }` (max 500) -> `{ results: [PushResult], cursor }` |
 | `POST /nutrition/estimate` | `{ text, detail?, image? (data URL, max 2 MB, jpeg/png/webp), locale, web_search? (default false), area? }`. `area` is `{ lat, lon }` in whole hundredths of a degree -> see below |
+
+The optional [admin API](BACKEND.md#manage-access-from-discord) under `/admin` is for support tools, not for the app.
 
 The requesting device keeps the random challenge. Enter the 8-digit code as a string, including any leading zeroes. Each challenge allows five attempts and expires after 10 minutes. Successful verification consumes the code and invalidates other outstanding codes for the address. The app offers a resend after 30 seconds. Delivery limits are 5 per address in 15 minutes, 10 per address per hour and 20 per IP per hour.
 

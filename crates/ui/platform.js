@@ -64,13 +64,13 @@
   };
 
   // Sample account for ?demo previews only. Never reachable in the app.
-  let revision = 0;
+  let revision = 0, estimated = 3;
   const sample = async ({method, path, body}) => {
     const wait = ms => new Promise(done => setTimeout(done, ms));
     const reply = (status, body) => ({status, body});
     const name = JSON.parse(sessionStorage.demoName || (demo === "1" ? '{"first":"Sam","last":"Rivera"}' : '{"first":"","last":""}'));
     const me = {user: {id: "demo", email: "sam@example.com", name, created_at: "2026-11-02T09:00:00Z"},
-      entitlements: demo === "1" ? [{feature: "estimates"}] : [], estimates: {used: 3, limit: 40, resets_at: "2026-12-30T00:00:00Z"}};
+      entitlements: demo === "1" ? [{feature: "estimates"}] : [], estimates: {used: estimated, limit: 20, resets_at: new Date(Math.ceil((Date.now() + 1) / 864e5) * 864e5).toISOString()}};
     if (path === "/v1/config") return reply(200, {min_client: 1, sign_in: true, estimates: true});
     if (path === "/v1/me" && method === "GET") return sessionStorage.demoAccount === "out" || (demo !== "1" && sessionStorage.demoAccount !== "in")
       ? reply(401, {error: {code: "signed_out", message: "Sign in to continue."}}) : reply(200, me);
@@ -98,6 +98,7 @@
       const text = (body.text + " " + (body.detail || "")).toLowerCase();
       await wait(/\bslow\b/.test(text) ? 30000 : 1600);
       if (/offline|fail/.test(text)) return reply(503, {error: {code: "estimate_unavailable", message: "Estimates aren’t available right now."}});
+      estimated = Math.min(20, estimated + 1);
       if (/^\s*(stuff|snack|leftovers)\s*$/.test(text)) return reply(200, {status: "unclear", question: "What was in it, and roughly how much?"});
       const n = (kcal, p, c, f) => ({kcal, protein_mg: p * 1000, carbs_mg: c * 1000, fat_mg: f * 1000, fiber_mg: 3000, sugar_mg: 4000, sat_fat_mg: 2000, sodium_mg: 380});
       const items = [{name: "Grilled chicken", amount: "120 g", nutrition: n(198, 37, 0, 4)}, {name: "Wholemeal wrap", amount: "1 large", nutrition: n(210, 7, 34, 5)}, {name: "Yoghurt sauce", amount: "2 tbsp", nutrition: n(63, 2, 3, 5)}];
@@ -177,7 +178,7 @@
   const reveal = () => {
     const field = document.activeElement;
     if (field?.matches(".composer textarea")) return pinned && follow();
-    if (field?.matches("input,textarea,select")) field.scrollIntoView({block: "nearest", behavior: "auto"});
+    if (field?.matches("input,textarea,select")) field.scrollIntoView({block: "nearest", behavior: field.matches(".redo textarea") && !reduced.matches ? "smooth" : "auto"});
   };
   window.visualViewport?.addEventListener("resize", () => { layout(); requestAnimationFrame(reveal); });
   window.visualViewport?.addEventListener("scroll", layout);
@@ -205,6 +206,7 @@
     const open = parseFloat(root.style.getPropertyValue("--keyboard")) > 40;
     if (root.classList.contains("kb") === open) return;
     root.classList.toggle("kb", open);
+    if (!open) window.dispatchEvent(new Event("keyboardhidden"));
     if (open && pinned && document.activeElement?.matches(".composer textarea")) follow();
   }).observe(root, {attributes: true, attributeFilter: ["style"]});
 
@@ -223,6 +225,20 @@
     const buttons = top().querySelectorAll("button");
     event.preventDefault();
     buttons[event.target === buttons[0] ? 1 : 0].focus();
+  });
+  // In a sheet the keyboard goes round: behind it is nothing to reach. Messages
+  // come after it on the page and stay part of the round.
+  document.addEventListener("keydown", event => {
+    const layer = top();
+    if (event.key !== "Tab" || !layer?.matches(".sheet-layer") || event.defaultPrevented) return;
+    const stops = [...document.querySelectorAll("button,input,textarea,select,summary,a[href]")].filter(el => !el.disabled && el.tabIndex >= 0
+      && (layer.contains(el) || el.closest(".notices")) && !el.closest("[inert]") && el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+    const at = stops.indexOf(document.activeElement);
+    // The sheet itself has the focus as it opens, before its first control.
+    const outside = at < 0 && (event.shiftKey || !layer.contains(document.activeElement));
+    if (!stops.length || !(outside || at === (event.shiftKey ? 0 : stops.length - 1))) return;
+    event.preventDefault();
+    stops[event.shiftKey ? stops.length - 1 : 0].focus();
   });
   const below = element => {
     let node = element.previousElementSibling;
@@ -255,7 +271,8 @@
     if (layer.classList.contains("sheet-layer")) {
       const panel = layer.querySelector(".sheet");
       if (!panel?.contains(event.target) || event.target.closest("input,textarea,select,[data-own-drag]")) return;
-      const scroller = panel.querySelector(".sheet-body");
+      // A sheet can hold more than one list, side by side.
+      const scroller = event.target.closest(".sheet-body");
       const handle = event.target.closest(".sheet-head");
       if (!handle && scroller && scroller.scrollTop > 0) return;
       gesture = {...start, kind: "sheet", panel, scrim: layer.querySelector(".scrim"), size: panel.offsetHeight};
@@ -345,6 +362,29 @@
       const ground = getComputedStyle(root).getPropertyValue(bars === "dark" && name !== "dark" ? "--panel" : "--ground").trim();
       document.querySelector("meta[name=theme-color]")?.setAttribute("content", ground);
     },
+    async copy(text) {
+      try { return await navigator.clipboard.writeText(text); } catch (_) { /* Not offered or refused. */ }
+      const field = document.createElement("textarea"), before = document.activeElement;
+      field.value = text;
+      field.readOnly = true;
+      field.style.cssText = "position:fixed;top:0;opacity:0";
+      // Inside the sheet, which keeps focus to itself.
+      try {
+        (before?.closest(".layer") || document.body).append(field);
+        field.select();
+        if (!document.execCommand("copy")) throw Error("Copy refused");
+      } finally {
+        field.remove();
+        before?.focus?.({preventScroll: true});
+      }
+    },
+    // Words not sent yet, beside the diary they belong to: a demo has its own.
+    draft() {
+      try { return localStorage.getItem(key + ".draft"); } catch (_) { return null; }
+    },
+    keepDraft(text) {
+      if (text) localStorage.setItem(key + ".draft", text); else localStorage.removeItem(key + ".draft");
+    },
     // Resize before upload: smaller, faster, and without the photo's location.
     async photo(file) {
       const image = new Image();
@@ -407,7 +447,7 @@
         case "save_sync": localStorage.setItem(key + ".sync", data.json); break;
         case "clear_sync": localStorage.removeItem(key + ".sync"); break;
         case "wipe_account_data":
-          for (const end of ["", ".restore", ".restore.next", ".sync", ".service"]) localStorage.removeItem(key + end);
+          for (const end of ["", ".restore", ".restore.next", ".sync", ".service", ".draft"]) localStorage.removeItem(key + end);
           break;
         case "account_info": return JSON.stringify(await accountInfo());
         case "account_request": return JSON.stringify(await accountRequest(data));
@@ -552,6 +592,13 @@
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const pane = document.querySelector(".pane:not([hidden])");
         pane?.scrollTo({top: pane.scrollHeight, behavior: reduced.matches ? "auto" : "smooth"});
+      }));
+    },
+    // The same for a meal estimated again: it keeps its place in the day, and
+    // the page only moves if its question or problem is out of sight.
+    showMeal(id) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.querySelector(`.ask[data-meal="${id}"]`)?.scrollIntoView({block: "nearest", behavior: reduced.matches ? "auto" : "smooth"});
       }));
     },
     newestWeek() {

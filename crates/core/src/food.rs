@@ -1,10 +1,12 @@
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const MAX_FOODS: usize = 100_000;
 pub const MAX_KCAL: u32 = 10_000;
 pub const MAX_NUTRIENT_MG: u32 = 1_000_000;
 pub const MAX_SODIUM_MG: u32 = 50_000;
+/// Characters in the detail of an entry. The app and the service both check it.
+pub const MAX_FOOD_DETAIL: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Nutrition {
@@ -87,7 +89,10 @@ impl FoodEntry {
         if self.day != local_day(self.at_ms, self.tz_offset_min)? {
             return Err("Food date does not match its time.".into());
         }
-        if !name_ok(&self.name) || self.detail.chars().count() > 1000 || self.items.len() > 40 {
+        if !name_ok(&self.name)
+            || self.detail.chars().count() > MAX_FOOD_DETAIL
+            || self.items.len() > 40
+        {
             return Err("Invalid food details.".into());
         }
         self.nutrition.validate()?;
@@ -185,5 +190,23 @@ impl AppState {
             .filter(|f| seen.insert(f.name.trim().to_lowercase()))
             .take(limit)
             .collect()
+    }
+
+    /// Foods logged more than once, most often first, with how many times. The
+    /// latest entry stands for the rest. Ties go to the more recent.
+    pub fn frequent_foods(&self, limit: usize) -> Vec<(&FoodEntry, usize)> {
+        let mut counts = HashMap::<String, usize>::new();
+        for f in &self.foods {
+            *counts.entry(f.name.trim().to_lowercase()).or_default() += 1;
+        }
+        let mut foods: Vec<_> = self
+            .recent_foods(usize::MAX)
+            .into_iter()
+            .map(|f| (f, counts[&f.name.trim().to_lowercase()]))
+            .filter(|(_, count)| *count > 1)
+            .collect();
+        foods.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        foods.truncate(limit);
+        foods
     }
 }

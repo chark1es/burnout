@@ -45,6 +45,7 @@ services:
       RESEND_API_KEY: fake
       EMAIL_FROM: Burnout <signin@example.org>
       OTA_UPLOAD_TOKEN: public-development-upload-token-only
+      ADMIN_API_TOKEN: public-development-admin-token-only
       ESTIMATES_DAILY_LIMIT: '20'
     ports: ['127.0.0.1:8080:8080']
     depends_on:

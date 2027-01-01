@@ -17,6 +17,7 @@ pub struct Settings {
     pub mail: Option<Mail>,
     pub review: Option<(String, String)>,
     pub ota_token: Option<String>,
+    pub admin_token: Option<String>,
     pub key: Option<String>,
     pub endpoint: String,
     pub model: String,
@@ -43,6 +44,16 @@ fn optional(name: &str) -> anyhow::Result<Option<String>> {
         (v, None) => v,
     };
     Ok(value.filter(|s| !s.is_empty()))
+}
+fn token(name: &str) -> anyhow::Result<Option<String>> {
+    let token = optional(name)?;
+    ensure!(
+        token
+            .as_ref()
+            .is_none_or(|t| t.len() >= 32 && t.bytes().all(|b| b.is_ascii_graphic())),
+        "Use at least 32 printable non-space ASCII characters for {name}"
+    );
+    Ok(token)
 }
 fn value<T: FromStr>(name: &str, default: &str) -> anyhow::Result<T> {
     optional(name)?
@@ -134,13 +145,12 @@ impl Settings {
             }
             _ => bail!("Set REVIEW_EMAIL and REVIEW_CODE together"),
         };
-        let ota_token = optional("OTA_UPLOAD_TOKEN")?;
-        if let Some(token) = &ota_token {
-            ensure!(
-                token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
-                "Use at least 32 printable non-space ASCII characters for OTA_UPLOAD_TOKEN"
-            );
-        }
+        let ota_token = token("OTA_UPLOAD_TOKEN")?;
+        let admin_token = token("ADMIN_API_TOKEN")?;
+        ensure!(
+            admin_token.is_none() || admin_token != ota_token,
+            "Use different values for ADMIN_API_TOKEN and OTA_UPLOAD_TOKEN"
+        );
         let (key, base) = provider("OPENROUTER", "https://openrouter.ai/api/v1")?;
         let timeout: u64 = value("OPENROUTER_TIMEOUT_S", "20")?;
         let limit = value("ESTIMATES_DAILY_LIMIT", "20")?;
@@ -169,6 +179,7 @@ impl Settings {
             mail,
             review,
             ota_token,
+            admin_token,
             key,
             endpoint: format!("{base}/chat/completions"),
             model: value("OPENROUTER_MODEL", "openai/gpt-6-luna")?,

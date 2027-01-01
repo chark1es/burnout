@@ -21,7 +21,7 @@ use burnout_anim_ui::{AnimationEditor, FigurePlayer, FigureStill};
 use burnout_api as api;
 use burnout_core::*;
 use leptos::{context::Provider, prelude::*};
-use motion::{Bump, Hold, burst, held, once, rolling, settle};
+use motion::{Bump, Flourish, Hold, arrival, burst, held, once, rolling, settle};
 use nav::{Active, Entry, Place, Route, Tab};
 use notice::Notice;
 use parts::*;
@@ -375,9 +375,12 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
     let refresh = Closure::<dyn Fn()>::new(move || {
         app.tick();
         if !document().hidden() {
+            app.meals.refresh();
             app.sync.soon(app)
         }
     });
+    let shared = window_event_listener_untyped("storage", move |_| app.meals.refresh());
+    on_cleanup(move || shared.remove());
     for event in ["visibilitychange", "online"] {
         let target: web_sys::EventTarget = if event == "online" {
             window().into()
@@ -463,6 +466,7 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
         Route::FilterMoves(filter) => view! { <filter::MoveSheet app filter/> }.into_any(),
         Route::FilterPage(page) => view! { <filter::PageSheet app page/> }.into_any(),
         Route::PickDay(chosen) => view! { <food::PickDay app chosen/> }.into_any(),
+        Route::Again(day) => view! { <food::Again app day/> }.into_any(),
         Route::Weigh => view! { <plan::Weigh app/> }.into_any(),
         Route::Location => view! { <food::LocationSheet app/> }.into_any(),
         Route::Account => view! { <account::Account app/> }.into_any(),
@@ -596,7 +600,10 @@ fn Notices(app: App) -> impl IntoView {
             leaving.set(true);
             if let Ok(timer) = set_timeout_with_handle(
                 move || {
-                    shown.try_set(None);
+                    // Another message may have taken its place.
+                    if leaving.try_get_untracked() == Some(true) {
+                        shown.try_set(None);
+                    }
                 },
                 Duration::from_millis(u64::from(settle()) * 3 / 4),
             ) {

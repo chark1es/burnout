@@ -167,11 +167,12 @@ All server variables in the table also accept a file path via the suffix `_FILE`
 | `RESEND_BASE_URL` | `https://api.resend.com` | Base URL without `/emails`. HTTPS only except with the exact key `fake`. No redirects. |
 | `REVIEW_EMAIL`, `REVIEW_CODE` | unset | Temporary [review access](#store-review). Both or neither. |
 | `OTA_UPLOAD_TOKEN` | unset | Enables [UI hosting](#host-signed-ui-updates). At least 32 printable non-space ASCII characters. |
+| `ADMIN_API_TOKEN` | unset | Enables the [admin API](#manage-access-from-discord). At least 32 printable non-space ASCII characters, different from `OTA_UPLOAD_TOKEN`. |
 | `OPENROUTER_API_KEY` | unset | Server-only secret. Omit to disable estimates. The literal development value `fake` enables HTTP for the stand-in. |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Base URL without `/chat/completions`. Redirects are disabled. |
 | `OPENROUTER_MODEL` | `openai/gpt-6-luna` | Model supporting vision, strict structured output and the required privacy controls. |
 | `OPENROUTER_TIMEOUT_S` | `20` | 1–60 seconds per provider attempt. Total HTTP deadline is twice this value plus 20 seconds. Keep this below client and ingress deadlines. |
-| `ESTIMATES_DAILY_LIMIT` | `20` | 1–10000 successful responses per account per UTC day. Keep equal across replicas. |
+| `ESTIMATES_DAILY_LIMIT` | `20` | 1–10000 successful responses per account per UTC day, for every account without [its own limit](#manage-access-from-discord). Keep equal across replicas. |
 
 `TEST_ADMIN_URL` and `TEST_DATABASE_URL` belong only to the CI integration harness. They point at a disposable database and its owner and runtime logins. Neither is used by the server binary.
 
@@ -187,7 +188,7 @@ All server variables in the table also accept a file path via the suffix `_FILE`
 * Five attempts against a uniform eight-digit code give at most 5 in 100 million odds (1 in 20 million). Sends across replicas are limited to 5 per address per 15 minutes, 10 per address per hour and 20 per IP per hour. Ten challenges allow at most 50 guesses, or 1 in 2 million per address per hourly bucket. At a sustained 240 challenges per day the upper bound is 1 in about 83,333 per address per day. These are fixed windows, so a short period crossing a boundary can include requests from both buckets. The estimates assume fresh random codes and exclude fixed review credentials.
 * PostgreSQL groups IPv6 by /64 and counts IPv4 individually. IP limits also include 1200 API requests per minute, 100 authentication or deletion requests per 15 minutes and 120 update requests per minute. Accounts get 600 authenticated calls per minute, 30 estimate attempts per minute and 10 deletion attempts per 15 minutes. HTTP 429 includes retry guidance.
 * Only use a positive trusted proxy count when ingress controls prevent direct access and each trusted hop appends or sanitizes the forwarding chain. The production overlay assumes one hop and a NetworkPolicy-enforcing CNI. Configure connection, request-size and rate controls at the edge as well.
-* The runtime account must be a member of `burnout_app` or that role itself, with no role administration, superuser, BYPASSRLS or owner membership. Startup rejects an unsafe role. Pre-authentication identity lookups and expired-row cleanup use narrowly scoped owner functions. Account queries use explicit user keys and a transaction-local PostgreSQL setting checked by row-level policies. The runtime login cannot write grants. RLS protects against missing predicates. Protect database credentials independently because the service selects the transaction identity.
+* The runtime account must be a member of `burnout_app` or that role itself, with no role administration, superuser, BYPASSRLS or owner membership. Startup rejects an unsafe role. Pre-authentication identity lookups and expired-row cleanup use narrowly scoped owner functions. Account queries use explicit user keys and a transaction-local PostgreSQL setting checked by row-level policies. The runtime login cannot write grants or limits directly. It can call owner functions that list accounts, change the `admin` grant and set a daily limit, so treat its credentials as able to do so. RLS protects against missing predicates. Protect database credentials independently because the service selects the transaction identity.
 * POST sync accepts up to 500 changes and 8 MiB, with a 512 KiB limit per canonical record. Other JSON requests allow 16 KiB except estimates, which allow 3 MiB. Use explicit `data: null` to delete. Core validates and canonicalizes records before storage. Settings are shared without device-only fields. A per-user row lock serializes revision assignment through commit. Identical replays succeed without advancing the revision. Stale writes to existing keys return the current record. A key missing after a restore accepts an insert even if the client remembers a prior revision. Each pull page includes the database generation UUID. A changed generation invalidates old revisions even when the cursor is unchanged. Only advance the read cursor from a successfully applied pull page. Pull requests default to 100 rows and allow 1–500. A byte cap can shorten a page. Keep pulling while `more` is true. A `since` above the current revision yields an empty page with that lower cursor and `more: false`. Reconcile with a full pull before resuming incremental sync. Tombstones remain until account deletion.
 * The server counts live records under the same account lock. It allows 5,000 exercises, 2,000 animations, 100,000 foods, one settings record and 49,999 completed workouts, leaving one workout slot for an active session. The combined limit is 18 MiB of uncompressed PostgreSQL JSON text. The remaining 2 MiB of the diary file budget allows for file structure, device settings and local data. A change that exceeds a limit gets an account-full rejection without consuming a revision. Other valid changes in the batch still apply in order. Deletions and smaller replacements free space even if the account already exceeds a limit.
 
@@ -217,6 +218,24 @@ burnout-server grant person@example.org estimates --days 30
 burnout-server grant person@example.org estimates
 burnout-server revoke person@example.org estimates
 ```
+
+### Manage access from Discord
+
+The [Discord bot](https://github.com/chark1es/spwnd-discord-bot) manages the same admin grant with `/burnout`, and can give one account its own daily limit. Generate a token with `openssl rand -hex 32`, set it as `ADMIN_API_TOKEN` here and as `BURNOUT_ADMIN_TOKEN` on the bot, and set the bot's `BURNOUT_API_URL` to this origin. Without the token the endpoints do not exist. Anyone with it can read every account's name and email address and change access, so keep it in a secret store.
+
+All endpoints are `POST` with JSON and `Authorization: Bearer <token>`. Each address gets 300 requests per minute.
+
+| Path under `/v1/admin/users` | Body |
+|---|---|
+| `/search` | `{ search, limit? }`. Part of a name or email, or an account ID. Up to 25 accounts. |
+| `/get` | `{ id }` |
+| `/pro` | `{ id, mode: "timed", amount, unit }` replaces the admin grant starting now, for up to 10 years. Units run from `minutes` to `years`. `mode` can also be `lifetime` or `clear`. |
+| `/extend` | `{ id, days }` or `{ all: true, days }`. Adds to active timed grants only. |
+| `/limit` | `{ id, limit }`, 1–10000. Omit `limit` to return to `ESTIMATES_DAILY_LIMIT`. |
+
+A limit does not give access by itself and stays in place until it is changed. There is no record of who made a change beyond the bot's own log.
+
+### Payments
 
 There is no payment integration. To add one, give a separate billing worker access to the entitlement tables and a verified customer-to-user mapping. Verify the provider signature, resolve the internal UUID, reconcile event order against the current subscription, then call [entitlements::apply](../server/src/entitlements.rs) with a stable source and a unique provider event reference. Use `Grant` for an authoritative replacement, `Extend` for a later absolute expiry and `Revoke` for removal. The event receipt and change commit together. Repeated source/reference pairs are ignored. Expired rows are excluded on every check. Any remaining active source still grants access.
 

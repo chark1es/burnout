@@ -28,17 +28,20 @@ impl Session {
             .and_then(|u| u.name)
             .is_some_and(|n| n.first.is_empty())
     }
+    /// The service has not answered yet, so nobody knows what is allowed.
+    pub(crate) fn unsure(&self) -> bool {
+        matches!(self, Self::Offline | Self::Unknown)
+    }
     /// A hint for the interface. The server decides on every request.
     pub(crate) fn may_estimate(&self) -> bool {
         match self {
             Self::SignedIn(me) => me.entitlements.iter().any(|e| e.feature == "estimates"),
-            Self::Offline | Self::Unknown => true,
-            _ => false,
+            _ => self.unsure(),
         }
     }
 }
 
-async fn load(app: App) {
+pub(crate) async fn load(app: App) {
     match backend::request::<api::Me>("GET", "/v1/me", &()).await {
         Ok(me) => {
             app.session.set(Session::SignedIn(me));
@@ -54,6 +57,22 @@ async fn load(app: App) {
 }
 pub(crate) fn refresh(app: App) {
     spawn_local(load(app));
+}
+/// Only the access and limits, without a sync. Failures keep the last answer.
+pub(crate) fn refresh_limits(app: App) {
+    let id = move || app.session.with_untracked(|s| s.user().map(|u| u.id));
+    let Some(before) = id() else {
+        return;
+    };
+    spawn_local(async move {
+        if let Ok(me) = backend::request::<api::Me>("GET", "/v1/me", &()).await
+            // Someone may have signed out or switched accounts meanwhile.
+            && me.user.id == before
+            && id() == Some(before)
+        {
+            app.session.set(Session::SignedIn(me))
+        }
+    });
 }
 pub(crate) fn restore(app: App) {
     spawn_local(async move {
@@ -597,6 +616,9 @@ pub(super) fn SignOut(app: App) -> impl IntoView {
     let busy = RwSignal::new(true);
     let unsent = RwSignal::new(false);
     let active = move || app.state.with(burnout_core::sync::active_sets);
+    // Drafts never sync, so being in step with the account does not save them.
+    let drafted = Memo::new(move |_| app.meals.unsent());
+    app.meals.refresh();
     // Send what is left before offering to remove it from the phone.
     spawn_local(async move {
         unsent.try_set(app.sync.flush(app).await);
@@ -646,16 +668,21 @@ pub(super) fn SignOut(app: App) -> impl IntoView {
     view! {
         <SheetHead app title="Sign out?"/>
         <div class="sheet-body">
-            <p>{move || if app.busy.get() { "Signing out…" } else if busy.get() {
+            <Show when=move || drafted.get() && !app.busy.get()>
+                <p>"You have a meal you haven’t finished. It’s only on this device, so signing out deletes it for good. Go back to send it first."</p>
+            </Show>
+            <p class:gap-3=move || drafted.get() && !app.busy.get()>{move || if app.busy.get() { "Signing out…" } else if busy.get() {
                 "Saving your latest changes to your account…"
             } else if active() {
                 "Finish your workout first to keep your sets. Signing out now deletes your unfinished workout and any other unsaved changes."
             } else if unsent.get() {
                 "Some changes haven’t reached your account. Signing out now deletes them for good. Connect to the internet first to keep them."
+            } else if drafted.get() {
+                "Everything else is saved to your account. It will be removed from this phone until you sign in again."
             } else { "Everything is saved to your account. It will be removed from this phone until you sign in again." }}</p>
             <div class="stack gap-5">
                 <button class="btn" disabled=move || busy.get() on:click=leave>
-                    {move || if (unsent.get() || active()) && !busy.get() { "Sign out and lose changes" } else { "Sign out" }}</button>
+                    {move || if (unsent.get() || active()) && !busy.get() { "Sign out and lose changes" } else if drafted.get() && !busy.get() { "Sign out and delete draft" } else { "Sign out" }}</button>
                 <button class="btn soft" disabled=move || app.busy.get() on:click=move |_| app.back()>"Stay signed in"</button>
             </div>
         </div>
