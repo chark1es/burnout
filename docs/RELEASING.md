@@ -43,6 +43,7 @@ The address and public key are built into the app, so set them **before the firs
 5. In [App Store Connect](https://appstoreconnect.apple.com/apps) choose **+ > New App**, iOS, bundle ID `dev.spwnd.burnout`. The name must be unused on the App Store.
 6. Under **Users and Access > Integrations > App Store Connect API > Team Keys** generate a key with the **App Manager** role. Download `AuthKey_....p8` into `~/burnout-signing`. Apple offers the download once. Note the Issuer ID above the list.
 7. In the app's **TestFlight** tab press **+** beside **Internal Testing**, create a group with **Enable automatic distribution** on, and add yourself.
+8. For testers outside your team, press **+** beside **External Testing** and name the group **Burnout External**. Fill in **Test Information** with a feedback address, a review contact and the [review login](#review-accounts-and-future-payments). Invite people by email or turn on the public link.
 
 ### 5. Save the secrets and send the first build
 
@@ -152,7 +153,7 @@ The release uses NDK r29 and recent Android Gradle Plugin packaging. The signing
 2. CI installs the certificate in a temporary keychain and checks each profile's team, app identifier and entitlements before archiving. The keychain and installed profiles are removed on exit. A CI check imports signing files made with OpenSSL, so they do not need a Mac.
 3. Certificates and profiles last one year. Make both again after changing capabilities or renewing the certificate, then run `scripts/signing.sh upload`.
 4. For development on a device, generate the Xcode project as in the README. Use development provisioning for both targets and select the same team. Verify Apple Health with partial or absent data, export on iPad, cancellation in Files, rest notifications, widget refresh at midnight and Lock Screen display. The simulator build cannot establish this behavior.
-5. Internal TestFlight testers need no review. External testing may require Beta App Review.
+5. Internal TestFlight testers need no review. The `testflight` job waits for Apple to process the build, adds it to **Burnout External** and submits it for Beta App Review. The first paragraph of the release commit becomes **What to Test**. Testers are notified once Apple approves. Keep `REVIEW_EMAIL` and `REVIEW_CODE` set on the server while external testing runs. If the job fails, nothing else is held up. Re-run it on its own.
 
 ### Encryption and privacy manifests
 
