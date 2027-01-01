@@ -44,9 +44,12 @@ struct App {
     notice: RwSignal<Option<Notice>>,
     warned: RwSignal<bool>,
     unsaved: RwSignal<String>,
+    saving: RwSignal<u32>,
     info: RwSignal<Value>,
+    loading_info: StoredValue<bool>,
     update: RwSignal<String>,
     checking: RwSignal<Option<Check>>,
+    checked_at: StoredValue<Option<i64>>,
     ota: RwSignal<updates::OtaOverlayState>,
     preview: RwSignal<Option<ImportPreview>>,
     busy: RwSignal<bool>,
@@ -64,6 +67,23 @@ fn reminder(s: &AppState) -> Option<(i64, bool)> {
     Some((t.end_ms(), s.settings.sound))
 }
 impl App {
+    fn load_info(self) {
+        if self.info.with_untracked(Value::is_object) || self.loading_info.get_value() {
+            return;
+        }
+        self.loading_info.set_value(true);
+        spawn_local(async move {
+            let result = call("app_info", json!({})).await;
+            self.loading_info.set_value(false);
+            if let Ok(info) = result
+                && info.is_object()
+            {
+                self.info.set(info);
+                self.start_updates(Check::Automatic);
+            }
+        });
+    }
+
     fn show_notice(self, mut notice: Notice, at: i64) {
         if self.ota.with_untracked(|o| o.open) {
             notice.cover(true, at);
@@ -96,12 +116,14 @@ impl App {
     }
     fn persist(self) {
         let data = self.state.with_untracked(backend::encode);
+        self.saving.update(|n| *n += 1);
         spawn_local(async move {
             let result = match data {
                 Ok(json) => call("save_state", json!({"json":json})).await,
                 Err(e) => Err(e),
             };
             self.unsaved.set(result.err().unwrap_or_default());
+            self.saving.update(|n| *n -= 1);
         });
         self.sync.soon(self);
     }
@@ -261,7 +283,6 @@ pub fn mount() {
 #[component]
 fn Root(state: AppState, recovered: bool) -> impl IntoView {
     let onboarded = state.settings.onboarded;
-    let auto = state.settings.auto_update;
     let mut stack = vec![Entry {
         key: 0,
         route: Route::Home,
@@ -283,9 +304,12 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         notice: RwSignal::new(None),
         warned: RwSignal::new(false),
         unsaved: RwSignal::new(String::new()),
+        saving: RwSignal::new(0),
         info: RwSignal::new(Value::Null),
+        loading_info: StoredValue::new(false),
         update: RwSignal::new(String::new()),
         checking: RwSignal::new(None),
+        checked_at: StoredValue::new(None),
         ota: RwSignal::new(updates::OtaOverlayState::default()),
         preview: RwSignal::new(None),
         busy: RwSignal::new(false),
@@ -309,17 +333,7 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         },
         false,
     );
-    spawn_local(async move {
-        let info = match call("app_info", json!({})).await {
-            Ok(v) if v.is_object() => v,
-            _ => json!({}),
-        };
-        let configured = info["ota_configured"] == true;
-        app.info.set(info);
-        if configured && auto {
-            app.start_updates(Check::Automatic)
-        }
-    });
+    app.load_info();
     account::restore(app);
 
     // Theme: the phone’s choice unless overridden.
@@ -399,16 +413,18 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         app.tick();
         if !document().hidden() {
             app.meals.refresh();
-            app.sync.soon(app)
+            app.sync.soon(app);
+            app.load_info();
+            app.start_updates(Check::Automatic);
         }
     });
     let shared = window_event_listener_untyped("storage", move |_| app.meals.refresh());
     on_cleanup(move || shared.remove());
-    for event in ["visibilitychange", "online"] {
-        let target: web_sys::EventTarget = if event == "online" {
-            window().into()
-        } else {
+    for event in ["visibilitychange", "online", "burnout-resume"] {
+        let target: web_sys::EventTarget = if event == "visibilitychange" {
             document().into()
+        } else {
+            window().into()
         };
         let _ = target.add_event_listener_with_callback(event, refresh.as_ref().unchecked_ref());
     }

@@ -1,4 +1,4 @@
-use crate::{App, Route, backend, motion};
+use crate::{App, Route, backend, motion, sync};
 use leptos::prelude::*;
 use serde_json::Value;
 use std::time::Duration;
@@ -26,7 +26,7 @@ fn describe(v: Value) -> Result<String, String> {
         Some("up_to_date") => Ok("You’re up to date.".into()),
         Some("needs_store") => Ok("Get the latest version from the app store.".into()),
         Some("ready") => Ok(format!(
-            "Version {} will open next time. {}",
+            "Version {} is ready. {}",
             v["version"].as_str().unwrap_or(""),
             v["notes"].as_str().unwrap_or("")
         )
@@ -44,12 +44,23 @@ enum OtaStage {
     Verifying,
     Installing,
     Ready,
+    Applying,
+    // The host already switched assets. This document can only reload.
+    Reloading,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retry {
+    Check,
+    Apply,
+    Reload,
 }
 
 #[derive(Default)]
 pub(super) struct OtaOverlayState {
     pub(super) open: bool,
     closing: bool,
+    dismissed: bool,
     stage: OtaStage,
     percent: u8,
     received: u64,
@@ -63,6 +74,85 @@ pub(super) struct OtaOverlayState {
 impl OtaOverlayState {
     fn locked(&self) -> bool {
         self.open && self.stage != OtaStage::Ready && self.error.is_none()
+    }
+
+    fn retry(&self) -> Retry {
+        match self.stage {
+            OtaStage::Ready => Retry::Apply,
+            OtaStage::Reloading => Retry::Reload,
+            _ => Retry::Check,
+        }
+    }
+
+    fn cached_ready(&self) -> bool {
+        self.stage == OtaStage::Ready && self.error.is_none()
+    }
+
+    fn available(&self) -> bool {
+        self.cached_ready() || self.stage == OtaStage::Reloading
+    }
+
+    fn offer(&mut self, kind: Check, can_present: bool) {
+        if can_present && (kind == Check::Manual || !self.dismissed) {
+            self.open = true;
+        }
+    }
+
+    fn dismiss(&mut self) {
+        if self.stage == OtaStage::Ready {
+            // A retryable activation failure leaves the staged version available.
+            self.error = None;
+        } else if self.stage != OtaStage::Reloading {
+            *self = Self::default();
+            return;
+        }
+        self.open = false;
+        self.closing = false;
+        self.dismissed = true;
+    }
+
+    fn check_failed(&mut self) {
+        // A ready event is provisional until the command itself succeeds.
+        *self = Self {
+            open: self.open,
+            closing: self.closing,
+            error: Some("Check your connection and try again.".into()),
+            ..Default::default()
+        };
+    }
+
+    fn begin_switch(&mut self) {
+        self.error = None;
+        if self.stage == OtaStage::Ready {
+            self.stage = OtaStage::Applying;
+        }
+    }
+
+    fn finish_apply(&mut self, result: Result<Value, String>) -> Retry {
+        match result {
+            Ok(v) if v["status"] == "applied" => self.stage = OtaStage::Reloading,
+            Ok(v) if v["status"] == "rejected" => {
+                *self = Self {
+                    open: self.open,
+                    error: Some(
+                        "This update couldn’t be verified. Check for updates again.".into(),
+                    ),
+                    ..Default::default()
+                };
+            }
+            // A retry response or lost command reply leaves direct retry available.
+            _ => self.switch_failed(),
+        }
+        self.retry()
+    }
+
+    fn switch_failed(&mut self) {
+        self.error = Some(if self.stage == OtaStage::Reloading {
+            "The update is installed. Try reloading again. If that doesn’t work, close and reopen Burnout.".into()
+        } else {
+            self.stage = OtaStage::Ready;
+            "Couldn’t open the update. Try again or reopen Burnout later.".into()
+        });
     }
 
     fn promote(&mut self, can_present: bool) {
@@ -119,6 +209,7 @@ impl OtaOverlayState {
             OtaStage::Downloading => "Downloading interface".into(),
             OtaStage::Verifying => "Checking signature and files".into(),
             OtaStage::Installing => "Installing interface".into(),
+            OtaStage::Applying | OtaStage::Reloading => "Opening update".into(),
             OtaStage::Ready if self.version.is_empty() => "Update ready".into(),
             OtaStage::Ready => format!("Version {} is ready", self.version),
         }
@@ -136,7 +227,9 @@ impl OtaOverlayState {
                 None => format!("{} downloaded", size(self.received)),
             },
             OtaStage::Verifying => "Confirming this release is authentic.".into(),
-            OtaStage::Installing => "Preparing Burnout for your next launch.".into(),
+            OtaStage::Installing => "Preparing the new interface.".into(),
+            OtaStage::Applying => "Opening the verified interface…".into(),
+            OtaStage::Reloading => "Reloading Burnout…".into(),
             OtaStage::Ready => "It will open automatically next time you launch Burnout.".into(),
         }
     }
@@ -166,13 +259,96 @@ impl App {
         self.ota.with_untracked(OtaOverlayState::locked)
     }
 
+    pub(super) fn update_ready(self) -> bool {
+        self.ota.with(OtaOverlayState::available)
+    }
+
+    fn can_present(self, kind: Check) -> bool {
+        if document().hidden() || self.busy.get_untracked() || self.confirm.get_untracked() {
+            return false;
+        }
+        match kind {
+            Check::Manual => self.route() == Route::About,
+            Check::Automatic => {
+                self.stack
+                    .with_untracked(|s| s.len() == 1 && !s[0].leaving && s[0].route == Route::Home)
+                    && !editing()
+                    && self
+                        .state
+                        .with_untracked(|s| s.settings.auto_update && s.active.is_none())
+                    && !untrack(|| self.meals.unsent())
+                    && self.unsaved.with_untracked(String::is_empty)
+                    && self
+                        .notice
+                        .with_untracked(|n| n.as_ref().is_none_or(|n| n.action.is_none()))
+            }
+        }
+    }
+
+    fn safe_to_relaunch(self) -> bool {
+        self.checking.with(Option::is_none)
+            && !self.busy.get()
+            && !self.confirm.get()
+            && self.saving.get() == 0
+            && self.unsaved.with(String::is_empty)
+            && self.state.with(|s| s.active.is_none())
+            && !self.meals.unsent()
+            && self.sync.status.get() != sync::Status::Busy
+            && self
+                .notice
+                .with(|n| n.as_ref().is_none_or(|n| n.action.is_none()))
+    }
+
+    fn apply_update(self) {
+        if !untrack(|| self.safe_to_relaunch()) || self.ota.with_untracked(|o| o.closing) {
+            return;
+        }
+        let action = self.ota.with_untracked(OtaOverlayState::retry);
+        if action == Retry::Check {
+            return;
+        }
+        self.busy.set(true);
+        self.ota.update(OtaOverlayState::begin_switch);
+        spawn_local(async move {
+            if action == Retry::Apply {
+                let version = self.ota.with_untracked(|o| o.version.clone());
+                let result =
+                    backend::call("ota_apply", serde_json::json!({"version": version})).await;
+                let Some(next) = self.ota.try_update(|o| o.finish_apply(result)) else {
+                    return;
+                };
+                if next == Retry::Check {
+                    self.update.set(String::new());
+                    self.checked_at.set_value(None);
+                }
+                if next != Retry::Reload {
+                    self.busy.set(false);
+                    return;
+                }
+            }
+            // Successful navigation destroys this document and its timer.
+            // A WebView may accept reload() without ever navigating.
+            if window().location().reload().is_err()
+                || set_timeout_with_handle(move || self.switch_failed(), Duration::from_secs(5))
+                    .is_err()
+            {
+                self.switch_failed();
+            }
+        });
+    }
+
+    fn switch_failed(self) {
+        self.ota.update(OtaOverlayState::switch_failed);
+        self.busy.set(false);
+    }
+
     pub(super) fn close_ota(self) {
         if self.ota_locked() || self.ota.with_untracked(|o| !o.open || o.closing) {
             return;
         }
         self.ota.update(|o| o.closing = true);
         let finish = move || {
-            self.ota.set(OtaOverlayState::default());
+            self.ota.update(OtaOverlayState::dismiss);
             backend::focus_screen();
         };
         if backend::calm() {
@@ -183,7 +359,15 @@ impl App {
     }
 
     pub(super) fn start_updates(self, kind: Check) {
-        if self.ota.with_untracked(|o| o.closing) {
+        if self.ota.with_untracked(|o| {
+            o.closing || o.stage == OtaStage::Applying || kind == Check::Automatic && o.open
+        }) {
+            return;
+        }
+        if kind == Check::Automatic
+            && (!self.info.with_untracked(|i| i["ota_configured"] == true)
+                || !self.state.with_untracked(|s| s.settings.auto_update))
+        {
             return;
         }
         // A tap during a background check opts into its result. Only one
@@ -191,11 +375,24 @@ impl App {
         if self.checking.get_untracked().is_some() {
             if kind == Check::Manual {
                 self.checking.set(Some(kind));
-                let can_present = !self.busy.get_untracked()
-                    && !self.confirm.get_untracked()
-                    && self.route() == Route::About;
+                let can_present = self.can_present(kind);
                 self.ota.update(|o| o.promote(can_present));
             }
+            return;
+        }
+        // A quiet download can be offered on a later idle resume. Once the
+        // user dismisses it, keep it available offline from About.
+        if self.ota.with_untracked(OtaOverlayState::available) {
+            let allow = self.can_present(kind);
+            self.ota.update(|o| o.offer(kind, allow));
+            return;
+        }
+        // WebKit visibility, native resume and connectivity events can arrive
+        // together. Only successful checks get a cooldown.
+        if kind == Check::Automatic
+            && let Some(last) = self.checked_at.get_value()
+            && (0..60_000).contains(&(backend::now() - last))
+        {
             return;
         }
         // Only a retry keeps the dialog on screen during a manifest check.
@@ -212,42 +409,30 @@ impl App {
         let progress = self.info.with_untracked(supports_progress);
         spawn_local(async move {
             let response = backend::ota_check(progress, move |event| {
-                // Only present automatic updates on a settled Home screen with
-                // no active workout, typing, save failure, or actionable notice
-                // (such as Undo), and only present manual updates on About.
-                let clear = !self.busy.get_untracked() && !self.confirm.get_untracked();
-                let manual_here = clear && self.route() == Route::About;
-                let settled_home = self
-                    .stack
-                    .with_untracked(|s| s.len() == 1 && !s[0].leaving && s[0].route == Route::Home);
-                let auto_idle = clear
-                    && settled_home
-                    && !editing()
-                    && self.state.with_untracked(|s| s.active.is_none())
-                    && self.unsaved.with_untracked(String::is_empty)
-                    && self
-                        .notice
-                        .with_untracked(|n| n.as_ref().is_none_or(|n| n.action.is_none()));
-                self.ota.update(|o| {
-                    let allow = match o.kind {
-                        Check::Manual => o.open || manual_here,
-                        Check::Automatic => auto_idle,
-                    };
-                    o.progress(&event, allow);
-                });
+                let allow = self.can_present(self.ota.with_untracked(|o| o.kind));
+                self.ota.update(|o| o.progress(&event, allow));
             })
             .await;
             let kind = self.ota.with_untracked(|o| o.kind);
             self.checking.set(None);
+            let ready = response
+                .as_ref()
+                .is_ok_and(|value| value["status"] == "ready");
             let result = response.and_then(|value| {
                 // Only persist notices that still require action on the next
                 // visit. A prior up-to-date result can quickly become stale.
-                let ready = value["status"] == "ready";
                 let pending = ready || value["status"] == "needs_store";
                 // The command reply is authoritative even if the last progress
                 // event is still in transit or the host predates progress.
                 if ready {
-                    self.ota.update(|o| o.ready(&value));
+                    let allow = self.can_present(kind);
+                    self.ota.update(|o| {
+                        // Hosts without progress never sent a download event.
+                        if o.stage == OtaStage::Checking || kind == Check::Manual {
+                            o.open |= allow;
+                        }
+                        o.ready(&value);
+                    });
                 }
                 let message = describe(value)?;
                 self.update.set(if pending {
@@ -257,19 +442,21 @@ impl App {
                 });
                 Ok(message)
             });
-            if self.ota.with_untracked(|o| o.open) {
-                if result.is_err() {
-                    self.ota.update(|o| {
-                        o.error = Some("Check your connection and try again.".into());
-                    });
+            self.checked_at.set_value(result.is_ok().then(backend::now));
+            let open = self.ota.with_untracked(|o| o.open);
+            if result.is_err() {
+                self.ota.update(OtaOverlayState::check_failed);
+                if open {
                     return;
                 }
-                if self.ota.with_untracked(|o| o.stage == OtaStage::Ready) {
-                    return;
-                }
-                // Another check changed the index, or a retry found no update.
+            } else if !ready {
                 self.ota.set(OtaOverlayState::default());
-                backend::focus_screen();
+                if open {
+                    backend::focus_screen();
+                }
+            }
+            if open && ready {
+                return;
             }
             if let Some(result) = kind.feedback(result)
                 && kind == Check::Manual
@@ -303,6 +490,10 @@ pub(super) fn OtaOverlay(app: App) -> impl IntoView {
 fn OtaDialog(app: App) -> impl IntoView {
     backend::focus_screen();
     let ota = app.ota;
+    let apply = app.info.with_untracked(|i| i["ota_apply"] == true);
+    let close_class = if apply { "quiet-btn" } else { "btn" };
+    let ios = app.info.with_untracked(|i| i["platform"] == "ios");
+    let safe = Memo::new(move |_| app.safe_to_relaunch());
     let stage = Memo::new(move |_| ota.with(|o| o.stage));
     let failed = Memo::new(move |_| ota.with(|o| o.error.is_some()));
     let ready = move || stage.get() == OtaStage::Ready && !failed.get();
@@ -318,7 +509,7 @@ fn OtaDialog(app: App) -> impl IntoView {
         OtaStage::Checking | OtaStage::Downloading => 0,
         OtaStage::Verifying => 1,
         OtaStage::Installing => 2,
-        OtaStage::Ready => 3,
+        OtaStage::Ready | OtaStage::Applying | OtaStage::Reloading => 3,
     };
     let close = move |_| app.close_ota();
     view! {
@@ -366,17 +557,46 @@ fn OtaDialog(app: App) -> impl IntoView {
                     <Show when=move || ready() && ota.with(|o| !o.notes.is_empty())>
                         <p class="quiet">{move || ota.with(|o| o.notes.clone())}</p>
                     </Show>
-                    <p class="quiet tnum">{move || ota.with(OtaOverlayState::detail)}</p>
+                    <p class="quiet tnum">{move || {
+                        if ready() && apply {
+                            if safe.get() {
+                                "Open now or come back to Updates and about later.".to_owned()
+                            } else {
+                                "Finish any workout or meal drafts and let changes save before opening the update.".to_owned()
+                            }
+                        } else if failed.get() && stage.get() == OtaStage::Reloading && !safe.get() {
+                            "Finish any workout or meal drafts and let changes save before reloading Burnout.".to_owned()
+                        } else if ready() && ios {
+                            if safe.get() {
+                                "Swipe Burnout up in the app switcher, then reopen it to use the update.".to_owned()
+                            } else {
+                                "Finish any workout or meal drafts and let changes save before closing Burnout.".to_owned()
+                            }
+                        } else {
+                            ota.with(OtaOverlayState::detail)
+                        }
+                    }}</p>
                 </div>
                 <div class="ota-actions">
                     <Show when=locked>
                         <p class="quiet">"Keep Burnout open while the update finishes."</p>
                     </Show>
                     <Show when=ready>
-                        <button class="btn" on:click=close>"Continue"</button>
+                        {apply.then(|| view! {
+                            <button class="btn" disabled=move || !safe.get()
+                                on:click=move |_| app.apply_update()>"Open now"</button>
+                        })}
+                        <button class=close_class on:click=close>
+                            {if apply { "Later" } else { "Continue" }}
+                        </button>
                     </Show>
                     <Show when=move || failed.get()>
-                        <button class="btn" on:click=move |_| app.start_updates(Check::Manual)>"Try again"</button>
+                        <button class="btn"
+                            disabled=move || ota.with(|o| o.retry() != Retry::Check) && !safe.get()
+                            on:click=move |_| match ota.with_untracked(OtaOverlayState::retry) {
+                                Retry::Check => app.start_updates(Check::Manual),
+                                Retry::Apply | Retry::Reload => app.apply_update(),
+                            }>{move || if stage.get() == OtaStage::Reloading { "Reload now" } else { "Try again" }}</button>
                         <button class="quiet-btn" on:click=close>"Close"</button>
                     </Show>
                 </div>
@@ -446,6 +666,114 @@ mod tests {
         assert_eq!(state.headline(), "Version 1.5.0 is ready");
     }
 
+    fn downloaded() -> OtaOverlayState {
+        let mut state = OtaOverlayState::default();
+        state.progress(&json!({"stage":"downloading"}), false);
+        state.ready(&json!({"version":"1.5.0","notes":"New moves"}));
+        state
+    }
+
+    #[test]
+    fn activation_failure_keeps_the_release_and_retries_apply() {
+        let mut state = downloaded();
+        state.offer(Check::Manual, true);
+        state.begin_switch();
+        assert!(state.locked());
+        assert_eq!(
+            state.finish_apply(Ok(json!({"status":"retry"}))),
+            Retry::Apply
+        );
+        assert!(!state.locked());
+        assert!(!state.cached_ready());
+        assert_eq!(state.retry(), Retry::Apply);
+        assert_eq!(state.version, "1.5.0");
+        assert_eq!(state.notes, "New moves");
+        state.begin_switch();
+        assert!(state.error.is_none());
+        assert_eq!(state.stage, OtaStage::Applying);
+        assert_eq!(state.finish_apply(Err("transport".into())), Retry::Apply);
+        state.dismiss();
+        assert!(state.cached_ready());
+        assert_eq!(state.version, "1.5.0");
+    }
+
+    #[test]
+    fn rejected_release_forgets_the_offer_and_retries_a_fresh_check() {
+        let mut state = downloaded();
+        state.dismiss();
+        state.offer(Check::Manual, true);
+        state.begin_switch();
+        assert_eq!(
+            state.finish_apply(Ok(json!({"status":"rejected"}))),
+            Retry::Check
+        );
+        assert!(state.open && !state.locked());
+        assert!(state.detail().contains("Check for updates again"));
+        assert!(!state.available());
+        assert_eq!(state.stage, OtaStage::Checking);
+        assert!(state.version.is_empty() && state.notes.is_empty());
+        assert!(!state.dismissed);
+        state.dismiss();
+        assert!(!state.open && !state.dismissed && state.error.is_none());
+        assert!(!state.available());
+        assert_eq!(state.retry(), Retry::Check);
+    }
+
+    #[test]
+    fn failed_navigation_only_retries_reload_even_after_dismissal() {
+        let mut state = downloaded();
+        state.offer(Check::Manual, true);
+        state.begin_switch();
+        assert_eq!(
+            state.finish_apply(Ok(json!({"status":"applied"}))),
+            Retry::Reload
+        );
+        assert!(state.locked());
+        state.switch_failed();
+        assert!(!state.locked());
+        assert!(state.detail().contains("close and reopen"));
+        assert_eq!(state.retry(), Retry::Reload);
+        state.dismiss();
+        assert!(state.available());
+        assert!(!state.cached_ready());
+        state.offer(Check::Manual, true);
+        assert_eq!(state.retry(), Retry::Reload);
+        state.begin_switch();
+        assert!(state.error.is_none());
+        assert!(state.locked());
+        assert_eq!(state.stage, OtaStage::Reloading);
+    }
+
+    #[test]
+    fn ready_progress_cannot_override_a_failed_command() {
+        for visible in [false, true] {
+            let mut state = OtaOverlayState::default();
+            state.progress(&json!({"stage":"downloading"}), visible);
+            state.progress(&json!({"stage":"ready","version":"1.5.0"}), visible);
+            state.check_failed();
+            assert_eq!(state.open, visible);
+            assert!(!state.locked());
+            assert!(!state.available());
+            assert_eq!(state.retry(), Retry::Check);
+            state.dismiss();
+            assert!(!state.available());
+        }
+    }
+
+    #[test]
+    fn dismissed_quiet_download_can_be_reopened_manually() {
+        let mut state = downloaded();
+        assert!(!state.open);
+        state.offer(Check::Automatic, true);
+        assert!(state.open);
+        state.dismiss();
+        state.offer(Check::Automatic, true);
+        assert!(!state.open);
+        state.offer(Check::Manual, true);
+        assert!(state.open);
+        assert_eq!(state.version, "1.5.0");
+    }
+
     #[test]
     fn manual_checks_stay_quiet_after_leaving_about() {
         let mut state = OtaOverlayState {
@@ -495,9 +823,7 @@ mod tests {
             describe(json!({"status":"ready","version":"1.2.0","notes":"Updated exercises."}));
         assert_eq!(
             Check::Automatic.feedback(result),
-            Some(Ok(
-                "Version 1.2.0 will open next time. Updated exercises.".into()
-            ))
+            Some(Ok("Version 1.2.0 is ready. Updated exercises.".into()))
         );
     }
 }

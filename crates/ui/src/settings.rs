@@ -161,6 +161,7 @@ fn policy(source: &str) -> Vec<(Block, String)> {
 
 #[component]
 pub(super) fn About(app: App) -> impl IntoView {
+    app.load_info();
     let info = move || app.info.get();
     let checking = move || app.checking.get() == Some(Check::Manual);
     view! {
@@ -169,7 +170,7 @@ pub(super) fn About(app: App) -> impl IntoView {
                     {move || (info()["ota_configured"] == true).then(|| view! {
                         {switch(app, "Update screens automatically", |s| s.auto_update, |s, v| s.auto_update = v)}
                         <button class="row" disabled=checking aria-busy=move || checking().to_string() on:click=move |_| app.start_updates(Check::Manual)>
-                            <span>"Check for updates"</span>
+                            <span>{move || if app.update_ready() { "View update" } else { "Check for updates" }}</span>
                             <span class="end quiet" role="status">{move || checking().then_some("Checking…")}</span>
                         </button>
                     })}

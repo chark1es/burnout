@@ -129,7 +129,8 @@ fn app_info(updates: tauri::State<'_, ota::Updates>) -> Value {
         "schema_version":burnout_core::SCHEMA_VERSION,
         "ui_version":updates.version(),
         "ota_configured":ota::configured(),
-        "ota_progress":true
+        "ota_progress":true,
+        "ota_apply":ota::CAN_APPLY
     })
 }
 
@@ -138,7 +139,35 @@ pub fn run() {
     let mut context = tauri::generate_context!();
     let updates = ota::Updates::default();
     ota::wrap(&mut context, updates.clone());
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "ios")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        // This replaces Wry's automatic reload. Never wait for storage or a
+        // command holding the index lock on WebKit's main thread.
+        let generation = webview.state::<ota::Updates>().unconfirmed_generation();
+        let page = webview.clone();
+        async_runtime::spawn(async move {
+            let app = page.app_handle();
+            let updates = app.state::<ota::Updates>();
+            if let Err(e) = updates.recover_crash(app, generation).await {
+                eprintln!("Could not recover the interface: {e}");
+            }
+            // Tauri dispatches reload to the main thread.
+            if let Err(e) = page.reload() {
+                eprintln!("Could not reload the interface: {e}");
+            }
+        });
+    });
+    // iOS can resume the same live page without a WebKit visibility transition.
+    #[cfg(target_os = "ios")]
+    let builder = builder.on_window_event(|window, event| {
+        if matches!(event, tauri::WindowEvent::Resumed)
+            && let Some(page) = window.get_webview_window(window.label())
+        {
+            let _ = page.eval("window.dispatchEvent(new Event('burnout-resume'))");
+        }
+    });
+    builder
         .plugin(tauri_plugin_burnout::init())
         .manage(Saves(Mutex::new(())))
         .manage(account::Account::default())
@@ -157,10 +186,11 @@ pub fn run() {
             save_restore_point,
             app_info,
             ota::ota_check,
+            ota::ota_apply,
             ota::ota_ready
         ])
         .setup(move |app| {
-            // Keep the webview closed until the verified asset map is immutable.
+            // Select the verified asset map before the first page request.
             let handle = app.handle().clone();
             async_runtime::spawn_blocking(move || {
                 if let Err(e) = updates.prepare(&handle) {
@@ -172,6 +202,15 @@ pub fn run() {
                     .run_on_main_thread(move || {
                         WebviewWindowBuilder::from_config(&app, &window)
                             .map(|builder| {
+                                // A warm reload uses the same URLs for index.html
+                                // and platform.js, even when their bytes changed.
+                                #[cfg(target_os = "ios")]
+                                let builder = builder.on_web_resource_request(|_, response| {
+                                    response.headers_mut().insert(
+                                        tauri::http::header::CACHE_CONTROL,
+                                        tauri::http::HeaderValue::from_static("no-store"),
+                                    );
+                                });
                                 builder.on_navigation(|url| {
                                     matches!(
                                         (url.scheme(), url.host_str()),

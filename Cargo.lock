@@ -424,10 +424,11 @@ dependencies = [
 name = "burnout-app"
 version = "1.4.0"
 dependencies = [
- "base64 0.22.1",
  "burnout-core",
  "burnout-ota-tool",
  "chrono",
+ "ed25519-dalek",
+ "hex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -438,6 +439,7 @@ dependencies = [
  "tauri-utils",
  "tempfile",
  "tokio",
+ "zip",
 ]
 
 [[package]]
