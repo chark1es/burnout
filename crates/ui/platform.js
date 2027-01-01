@@ -8,8 +8,46 @@
   const root = document.documentElement;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let audio;
-  let acknowledge;
-  const confirmed = new Promise(resolve => { acknowledge = resolve; });
+  let painted;
+  const firstPaint = new Promise(resolve => { painted = resolve; });
+  // Keep the version this document booted with even after a warm activation.
+  let info;
+  const startupInfo = () => info ??= window.__TAURI__.core.invoke("app_info").then(value => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("Invalid app info");
+    return value;
+  }).catch(error => {
+    info = null;
+    throw error;
+  });
+  let confirmation;
+  let activating = false;
+  let retryTimer;
+  const retryDelays = [1000, 3000, 10000];
+  const confirmStartup = () => {
+    if (!native || activating) return Promise.resolve();
+    return confirmation ??= firstPaint.then(async () => {
+      const {ui_version: expected} = await startupInfo();
+      if (!activating) await window.__TAURI__.core.invoke("ota_ready", {expected});
+    }).catch(error => {
+      confirmation = null;
+      clearTimeout(retryTimer);
+      if (!activating && retryDelays.length) {
+        retryTimer = setTimeout(retryConfirmation, retryDelays.shift());
+      }
+      throw error;
+    });
+  };
+  // Acknowledgement protects rollback even when automatic checks are off.
+  const retryConfirmation = () => {
+    if (!document.hidden && !activating && !confirmation) {
+      confirmStartup().catch(error => console.error(error));
+    }
+  };
+  if (native) {
+    document.addEventListener("visibilitychange", retryConfirmation);
+    window.addEventListener("burnout-resume", retryConfirmation);
+    window.addEventListener("online", retryConfirmation);
+  }
   let otaListener = null;
   let otaActive = null;
   const ensureOtaListener = () => {
@@ -492,7 +530,7 @@
     },
     async otaCheck(onProgress, supportsProgress) {
       if (!native) return '{"status":"disabled"}';
-      if (!await confirmed) throw Error("Startup not confirmed");
+      await confirmStartup();
       if (!supportsProgress) {
         return JSON.stringify((await window.__TAURI__.core.invoke("ota_check", {})) ?? null);
       }
@@ -510,8 +548,17 @@
     },
     async invoke(command, args) {
       if (command === "plugin:burnout|photo_read" && !android) return "null";
-      if (command === "ota_check" && !await confirmed) throw Error("Startup not confirmed");
+      if (command === "app_info") return JSON.stringify(await startupInfo());
+      if (command === "ota_check") await confirmStartup();
       const run = () => window.__TAURI__.core.invoke(command, JSON.parse(args));
+      if (command === "ota_apply") {
+        activating = true;
+        clearTimeout(retryTimer);
+        const result = await run();
+        // Resume acknowledgements only when the host explicitly kept this page.
+        if (result?.status === "retry" || result?.status === "rejected") activating = false;
+        return JSON.stringify(result ?? null);
+      }
       const ordered = /^(save_state|save_restore_point|load_restore_point|save_sync|wipe_account_data|plugin:burnout\|timer_)/.test(command);
       return JSON.stringify((await (ordered ? serial(command.includes("timer_") ? "timer" : "save", run) : run())) ?? null);
     },
@@ -574,12 +621,8 @@
       return "null";
     },
     ready() {
-      requestAnimationFrame(() => requestAnimationFrame(async () => {
-        try {
-          if (native) await window.__TAURI__.core.invoke("ota_ready");
-          acknowledge(true);
-        } catch (error) { acknowledge(false); console.error(error); }
-      }));
+      requestAnimationFrame(() => requestAnimationFrame(() => painted()));
+      confirmStartup().catch(error => console.error(error));
     },
     prime() {
       try {

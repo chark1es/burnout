@@ -33,6 +33,8 @@ struct Meal {
     draft: Draft,
     text: String,
     detail: String,
+    // Questions belong only to this estimate, never to the saved diary.
+    replies: Vec<(String, String)>,
     photo: Option<String>,
     stage: Stage,
     /// When this attempt started.
@@ -101,8 +103,9 @@ impl Meals {
         if estimating && meal.draft.new && untrack(|| self.pad.blank()) {
             self.remove(key);
             self.pad.text.set(meal.text);
-            self.pad.detailed.set(!meal.detail.is_empty());
-            self.pad.detail.set(meal.detail);
+            let detail = with_answers(&meal.detail, &meal.replies);
+            self.pad.detailed.set(!detail.is_empty());
+            self.pad.detail.set(detail);
             self.pad.photo.set(meal.photo);
         } else {
             self.list.update(|l| {
@@ -400,11 +403,62 @@ fn answered(detail: &str, answer: &str) -> String {
     let (detail, answer) = (detail.trim(), answer.trim());
     let stop = match detail.chars().last() {
         None => "",
-        Some('.' | ',' | ';' | ':' | '!' | '?') => " ",
+        Some('.' | ',' | ';' | ':' | '!' | '?' | '…' | '。' | '！' | '？' | '؟') => " ",
         Some(_) => ". ",
     };
     format!("{detail}{stop}{answer}")
 }
+
+fn with_answers(detail: &str, replies: &[(String, String)]) -> String {
+    replies
+        .iter()
+        .fold(detail.to_owned(), |words, (_, answer)| {
+            answered(&words, answer)
+        })
+}
+
+// Keep exchanges intact and chronological. Fill detail from the newest
+// backwards, then use the remaining space in text for earlier exchanges.
+fn estimate_words(
+    text: &str,
+    detail: &str,
+    replies: &[(String, String)],
+) -> (String, Option<String>) {
+    const LIMIT: usize = 1_000;
+    let exchange = |(question, answer): &(String, String)| format!("Q: {question}\nA: {answer}");
+    let mut context = String::new();
+    let mut split = replies.len();
+    for reply in replies.iter().rev() {
+        let next = joined(&exchange(reply), &context);
+        if next.chars().count() > LIMIT {
+            break;
+        }
+        context = next;
+        split -= 1;
+    }
+    if split == 0 {
+        let full = joined(detail, &context);
+        if full.chars().count() <= LIMIT {
+            return (text.into(), (!full.is_empty()).then_some(full));
+        }
+    }
+
+    // The diary's WORDS budget guarantees room for every answer even when
+    // the oldest questions no longer fit. Restore as many as possible.
+    let words = |n| joined(text, &with_answers(detail, &replies[..n]));
+    let mut packed = words(split);
+    let mut earlier = String::new();
+    for (i, reply) in replies[..split].iter().enumerate().rev() {
+        earlier = joined(&exchange(reply), &earlier);
+        let next = joined(&words(i), &earlier);
+        if next.chars().count() > LIMIT {
+            break;
+        }
+        packed = next;
+    }
+    (packed, (!context.is_empty()).then_some(context))
+}
+
 /// How long the next answer can be.
 fn answer_room(typed: &str, detail: &str) -> usize {
     WORDS
@@ -418,8 +472,7 @@ fn describe(typed: &str, detail: &str, photo: bool, assumptions: &[String]) -> S
         .iter()
         .map(|a| a.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|a| !a.is_empty())
-        .collect::<Vec<_>>()
-        .join(". ");
+        .fold(String::new(), |text, next| answered(&text, &next));
     let rest = [if photo { PHOTO } else { "" }, &assumed]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -481,9 +534,10 @@ fn lookup(app: App, key: String) {
         if app.meals.current(app, &key).is_none() {
             return;
         }
+        let (text, detail) = estimate_words(&meal.text, &meal.detail, &meal.replies);
         let body = api::EstimateRequest {
-            text: meal.text.clone(),
-            detail: Some(meal.detail.clone()).filter(|d| !d.trim().is_empty()),
+            text,
+            detail,
             image: meal.photo.clone(),
             locale: backend::locale(),
             web_search: true,
@@ -507,8 +561,9 @@ fn lookup(app: App, key: String) {
             Ok(api::EstimateResponse::Ok { estimate: e }) => {
                 let mut entry = meal.draft.entry.clone();
                 let photo = meal.photo.is_some();
-                entry.name = short_name(&meal.text, &meal.detail, photo, &e.name);
-                entry.detail = describe(&meal.text, &meal.detail, photo, &e.assumptions);
+                let detail = with_answers(&meal.detail, &meal.replies);
+                entry.name = short_name(&meal.text, &detail, photo, &e.name);
+                entry.detail = describe(&meal.text, &detail, photo, &e.assumptions);
                 // These numbers are an estimate again, whatever they were before.
                 entry.edited = false;
                 entry.nutrition = from_wire(e.total);
@@ -1162,7 +1217,8 @@ fn copy_text(app: App, text: String, done: impl FnOnce() + 'static) {
 #[component]
 fn Waiting(app: App, meal: Meal, here: Signal<bool>) -> impl IntoView {
     let arriving = arrival(true, 600, here);
-    let room = answer_room(&meal.text, &meal.detail);
+    let detail = with_answers(&meal.detail, &meal.replies);
+    let room = answer_room(&meal.text, &detail);
     let key = StoredValue::new(meal.key.clone());
     let answer = RwSignal::new(String::new());
     let prepare: Prepare = StoredValue::new(Box::new(move || {
@@ -1170,14 +1226,16 @@ fn Waiting(app: App, meal: Meal, here: Signal<bool>) -> impl IntoView {
         let text = answer.get_untracked();
         if !text.trim().is_empty() {
             app.meals.list.update(|l| {
-                if let Some(m) = l.iter_mut().find(|m| m.key == key) {
-                    m.detail = answered(&m.detail, &text)
+                if let Some(m) = l.iter_mut().find(|m| m.key == key)
+                    && let Stage::Unclear(question) = &m.stage
+                {
+                    m.replies.push((question.clone(), text.trim().to_owned()));
                 }
             });
         }
         Some(key)
     }));
-    let words = joined(&meal.text, &meal.detail);
+    let words = joined(&meal.text, &detail);
     let conflict = matches!(meal.stage, Stage::Conflict { .. });
     let name = if conflict {
         // Exactly what there is to copy.
@@ -1440,6 +1498,7 @@ impl Sending {
                 draft,
                 text,
                 detail: self.detail.trim().to_owned(),
+                replies: vec![],
                 photo: self.photo.clone(),
                 stage: Stage::Working,
                 since: now(),
@@ -2075,6 +2134,7 @@ pub(super) fn Edit(app: App, draft: Draft) -> impl IntoView {
                 },
                 text: words.get_untracked().trim().to_owned(),
                 detail: String::new(),
+                replies: vec![],
                 photo: None,
                 stage: Stage::Working,
                 since: now(),
@@ -2524,6 +2584,16 @@ mod tests {
             back("eggs", "", false, &["Two\n\nlarge ".into(), " ".into()]),
             (Some("eggs".into()), "Two large".into())
         );
+        assert_eq!(
+            back(
+                "rice",
+                "",
+                false,
+                &["One slice.".into(), "Fried egg.".into()]
+            )
+            .1,
+            "One slice. Fried egg."
+        );
     }
 
     /// How earlier versions put it together.
@@ -2671,6 +2741,68 @@ mod tests {
     }
 
     #[test]
+    fn clarification_questions_are_for_the_estimate_only() {
+        let replies = [("One slice of each?".into(), "Yes".into())];
+        let (text, detail) = estimate_words("Ham, cheese", "Thin", &replies);
+        assert_eq!(text, "Ham, cheese");
+        assert_eq!(
+            detail.as_deref(),
+            Some("Thin\nQ: One slice of each?\nA: Yes")
+        );
+        let saved = describe(&text, &with_answers("Thin", &replies), false, &[]);
+        assert_eq!(original("Sandwich", &saved).words, "Ham, cheese\nThin. Yes");
+
+        let mut many: Vec<_> = (1..=5)
+            .map(|i| {
+                (
+                    format!("{i}{}?", "é".repeat(198)),
+                    format!("{i}{}", "b".repeat(99)),
+                )
+            })
+            .collect();
+        many.extend(replies);
+        let (text, detail) = estimate_words("Ham, cheese", "Thin", &many);
+        let detail = detail.unwrap();
+        assert!(text.chars().count() <= 1_000 && detail.chars().count() <= 1_000);
+        let pairs = many
+            .iter()
+            .map(|(q, a)| format!("Q: {q}\nA: {a}"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            text,
+            format!("Ham, cheese\nThin\n{}", pairs[..2].join("\n"))
+        );
+        assert_eq!(detail, pairs[2..].join("\n"));
+        let saved = describe("Ham, cheese", &with_answers("Thin", &many), false, &[]);
+        let words = original("Sandwich", &saved).words;
+        assert!(!words.contains('?'));
+        assert!(
+            many.iter()
+                .all(|(_, answer)| words.contains(answer.as_str()))
+        );
+    }
+
+    #[test]
+    fn oversized_clarification_history_keeps_all_answers_and_newest_questions() {
+        let replies: Vec<_> = (1..=9)
+            .map(|i| {
+                (
+                    format!("{i}{}?", "q".repeat(198)),
+                    format!("{i}{}", "a".repeat(99)),
+                )
+            })
+            .collect();
+        let (text, detail) = estimate_words("Toast", "", &replies);
+        let detail = detail.unwrap();
+        assert!(text.chars().count() <= 1_000 && detail.chars().count() <= 1_000);
+        let request = joined(&text, &detail);
+        for (i, (question, answer)) in replies.iter().enumerate() {
+            assert_eq!(request.matches(answer.as_str()).count(), 1);
+            assert_eq!(request.contains(question.as_str()), i >= 5);
+        }
+    }
+
+    #[test]
     fn answers_read_as_sentences() {
         assert_eq!(answered("", " One wrap "), "One wrap");
         assert_eq!(answered("Large", "One wrap"), "Large. One wrap");
@@ -2700,6 +2832,7 @@ mod tests {
             },
             text: id.into(),
             detail: String::new(),
+            replies: vec![],
             photo: None,
             stage: Stage::Working,
             since: 0,

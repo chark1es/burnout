@@ -71,9 +71,10 @@ Import = parse -> migrate -> validate everything (limits, references, dates, NaN
 | `load_state` | | `Option<String>` JSON, falls back to the last good backup if the file is corrupt |
 | `save_state` | `json` | `()`. Validates with core, atomic write (tmp, fsync, rename, keep previous), then updates the widget snapshot |
 | `save_restore_point` / `load_restore_point` | `json` / | `()` / `Option<String>` |
-| `app_info` | | `{ platform: "ios"\|"android"\|"desktop", app_version, ui_version, ota_configured }` |
-| `ota_check` | | `{ status: "disabled"\|"up_to_date"\|"ready"\|"needs_store", version?, notes? }` downloads + verifies; applies on next launch |
-| `ota_ready` | | `()` UI booted fine, cancels rollback |
+| `app_info` | | `{ platform: "ios"\|"android"\|"desktop", app_version, host_api, schema_version, ui_version, ota_configured, ota_progress, ota_apply }`. Treat missing capability flags as false. |
+| `ota_check` | `requestId?` | `{ status: "disabled"\|"up_to_date"\|"ready"\|"needs_store", version?, notes? }`. Offers a staged release offline or checks, verifies and stages a new one. |
+| `ota_apply` | `version` | `{ status: "applied"\|"retry"\|"rejected" }`. On supported iOS hosts, reload after `applied`, retry activation after `retry`, or discard the offer and check again after `rejected`. |
+| `ota_ready` | `expected?` | `()`. Acknowledges the running version after first paint. Older pages can omit the version. |
 
 Plugin commands (`plugin:burnout\|name`), camelCase JSON keys on the wire, times in epoch ms
 
@@ -105,8 +106,15 @@ iOS: App Group `group.dev.spwnd.burnout`, UserDefaults key `widget_snapshot`. An
 
 ## OTA
 
-The UI bundle (HTML, CSS, fonts, WASM) is interpreted inside the WebView. A signed bundle can replace it: `src-tauri` wraps the embedded assets with `Context::set_assets`, serving a verified bundle from app data if one is active, else the embedded one.
-`manifest.json`: `{ ui_version, min_host_api, schema_version, notes, bundle_url, sha256, signature }`; ed25519 signature over the canonical manifest fields. HTTPS only. Requires `HOST_API >= min_host_api` and an equal `schema_version`, otherwise `needs_store`. No downgrade. Two launches without `ota_ready` roll back to the previous bundle and block that version. A store update with a newer embedded UI discards older bundles. URL and public key come from build-time env `BURNOUT_OTA_URL`, `BURNOUT_OTA_PUBKEY`; if absent the feature is `disabled`.
+The WebView loads HTML, CSS, fonts and WASM through a Tauri `Context::set_assets` wrapper. It serves a verified bundle from app data or the embedded interface. Both `BURNOUT_OTA_URL` and `BURNOUT_OTA_PUBKEY` must be set at build time to enable updates.
+
+The host fetches `manifest.json` over HTTPS and verifies the Ed25519 signature over the canonical fields `ui_version`, `min_host_api`, `schema_version`, `notes`, `bundle_url` and `sha256`. It requires `HOST_API >= min_host_api` and an equal schema version. Incompatible updates return `needs_store`. The host checks the ZIP against the signed digest and validates its contents before staging. A newer embedded release supersedes older bundles.
+
+Automatic checks run at startup, on becoming visible, on iOS `burnout-resume` and when connectivity returns. If the initial `app_info` request fails, these events and visits to **Updates and about** retry it. Successful checks suppress automatic repeats for one minute. When `ota_progress` is available, a caller can pass a request ID to receive matching `ota-progress` events in its WebView. The command result decides whether the update is ready. Quiet or dismissed downloads remain available under **Updates and about**.
+
+A staged release opens on the next cold launch. On iOS hosts advertising `ota_apply`, **Open now** waits for workouts, meal drafts, pending saves and sync to finish. The host verifies the archive again and switches the asset map before the page reloads. If navigation fails, retry reloads the same activated bundle. A transient archive read error leaves the index and ZIP intact for a later attempt. A missing or invalid archive triggers rollback.
+
+Cold launch and warm activation each count as an attempt. After first paint the page sends its startup `ui_version` to `ota_ready`, retrying failures independently of automatic checks until activation starts. On iOS, WebKit content process termination triggers recovery off the main thread before reload. Only an unconfirmed bundle whose `index.html` was served before termination consumes another attempt. If recovery cannot read or commit the launch state, the reload uses embedded assets without clearing the stored release. After two unconfirmed attempts the next launch restores the previous verified release or the embedded interface and blocks the failed version.
 
 ## Animation contract (crates/anim)
 
