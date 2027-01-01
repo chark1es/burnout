@@ -1469,7 +1469,7 @@ async function rewriting(page) {
   await see(page, 'You also changed the name or numbers by hand. A new estimate replaces those changes.');
   await layout(page, 'replace question');
   const back = button(page, 'Go back');
-  assert.ok(await back.evaluate(el => el === document.activeElement));
+  await page.waitForFunction(() => document.activeElement?.innerText === 'Go back');
   assert.equal(await button(page, 'Estimate again').count(), 0);
   await back.click();
   await page.waitForFunction(() => document.activeElement.innerText === 'Estimate again');
