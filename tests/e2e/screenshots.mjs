@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { ai, day, theme, top, ui } from './selectors.mjs';
-import { button, compose, field, guest, layout, see, suite, tap, visible } from './web.mjs';
+import { button, compose, field, foldPad, guest, layout, openPad, see, suite, tap, visible } from './web.mjs';
 
 // Public examples only. Never photograph a real session or the test accounts.
 const cases = {};
@@ -81,14 +81,16 @@ for (const colorScheme of ['light', 'dark']) {
   cases['food-' + colorScheme] = async open => {
     const page = await open('?demo=1', options);
     await tap(page, 'Food');
-    await visible(ai(page, true));
     await shot(page, 'food');
+    await openPad(page);
+    await visible(ai(page, true));
     await tap(page, 'Daily estimates');
     await shot(page, 'food-limits');
     await tap(page, '17 of 20 left today');
     await tap(page, 'Add again');
     await shot(page, 'food-again');
     await tap(page, 'Close');
+    await foldPad(page);
     await compose(page, 'Grilled chicken wrap');
     await visible(button(page, /^Grilled chicken wrap, about 471/));
     await shot(page, 'food-estimate');

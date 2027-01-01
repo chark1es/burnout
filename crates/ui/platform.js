@@ -216,7 +216,7 @@
     if (hidden > 80) window.scrollTo(0, 0);
   };
   // The dock grows over the diary. Keep the latest meals above it as it does.
-  const composerField = ".composer textarea, .composer label.field input";
+  const composerField = ".composer textarea";
   let following = 0, pinned = false;
   const follow = () => {
     const pane = document.querySelector(".pane:not([hidden])"), until = performance.now() + 520, turn = ++following;
@@ -311,7 +311,7 @@
   });
   document.addEventListener("transitionend", ({target, propertyName}) => {
     if (!autoSize && propertyName === "width" && target.matches(".dock.composing")) fitComposer(target.querySelector("textarea"));
-    // At max-height the tray itself no longer resizes as the detail unfolds.
+    // At max-height the tray itself no longer resizes as a photo preview unfolds.
     if (propertyName === "grid-template-rows" && target.matches(".composer .reveal")) revealInTray(document.activeElement);
   });
   // One class for "keyboard open", whoever reported it.
@@ -658,19 +658,7 @@
       const body = tray.querySelector(".dock-tray-body");
       if (body) traySize?.observe(body);
     },
-    focusField(detail) {
-      if (detail) {
-        // Open the mounted field during the tap so iOS can show the keyboard.
-        const input = document.querySelector(".layer:not(.covered) .dock.composing .dock-tray .reveal input[type=text]");
-        if (!input) return;
-        const row = input.closest(".reveal");
-        row.removeAttribute("inert");
-        row.removeAttribute("aria-hidden");
-        row.classList.add("open");
-        input.focus({preventScroll: true});
-        requestAnimationFrame(() => revealInTray(input));
-        return;
-      }
+    focusField() {
       requestAnimationFrame(() => {
         const field = document.querySelector(".layer:not(.covered) .dock.composing .composer textarea");
         field?.focus({preventScroll: true});

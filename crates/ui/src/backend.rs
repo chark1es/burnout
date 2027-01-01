@@ -28,7 +28,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=focusFab)]
     pub fn focus_fab();
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=focusField)]
-    pub fn focus_field(detail: bool);
+    pub fn focus_field();
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=fitComposer)]
     pub fn fit_composer(field: &web_sys::HtmlTextAreaElement);
     #[wasm_bindgen(js_namespace=BurnoutPlatform,js_name=newestWeek)]

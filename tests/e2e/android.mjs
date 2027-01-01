@@ -199,7 +199,7 @@ async function upgrade() {
 async function keyboard(page) {
   shell('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1');
   await page.tap(/^Food$/);
-  await page.tap(/What did you eat/, ui.meal);
+  await page.tap(/^Add food$/);
   await until('Android IME open', () => page.evaluate(() => document.documentElement.classList.contains('kb')));
   input('text', 'Toast');
   await until('focused food field and enabled Next above IME', () => page.evaluate(ui => {
@@ -222,7 +222,10 @@ async function keyboard(page) {
   await page.tap(/^Next$/);
   await page.see(/Add food/);
   await back();
-  await until('the AI switch', () => page.evaluate(() => !!document.querySelector('[role=switch][aria-label="AI estimates"]')));
+  await until('back on Food with pad closed', () => page.evaluate(ui =>
+    !document.querySelector(ui.pad) &&
+    !!document.querySelector(ui.addFood) &&
+    document.querySelector(ui.tab)?.textContent.trim() === 'Food', ui));
   await back();
   await page.see(/Pick another move/);
 }

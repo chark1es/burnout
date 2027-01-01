@@ -78,10 +78,9 @@ export async function checkKeyboard(page) {
   // Nothing of the pad may touch the keyboard: its outline and round corners
   // would be cut off.
   await page.waitForFunction(selector => {
-    const parts = [...document.querySelector(selector).closest('.composer').children].filter(e => e.offsetHeight);
     const edge = innerHeight - parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--keyboard'));
-    return parts.every(e => e.getBoundingClientRect().bottom <= edge - 8);
-  }, ui.meal);
+    return document.querySelector(selector).getBoundingClientRect().bottom <= edge - 7.5;
+  }, ui.pad);
   for (const control of [meal(page), send(page)]) {
     assert.ok(await control.evaluate(el => {
       const r = el.getBoundingClientRect();
@@ -92,7 +91,19 @@ export async function checkKeyboard(page) {
   }
 }
 
+// The pad unfolds from the dock and takes the place of the tabs.
+export async function openPad(page) {
+  if (!await page.locator(ui.pad).count()) await button(page, /^(Add food|Continue food draft)$/).click();
+  await visible(meal(page));
+}
+
+export async function foldPad(page) {
+  await button(page, 'Cancel').click();
+  await visible(page.locator(ui.addFood));
+}
+
 export async function compose(page, name) {
+  await openPad(page);
   await meal(page).fill(name);
   await send(page).click();
 }

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { ai, day, meal, send, ui } from './selectors.mjs';
 import { latestCode } from './email.mjs';
 import { proxy } from './proxy.mjs';
-import { addFood, button, compose, food, guest, introduce, see, skipPlan, start, state, suite, tap, top, visible } from './web.mjs';
+import { addFood, button, compose, foldPad, food, guest, introduce, openPad, see, skipPlan, start, state, suite, tap, top, visible } from './web.mjs';
 
 const signIn = 'Sign in or create an account';
 const endpoint = '/v1/nutrition/estimate';
@@ -293,6 +293,7 @@ async function estimates(open) {
   const page = await open();
   await enter(page, email);
   await tap(page, 'Food');
+  await openPad(page);
   await ai(page, false).click();
   await see(page, /account doesn’t include/);
   const denied = await api(page, endpoint, { text: 'toast', locale: 'en-GB' });
@@ -307,6 +308,7 @@ async function estimates(open) {
   await see(page, 'Lifetime Pro');
   await tap(page, 'Back');
   await tap(page, 'Food');
+  await openPad(page);
   await ai(page, false).click();
   await visible(ai(page, true));
   await tap(page, 'Daily estimates');
@@ -315,7 +317,6 @@ async function estimates(open) {
   const sent = [];
   page.on('request', r => { if (r.url().endsWith(endpoint)) sent.push(r.postDataJSON()); });
   // Permission given under You must never send what is waiting in the box.
-  await tap(page, 'Add a photo');
   await top(page).getByLabel('Choose photo').setInputFiles({
     name: 'meal.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
@@ -323,18 +324,22 @@ async function estimates(open) {
   await visible(button(page, 'Remove photo'));
   await meal(page).fill('Caption');
   const permission = top(page).getByRole('switch', { name: 'Meal estimates and web search' });
+  await foldPad(page);
   await tap(page, 'You');
   await permission.click();
   await tap(page, 'Allow');
   await tap(page, 'Food');
+  await openPad(page);
   await visible(button(page, 'Remove photo'));
   await meal(page).fill('Edited caption');
   await page.waitForTimeout(2000);
   assert.equal(sent.length, 0);
   await tap(page, 'Remove photo');
+  await foldPad(page);
   await tap(page, 'You');
   await permission.click();
   await tap(page, 'Food');
+  await openPad(page);
   await meal(page).fill('Two slices of toast');
   await send(page).click();
   await visible(button(page, 'Allow'));

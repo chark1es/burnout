@@ -102,10 +102,8 @@ impl Meals {
         };
         if estimating && meal.draft.new && untrack(|| self.pad.blank()) {
             self.remove(key);
-            self.pad.text.set(meal.text);
             let detail = with_answers(&meal.detail, &meal.replies);
-            self.pad.detailed.set(!detail.is_empty());
-            self.pad.detail.set(detail);
+            self.pad.text.set(joined(&meal.text, &detail));
             self.pad.photo.set(meal.photo);
         } else {
             self.list.update(|l| {
@@ -1337,41 +1335,46 @@ fn most(ai: bool) -> usize {
 #[derive(Clone, Copy)]
 struct Line {
     text: RwSignal<String>,
-    detail: RwSignal<String>,
-    detailed: RwSignal<bool>,
     photo: RwSignal<Option<String>>,
     decoding: RwSignal<Option<String>>,
     /// The draft on this device as this tab last read or wrote it.
-    kept: StoredValue<(String, String)>,
+    kept: StoredValue<String>,
 }
 
 // Words that were not sent yet are kept on this device. A photo is too big for
 // that and lasts only until the app closes. Every browser tab shares the draft,
 // so a tab writes only what was changed in it, and follows the others until then.
 
-fn kept_draft() -> (String, String) {
-    backend::draft()
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default()
+fn kept_draft() -> String {
+    let Some(json) = backend::draft() else {
+        return String::new();
+    };
+    if let Ok((text, detail)) = serde_json::from_str::<(String, String)>(&json) {
+        if detail.trim().is_empty() {
+            text
+        } else {
+            joined(&text, &detail)
+        }
+    } else {
+        serde_json::from_str::<String>(&json).unwrap_or_default()
+    }
 }
 
 impl Line {
     fn new() -> Self {
-        let (text, detail) = kept_draft();
+        let text = kept_draft();
         Self {
-            kept: StoredValue::new((text.clone(), detail.clone())),
-            detailed: RwSignal::new(!detail.is_empty()),
+            kept: StoredValue::new(text.clone()),
             text: RwSignal::new(text),
-            detail: RwSignal::new(detail),
             photo: RwSignal::new(None),
             decoding: RwSignal::new(None),
         }
     }
 
-    fn words(self) -> (String, String) {
-        let words = (self.text.get_untracked(), self.detail.get_untracked());
-        if words.0.trim().is_empty() && words.1.trim().is_empty() {
-            Default::default()
+    fn words(self) -> String {
+        let words = self.text.get_untracked();
+        if words.trim().is_empty() {
+            String::new()
         } else {
             words
         }
@@ -1383,11 +1386,11 @@ impl Line {
         self.kept.with_value(|k| *k == words) || self.write(words)
     }
 
-    fn write(self, words: (String, String)) -> bool {
-        let json = if words == Default::default() {
+    fn write(self, words: String) -> bool {
+        let json = if words.is_empty() {
             String::new()
         } else {
-            json!(words).to_string()
+            json!([words, ""]).to_string()
         };
         let done = backend::keep_draft(&json).is_ok();
         if done {
@@ -1405,15 +1408,14 @@ impl Line {
         }
         let words = self.words();
         let typing = || {
-            document().active_element().is_some_and(|el| {
-                el.matches(".composer textarea, .composer label input")
-                    .unwrap_or(false)
-            })
+            document()
+                .active_element()
+                .is_some_and(|el| el.matches(".composer textarea").unwrap_or(false))
         };
         if self.kept.with_value(|k| *k != words)
             || self.photo.with_untracked(Option::is_some)
             || self.decoding.with_untracked(Option::is_some)
-            || (words != Default::default() && typing())
+            || (!words.is_empty() && typing())
         {
             return;
         }
@@ -1421,26 +1423,21 @@ impl Line {
     }
 
     /// The draft that is on this device now.
-    fn show(self, next: (String, String)) {
+    fn show(self, next: String) {
         self.kept.set_value(next.clone());
-        self.detailed.set(!next.1.is_empty());
-        self.text.set(next.0);
-        self.detail.set(next.1);
+        self.text.set(next);
     }
 
     /// Also takes away what another tab may have kept.
     fn clear(self) {
         self.text.set(String::new());
-        self.detail.set(String::new());
-        self.detailed.set(false);
         self.decoding.set(None);
         self.photo.set(None);
-        self.write(Default::default());
+        self.write(String::new());
     }
 
     fn blank(self) -> bool {
         self.text.with(|t| t.trim().is_empty())
-            && self.detail.with(|t| t.trim().is_empty())
             && self.photo.with(Option::is_none)
             && self.decoding.with(Option::is_none)
     }
@@ -1449,7 +1446,6 @@ impl Line {
         Sending {
             day,
             text: self.text.get_untracked(),
-            detail: self.detail.get_untracked(),
             photo: self.photo.get_untracked(),
         }
     }
@@ -1479,7 +1475,6 @@ impl Line {
 struct Sending {
     day: String,
     text: String,
-    detail: String,
     photo: Option<String>,
 }
 impl Sending {
@@ -1497,7 +1492,7 @@ impl Sending {
                 key: key.clone(),
                 draft,
                 text,
-                detail: self.detail.trim().to_owned(),
+                detail: String::new(),
                 replies: vec![],
                 photo: self.photo.clone(),
                 stage: Stage::Working,
@@ -1548,7 +1543,7 @@ pub(super) fn Dock(
                     {children()}
                 </div>
                 <Show when=move || food_seen.get()>
-                    <Tools app day ai composing ready/>
+                    <Tools app day ai composing/>
                 </Show>
             </div>
         </div>
@@ -1566,17 +1561,12 @@ fn Composer(
     let line = app.meals.pad;
     let Line {
         text,
-        detail,
-        detailed,
         photo,
         decoding,
         kept: _,
     } = line;
     line.refresh();
-    let more = Memo::new(move |_| detailed.get() && ai.get() && composing.get());
-    let full = move || {
-        ai.get() && (more.get() || photo.with(Option::is_some) || decoding.with(Option::is_some))
-    };
+    let full = move || ai.get() && (photo.with(Option::is_some) || decoding.with(Option::is_some));
     let field = NodeRef::<leptos::html::Textarea>::new();
     Effect::new(move |_| {
         if composing.get() {
@@ -1594,11 +1584,6 @@ fn Composer(
     Effect::new(move |_| {
         if front.get() && app.tab.get() == Tab::Food {
             line.refresh()
-        }
-    });
-    Effect::new(move |_| {
-        if !composing.get() && detail.with_untracked(|t| t.trim().is_empty()) {
-            detailed.set(false);
         }
     });
     let snap = NodeRef::<leptos::html::Input>::new();
@@ -1646,8 +1631,7 @@ fn Composer(
         if long && !ai.get_untracked() {
             return app.error("Shorten this to 200 characters to use it as a name.");
         }
-        let all = text.with_untracked(|t| detail.with_untracked(|d| units(&joined(t, d))));
-        if long || (ai.get_untracked() && all > WORDS) {
+        if long {
             return app.error("This is too long for one meal. Shorten it or send it in two parts.");
         }
         let meal = line.sending(day.get_untracked());
@@ -1709,7 +1693,7 @@ fn Composer(
     let warned = StoredValue::new(false);
     // What was there when this screen opened is not a change.
     Effect::watch(
-        move || (text.track(), detail.track()),
+        move || text.track(),
         move |_, _, _| {
             let lost = !line.keep();
             if lost && !warned.get_value() {
@@ -1785,12 +1769,6 @@ fn Composer(
                             <button class="icon send" class:launch=move || launch.name().is_some() aria-label=move || if ai.get() { "Estimate" } else { "Next" } disabled=move || !ready.get()>{icon("up")}</button>
                         </div>
                     </form>
-                    <Reveal open=more>
-                        <label class="field"><span>"More detail"</span><input type="text" maxlength=MORE.to_string()
-                            placeholder="Brand, portion, how it was cooked" prop:value=move || detail.get()
-                            on:input=move |ev| detail.set(event_target_value(&ev))
-                            on:keydown=move |ev| if ev.key() == "Enter" && !ev.is_composing() { ev.prevent_default(); send() }/></label>
-                    </Reveal>
                 </div>
             </div>
         </div>
@@ -1798,22 +1776,10 @@ fn Composer(
 }
 
 #[component]
-fn Tools(
-    app: App,
-    day: Memo<String>,
-    ai: Memo<bool>,
-    composing: Signal<bool>,
-    ready: Memo<bool>,
-) -> impl IntoView {
+fn Tools(app: App, day: Memo<String>, ai: Memo<bool>, composing: Signal<bool>) -> impl IntoView {
     let chosen = app.meals.chosen;
     let line = app.meals.pad;
-    let Line {
-        text,
-        detail,
-        detailed,
-        photo,
-        ..
-    } = line;
+    let Line { text, photo, .. } = line;
     let cancel = move |ev: web_sys::MouseEvent| {
         app.tap("tap");
         app.meals.close_composer();
@@ -1821,17 +1787,12 @@ fn Tools(
             backend::focus_fab();
         }
     };
-    let add_detail = move |_| {
-        detailed.set(true);
-        backend::focus_field(true);
-    };
     let located = Memo::new(move |_| app.state.with(|s| s.settings.share_location));
     let logged = Memo::new(move |_| app.state.with(|s| !s.foods.is_empty()));
-    let discarded = StoredValue::new(None::<(String, String, Option<String>)>);
+    let discarded = StoredValue::new(None::<(String, Option<String>)>);
     // Belongs to the composer: the notice outlives whatever offered it.
     let restore = Callback::new(move |()| {
-        let Some((words, more, picture)) = discarded.try_update_value(Option::take).flatten()
-        else {
+        let Some((words, picture)) = discarded.try_update_value(Option::take).flatten() else {
             return;
         };
         // Words written in the meantime stay, below the old ones.
@@ -1841,20 +1802,14 @@ fn Tools(
             _ => format!("{old}\n{new}"),
         };
         text.update(|t| *t = join(words, std::mem::take(t)));
-        detail.update(|t| *t = join(more, std::mem::take(t)).replace('\n', ". "));
-        detailed.set(detail.with_untracked(|t| !t.is_empty()));
         if ai.get_untracked() && photo.with_untracked(Option::is_none) {
             photo.set(picture);
         }
     });
     let discard = move |_| {
-        discarded.set_value(Some((
-            text.get_untracked(),
-            detail.get_untracked(),
-            photo.get_untracked(),
-        )));
+        discarded.set_value(Some((text.get_untracked(), photo.get_untracked())));
         line.discard();
-        backend::focus_field(false);
+        backend::focus_field();
         app.offer("Draft discarded.", "Undo", restore);
     };
     let toggle = move |_| {
@@ -1884,9 +1839,6 @@ fn Tools(
                 <Show when=move || ai.get()>
                     <button type="button" aria-label="Use my location" aria-pressed=move || located.get().to_string()
                         on:click=move |_| toggle_location(app)>{icon("pin")}"Location"</button>
-                </Show>
-                <Show when=move || ai.get() && ready.get() && !detailed.get()>
-                    <button type="button" on:click=add_detail>"Add more detail"</button>
                 </Show>
                 <Show when=move || !line.blank() && line.decoding.with(Option::is_none)>
                     <button type="button" aria-label="Clear draft" on:click=discard>"Clear"</button>
