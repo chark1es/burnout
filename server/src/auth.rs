@@ -44,6 +44,16 @@ fn random<const N: usize>() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// Compares digests in constant time. Without an expected token nothing matches.
+pub fn bearer(headers: &HeaderMap, expected: Option<&str>) -> bool {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    expected.is_some_and(|expected| digest(token).ct_eq(&digest(expected)).into())
+}
+
 fn bucket(scope: &str, subject: &str) -> Vec<u8> {
     digest(format!("{scope}:{subject}"))
 }

@@ -139,6 +139,8 @@ The base path is `/v1`. Requests and replies use JSON. Client revision 3 uses `X
 | `POST /sync` | `{ changes: [Change] }` (max 500) -> `{ results: [PushResult], cursor }` |
 | `POST /nutrition/estimate` | `{ text, detail?, image? (data URL, max 2 MB, jpeg/png/webp), locale, web_search? (default false), area? }`. `area` is `{ lat, lon }` in whole hundredths of a degree -> see below |
 
+The optional [admin API](BACKEND.md#manage-access-from-discord) under `/admin` is for support tools, not for the app.
+
 The requesting device keeps the random challenge. Enter the 8-digit code as a string, including any leading zeroes. Each challenge allows five attempts and expires after 10 minutes. Successful verification consumes the code and invalidates other outstanding codes for the address. The app offers a resend after 30 seconds. Delivery limits are 5 per address in 15 minutes, 10 per address per hour and 20 per IP per hour.
 
 `Record { kind, id, rev, deleted, data }`, `Change { kind, id, base_rev, data | null }`, `PushResult = ok { rev } | conflict { record } | rejected { reason }`.

@@ -55,6 +55,22 @@ async fn load(app: App) {
 pub(crate) fn refresh(app: App) {
     spawn_local(load(app));
 }
+/// Only the access and limits, without a sync. Failures keep the last answer.
+pub(crate) fn refresh_limits(app: App) {
+    let id = move || app.session.with_untracked(|s| s.user().map(|u| u.id));
+    let Some(before) = id() else {
+        return;
+    };
+    spawn_local(async move {
+        if let Ok(me) = backend::request::<api::Me>("GET", "/v1/me", &()).await
+            // Someone may have signed out or switched accounts meanwhile.
+            && me.user.id == before
+            && id() == Some(before)
+        {
+            app.session.set(Session::SignedIn(me))
+        }
+    });
+}
 pub(crate) fn restore(app: App) {
     spawn_local(async move {
         let info = call("account_info", json!({})).await.unwrap_or_default();

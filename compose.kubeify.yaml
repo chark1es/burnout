@@ -20,6 +20,7 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ESTIMATES_DAILY_LIMIT: ${ESTIMATES_DAILY_LIMIT:-20}
       OTA_UPLOAD_TOKEN: ${OTA_UPLOAD_TOKEN:-}
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
       REVIEW_EMAIL: ${REVIEW_EMAIL:-}
       REVIEW_CODE: ${REVIEW_CODE:-}
     healthcheck:
@@ -67,6 +68,7 @@ services:
       EMAIL_FROM: ""
       OPENROUTER_API_KEY: ""
       OTA_UPLOAD_TOKEN: ""
+      ADMIN_API_TOKEN: ""
       REVIEW_EMAIL: ""
       REVIEW_CODE: ""
     healthcheck:

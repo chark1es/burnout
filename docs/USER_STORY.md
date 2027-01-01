@@ -125,11 +125,18 @@ On another device, Sam uses the same email address and requests a fresh code. Un
 
 ## Check a food estimate
 
-Sam’s account includes estimates. In **Food**, Sam taps **Estimate for me**. The shortcut changes to **Enter myself**, which switches back to manual entry.
+Sam’s account includes estimates. In **Food**, Sam turns on the **AI** switch above the meal box. It stays highlighted while estimates are on. Turning it off goes back to manual entry.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food.png">
   <img src="screenshots/light/food.png" width="320" alt="Food diary showing daily totals and recent foods">
+</picture>
+
+The ring beside the switch empties as Sam uses estimates. Tapping it shows how many are left today.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/dark/food-limits.png">
+  <img src="screenshots/light/food-limits.png" width="320" alt="17 of 20 estimates left today">
 </picture>
 
 Sam taps the box, which unfolds into a small ruled pad, writes “Grilled chicken wrap” and sends it with the arrow. Return starts a new line for another food. Nothing is worked out before that. The first time, Burnout asks for permission to use estimates and web search. The meal moves into the diary, where squares fill up while Burnout works, then give way to the calories and grams, and the daily totals follow. The box is free for the next meal straight away. **Add more detail** lets Sam specify a portion. The camera in the box offers **Take photo** and **Choose photo**. **Location** explains what it is for, asks once, and from then on sends the rough area with meals logged for today. If Burnout asks a question, Sam can answer right in the diary.

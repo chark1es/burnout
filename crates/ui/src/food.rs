@@ -331,6 +331,13 @@ fn lookup(app: App, key: String) {
         let reply =
             backend::request::<api::EstimateResponse>("POST", "/v1/nutrition/estimate", &body)
                 .await;
+        // Counted even if the meal is gone by now.
+        if reply
+            .as_ref()
+            .map_or_else(|e| e.code == api::ErrorCode::QuotaReached, |_| true)
+        {
+            account::refresh_limits(app)
+        }
         // Removed while we waited.
         if app.meals.current(app, &key).is_none() {
             return;
@@ -400,6 +407,81 @@ fn lookup(app: App, key: String) {
             }
         }
     });
+}
+
+/// Roughly how long until the next reset, at most a day away.
+fn ahead(ms: i64) -> String {
+    let minutes = (ms.max(0) as usize).div_ceil(60_000).max(1);
+    if minutes < 60 {
+        quantity(minutes, "minute")
+    } else {
+        quantity(minutes.div_ceil(60), "hour")
+    }
+}
+fn timestamp(text: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+/// What is left and when it resets. An answer from before the last reset
+/// belongs to an earlier day, so nothing of today is used yet.
+fn allowance(usage: &api::Usage, now: i64) -> (u32, Option<i64>) {
+    const DAY: i64 = 86_400_000;
+    let Some(reset) = timestamp(&usage.resets_at) else {
+        return (usage.limit.saturating_sub(usage.used), None);
+    };
+    if now < reset {
+        (usage.limit.saturating_sub(usage.used), Some(reset - now))
+    } else {
+        (usage.limit, Some(DAY - (now - reset) % DAY))
+    }
+}
+
+/// A ring beside the AI switch that empties with the day's estimates. It widens
+/// in place to say how many are left.
+#[component]
+fn Limits(app: App) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let usage = Memo::new(move |_| {
+        app.session.with(|s| match s {
+            Session::SignedIn(me) if s.may_estimate() => Some(me.estimates.clone()),
+            _ => None,
+        })
+    });
+    let shown = Memo::new(move |_| usage.with(Option::is_some));
+    let part = Memo::new(move |_| {
+        usage.with(|u| {
+            u.as_ref().map_or(0., |u| {
+                f64::from(allowance(u, app.clock.get()).0) / f64::from(u.limit.max(1))
+            })
+        })
+    });
+    let text = Memo::new(move |_| {
+        usage.with(|u| {
+            let u = u.as_ref()?;
+            Some(match allowance(u, app.clock.get()) {
+                (0, Some(wait)) => format!("None left, resets in {}", ahead(wait)),
+                (left, _) => format!("{} of {} left today", thousands(left), thousands(u.limit)),
+            })
+        })
+    });
+    view! {
+        <Show when=move || shown.get()>
+            <button type="button" class="limits" aria-label=move || if open.get() { text.get() } else { Some("Daily estimates".into()) }
+                aria-expanded=move || open.get().to_string() on:click=move |_| {
+                    open.update(|o| *o = !*o);
+                    app.tap("tap");
+                    // The limit can change while the app is open.
+                    if open.get_untracked() { account::refresh_limits(app) }
+                }>
+                <svg class="left" viewBox="0 0 20 20" aria-hidden="true">
+                    <circle cx="10" cy="10" r="7.5"/>
+                    <circle class="done" cx="10" cy="10" r="7.5" pathLength="100" stroke-dasharray=move || format!("{:.1} 100", part.get() * 100.)/>
+                </svg>
+                {move || open.get().then(|| view! { <span>{text}</span> })}
+            </button>
+        </Show>
+    }
 }
 
 /// The day on screen. None follows today across midnight.
@@ -911,13 +993,18 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
     view! {
         <div class="composer" class:journal=move || ai.get() class:full=full>
             <div class="chips" role="group" aria-label="Shortcuts">
+                // The switch says which mode this is. Its limit only matters while on.
+                <div class="ai" class:on=move || ai.get()>
+                    <button type="button" role="switch" aria-label="AI estimates" aria-checked=move || ai.get().to_string() on:click=toggle>
+                        {icon("spark")}"AI"<i class="toggle" aria-hidden="true"></i></button>
+                    <Show when=move || ai.get()><Limits app/></Show>
+                </div>
                 <button type="button" class="day" on:click=move |_| app.push(Route::PickDay(chosen))>
                     {icon("calendar")}{move || day_name(app, &day.get())}</button>
                 <Show when=move || ai.get()>
                     <button type="button" aria-label="Use my location" aria-pressed=move || located.get().to_string()
                         on:click=move |_| toggle_location(app)>{icon("pin")}"Location"</button>
                 </Show>
-                <button type="button" class="mode" on:click=toggle>{move || if ai.get() { "Enter myself" } else { "Estimate for me" }}</button>
                 <Show when=move || ai.get() && ready() && !detailed.get()>
                     <button type="button" on:click=move |_| detailed.set(true)>"Add more detail"</button>
                 </Show>
@@ -967,7 +1054,7 @@ fn Composer(app: App, day: Memo<String>, ai: Memo<bool>, chosen: Chosen) -> impl
                         on:click=move |_| choosing.update(|c| *c = !*c)>{icon("camera")}</button>
                 </Show>
                 <textarea node_ref=field rows="1" maxlength=move || most(ai.get()).to_string() enterkeyhint=move || if ai.get() { "enter" } else { "next" }
-                    aria-label="What did you eat?" placeholder=move || if ai.get() && writing.get() { "What did you eat?\n2 eggs on toast\nFlat white with oat milk" } else { "What did you eat?" }
+                    aria-label="What did you eat?" placeholder=move || if ai.get() && writing.get() { "What did you eat?\n2 eggs on toast\nFlat white with oat milk" } else if ai.get() { "What did you eat?" } else { "Name of the food" }
                     on:focus=move |_| writing.set(true) on:blur=move |_| writing.set(false)
                     prop:value=move || text.get()
                     on:input=move |ev| text.set(event_target_value(&ev))
@@ -1468,6 +1555,37 @@ mod tests {
             json!({"lat":0,"lon":70000}),
         ] {
             assert_eq!(read_area(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn allowance_starts_again_at_each_reset() {
+        const HOUR: i64 = 3_600_000;
+        let reset = timestamp("2027-01-02T00:00:00+00:00").unwrap();
+        let usage = |used, resets_at: &str| api::Usage {
+            used,
+            limit: 20,
+            resets_at: resets_at.into(),
+        };
+        let today = usage(3, "2027-01-02T00:00:00+00:00");
+        assert_eq!(allowance(&today, reset - HOUR), (17, Some(HOUR)));
+        assert_eq!(allowance(&today, reset), (20, Some(24 * HOUR)));
+        assert_eq!(allowance(&today, reset + 25 * HOUR), (20, Some(23 * HOUR)));
+        // A limit can be lowered below what was already used.
+        assert_eq!(allowance(&usage(30, ""), reset), (0, None));
+    }
+
+    #[test]
+    fn time_to_the_reset_uses_one_plain_unit() {
+        const MINUTE: i64 = 60_000;
+        for (ms, text) in [
+            (-5, "1 minute"),
+            (59 * MINUTE, "59 minutes"),
+            (60 * MINUTE, "1 hour"),
+            (61 * MINUTE, "2 hours"),
+            (1440 * MINUTE, "24 hours"),
+        ] {
+            assert_eq!(ahead(ms), text);
         }
     }
 

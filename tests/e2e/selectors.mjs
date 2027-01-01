@@ -37,6 +37,7 @@ export const streak = page => button(page, /^\d+\s*day streak$/);
 export const graph = page => top(page).getByRole('region', { name: /Workout days/ });
 export const day = (page, sets) => graph(page).getByRole('button', { name: new RegExp(', ' + sets + ' sets?$') });
 export const meal = page => top(page).getByRole('textbox', { name: 'What did you eat?' });
+export const ai = (page, on) => top(page).getByRole('switch', { name: 'AI estimates', ...(on === undefined ? {} : { checked: on }) });
 export const send = page => button(page, /^(Next|Estimate)$/);
 export const sheet = page => top(page).getByRole('dialog');
 export const theme = (page, mode) => page.locator('html[data-theme=' + mode + ']');

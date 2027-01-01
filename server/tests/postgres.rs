@@ -643,6 +643,7 @@ async fn guessed_ids_are_isolated_in_http_and_postgres() {
         "sessions",
         "records",
         "entitlements",
+        "estimate_limits",
         "estimates",
     ] {
         let count: i64 =
@@ -1060,6 +1061,11 @@ async fn provider_entitlements_quota_and_erasure() {
     apply(&f.admin, id, "admin", "indefinite", Event::Grant(None))
         .await
         .unwrap();
+    sqlx::query("INSERT INTO estimate_limits VALUES($1,5)")
+        .bind(id)
+        .execute(&f.admin)
+        .await
+        .unwrap();
     push(&app, &token, exercise("mine", "A", 0)).await;
     let body = f.challenge(&app, &mail, &token).await;
     api(&app, "DELETE", "/v1/me", &token, body)
@@ -1072,6 +1078,7 @@ async fn provider_entitlements_quota_and_erasure() {
         "records",
         "entitlements",
         "entitlement_events",
+        "estimate_limits",
         "estimates",
     ] {
         let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE user_id=$1"))
@@ -1117,6 +1124,228 @@ async fn provider_entitlements_quota_and_erasure() {
         2
     );
     task.abort();
+}
+
+const ADMIN: &str = "public-development-admin-token-only";
+
+async fn support(app: &Router, action: &str, body: Value) -> Reply {
+    call(
+        app,
+        "POST",
+        &format!("/v1/admin/users/{action}"),
+        &[("authorization", &format!("Bearer {ADMIN}"))],
+        body,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn support_grants_access_and_overrides_the_common_limit() {
+    let f = Fixture::new(24).await;
+    let config = |c: &mut Settings| {
+        c.admin_token = Some(ADMIN.into());
+        c.key = Some("fake".into());
+        c.endpoint = format!(
+            "{}/ok/chat/completions",
+            f.inbox.trim_end_matches("/emails")
+        );
+        c.limit = 1;
+    };
+    let app = f.router(config).await;
+    let (id, mail, token) = f.account(&app).await;
+    let (other, _, other_token) = f.account(&app).await;
+    let one = json!({"id":id});
+
+    // Off without a token, and never open to a wrong one or to a session.
+    let off = f.router(|c| c.admin_token = None).await;
+    support(&off, "get", one.clone()).await.expect(404);
+    let wrong = [("authorization", "Bearer wrong")];
+    let path = "/v1/admin/users/get";
+    for headers in [&[][..], &wrong[..]] {
+        call(&app, "POST", path, headers, one.clone())
+            .await
+            .expect(403);
+    }
+    api(&app, "POST", path, &token, one.clone())
+        .await
+        .expect(403);
+
+    api(
+        &app,
+        "POST",
+        "/v1/me/name",
+        &token,
+        json!({"first":"Sam","last":format!("Q{}", id.simple())}),
+    )
+    .await
+    .expect(200);
+    for search in [
+        mail.to_uppercase(),
+        format!("sam q{}", id.simple()),
+        id.to_string(),
+    ] {
+        let found = support(&app, "search", json!({"search":search}))
+            .await
+            .expect(200);
+        assert_eq!(found["users"].as_array().unwrap().len(), 1, "{search}");
+        assert_eq!(found["users"][0]["email"], json!(mail));
+    }
+    // Wildcards are ordinary characters.
+    let none = support(&app, "search", json!({"search":"%_%"}))
+        .await
+        .expect(200);
+    assert_eq!(none["users"], json!([]));
+    let some = support(&app, "search", json!({"search":"","limit":1}))
+        .await
+        .expect(200);
+    assert_eq!(some["users"].as_array().unwrap().len(), 1);
+
+    let user = support(&app, "get", one.clone()).await.expect(200)["user"].take();
+    assert_eq!(
+        (&user["pro"], &user["limit"], &user["custom_limit"]),
+        (&json!(false), &json!(1), &json!(false))
+    );
+    let meal = json!({"text":"toast","locale":"en"});
+    api(&app, "POST", ESTIMATE, &token, meal.clone())
+        .await
+        .expect(402);
+
+    let expiry = |v: &Value| {
+        v["user"]["expires_at"]
+            .as_str()
+            .unwrap()
+            .parse::<chrono::DateTime<Utc>>()
+            .unwrap()
+    };
+    let close =
+        |a: chrono::DateTime<Utc>, b: chrono::DateTime<Utc>| (a - b).abs() < Duration::minutes(1);
+    let timed = json!({"id":id,"mode":"timed","amount":2,"unit":"weeks"});
+    let granted = support(&app, "pro", timed).await.expect(200);
+    assert_eq!(granted["user"]["pro"], true);
+    assert_eq!(granted["user"]["lifetime"], false);
+    assert!(close(expiry(&granted), Utc::now() + Duration::weeks(2)));
+    let extended = support(&app, "extend", json!({"id":id,"days":3}))
+        .await
+        .expect(200);
+    assert_eq!(extended["count"], 1);
+    assert_eq!(expiry(&extended) - expiry(&granted), Duration::days(3));
+    // The app reports the same expiry.
+    let seen = me(&app, &token).await.expect(200);
+    assert!(seen["entitlements"][0]["expires_at"].is_string());
+
+    // The common limit applies until this account gets its own.
+    api(&app, "POST", ESTIMATE, &token, meal.clone())
+        .await
+        .expect(200);
+    api(&app, "POST", ESTIMATE, &token, meal.clone())
+        .await
+        .expect(429);
+    let raised = support(&app, "limit", json!({"id":id,"limit":2}))
+        .await
+        .expect(200);
+    assert_eq!(
+        (&raised["user"]["limit"], &raised["user"]["used"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(me(&app, &token).await.expect(200)["estimates"]["limit"], 2);
+    assert_eq!(
+        me(&app, &other_token).await.expect(200)["estimates"]["limit"],
+        1
+    );
+    api(&app, "POST", ESTIMATE, &token, meal.clone())
+        .await
+        .expect(200);
+    api(&app, "POST", ESTIMATE, &token, meal.clone())
+        .await
+        .expect(429);
+    let common = support(&app, "limit", one.clone()).await.expect(200);
+    assert_eq!(
+        (&common["user"]["limit"], &common["user"]["custom_limit"]),
+        (&json!(1), &json!(false))
+    );
+
+    // Clearing the admin grant leaves access from elsewhere alone.
+    apply(&f.admin, id, "store", &id.to_string(), Event::Grant(None))
+        .await
+        .unwrap();
+    let cleared = support(&app, "pro", json!({"id":id,"mode":"clear"}))
+        .await
+        .expect(200);
+    assert_eq!(
+        (&cleared["user"]["pro"], &cleared["user"]["paid"]),
+        (&json!(true), &json!(true))
+    );
+    assert!(cleared["user"]["expires_at"].is_null());
+    let lifetime = support(&app, "pro", json!({"id":other,"mode":"lifetime"}))
+        .await
+        .expect(200);
+    assert_eq!(lifetime["user"]["lifetime"], true);
+    for id in [id, other] {
+        support(&app, "extend", json!({"id":id,"days":1}))
+            .await
+            .expect(400);
+    }
+
+    for (action, body, status) in [
+        ("pro", json!({"id":id,"mode":"timed","amount":2}), 400),
+        (
+            "pro",
+            json!({"id":id,"mode":"timed","amount":11,"unit":"years"}),
+            400,
+        ),
+        (
+            "pro",
+            json!({"id":id,"mode":"timed","amount":0,"unit":"days"}),
+            400,
+        ),
+        ("extend", json!({"days":1}), 400),
+        ("extend", json!({"id":id,"all":true,"days":1}), 400),
+        ("extend", json!({"all":true,"days":0}), 400),
+        ("limit", json!({"id":id,"limit":0}), 400),
+        ("limit", json!({"id":id,"limit":10001}), 400),
+        ("search", json!({"search":"\u{0}"}), 400),
+        ("get", json!({"id":"guess"}), 400),
+        ("get", json!({"id":Uuid::new_v4()}), 404),
+        ("pro", json!({"id":Uuid::new_v4(),"mode":"lifetime"}), 404),
+        ("limit", json!({"id":Uuid::new_v4(),"limit":5}), 404),
+    ] {
+        support(&app, action, body).await.expect(status);
+    }
+
+    // Everyone with an active timed grant, and nobody with a lifetime one.
+    support(
+        &app,
+        "pro",
+        json!({"id":id,"mode":"timed","amount":1,"unit":"days"}),
+    )
+    .await
+    .expect(200);
+    let all = support(&app, "extend", json!({"all":true,"days":1}))
+        .await
+        .expect(200);
+    assert!(all["count"].as_i64().unwrap() >= 1);
+    assert!(all.get("user").is_none());
+    let after = support(&app, "get", one).await.expect(200);
+    assert!(close(expiry(&after), Utc::now() + Duration::days(2)));
+    let untouched = support(&app, "get", json!({"id":other})).await.expect(200);
+    assert_eq!(untouched["user"]["lifetime"], true);
+
+    // The runtime login still cannot write either table itself.
+    for sql in [
+        "INSERT INTO estimate_limits VALUES($1,9)",
+        "INSERT INTO entitlements VALUES($1,'estimates','admin',NULL)",
+    ] {
+        let mut tx = db::scoped(&f.pool, id).await.unwrap();
+        let denied = sqlx::query(sql)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.as_database_error().unwrap().code().as_deref(),
+            Some("42501")
+        );
+    }
 }
 
 #[tokio::test]

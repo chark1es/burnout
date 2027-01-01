@@ -14,13 +14,15 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub async fn usage(tx: &mut Tx, id: Uuid, limit: u32) -> Result<Usage> {
-    let (used,resets):(i64,DateTime<Utc>)=sqlx::query_as("SELECT count(*),date_trunc('day',now(),'UTC')+interval '24 hours'
+/// `common` applies to everyone without a limit of their own.
+pub async fn usage(tx: &mut Tx, id: Uuid, common: u32) -> Result<Usage> {
+    let (used,resets,own):(i64,DateTime<Utc>,Option<i32>)=sqlx::query_as("SELECT count(*),date_trunc('day',now(),'UTC')+interval '24 hours',
+        (SELECT daily FROM estimate_limits WHERE user_id=$1)
         FROM estimates WHERE user_id=$1 AND day=(now() AT TIME ZONE 'UTC')::date AND (pending_until IS NULL OR pending_until>now())")
         .bind(id).fetch_one(&mut **tx).await?;
     Ok(Usage {
         used: used as u32,
-        limit,
+        limit: own.map_or(common, |n| n as u32),
         resets_at: resets.to_rfc3339(),
     })
 }

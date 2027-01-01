@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { day, meal, send, ui } from './selectors.mjs';
+import { ai, day, meal, send, ui } from './selectors.mjs';
 import { latestCode } from './email.mjs';
 import { proxy } from './proxy.mjs';
 import { addFood, button, compose, food, guest, introduce, see, skipPlan, start, state, suite, tap, top, visible } from './web.mjs';
@@ -293,7 +293,7 @@ async function estimates(open) {
   const page = await open();
   await enter(page, email);
   await tap(page, 'Food');
-  await tap(page, 'Estimate for me');
+  await ai(page, false).click();
   await see(page, /account doesn’t include/);
   const denied = await api(page, endpoint, { text: 'toast', locale: 'en-GB' });
   assert.equal(denied.status, 402);
@@ -307,8 +307,10 @@ async function estimates(open) {
   await see(page, 'Lifetime Pro');
   await tap(page, 'Back');
   await tap(page, 'Food');
-  await tap(page, 'Estimate for me');
-  await visible(button(page, 'Enter myself'));
+  await ai(page, false).click();
+  await visible(ai(page, true));
+  await tap(page, 'Daily estimates');
+  await see(page, '1 of 1 left today');
   // Nothing may reach the AI service before the person agrees.
   const sent = [];
   page.on('request', r => { if (r.url().endsWith(endpoint)) sent.push(r.postDataJSON()); });

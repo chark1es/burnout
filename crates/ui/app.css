@@ -419,9 +419,9 @@ button.row:not(:disabled):active > svg.i:last-child { transform: translateX(3px)
 .toggle { flex: none; width: 48px; height: 28px; border-radius: 14px; background: var(--track); padding: 3px; transition: background-color var(--base); }
 .toggle::before { content: ""; display: block; width: 22px; height: 22px; border-radius: 11px; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .18); transition: transform var(--base) var(--ease); }
 [role=switch]:active .toggle::before { transform: scaleX(1.18); transform-origin: left; }
-[role=switch][aria-checked=true]:active .toggle::before { transform: translateX(20px) scaleX(1.18); transform-origin: right; }
+[role=switch][aria-checked=true]:active .toggle::before { transform: translateX(var(--go, 20px)) scaleX(1.18); transform-origin: right; }
 [aria-checked=true] .toggle { background: var(--accent); }
-[aria-checked=true] .toggle::before { transform: translateX(20px); }
+[aria-checked=true] .toggle::before { transform: translateX(var(--go, 20px)); }
 .group { margin-top: var(--s5); }
 .group > h2 { margin-bottom: var(--s2); }
 .group > h2 + p { margin-bottom: 10px; }
@@ -665,14 +665,25 @@ summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border
 .chips { display: flex; gap: var(--s2); overflow-x: auto; margin-inline: calc(-1 * var(--gutter)); padding: 1px var(--gutter) var(--gap); scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent); }
 .chips::-webkit-scrollbar { display: none; }
 .chips button { flex: none; min-height: 44px; padding: 0 15px; border-radius: var(--r-pill); background: var(--well); font-weight: 500; font-size: var(--small); max-width: 210px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chips .mode { color: var(--accent); font-weight: 570; }
 .journal .food .name { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
 .journal textarea { caret-color: var(--accent); }
 .chips button:has(svg) { display: inline-flex; align-items: center; gap: 5px; padding-inline: 11px; }
 .chips svg.i { width: 20px; height: 20px; }
+/* The AI switch, with what is left of today's estimates inside it: a ring, and
+   the words once tapped. */
+.ai { display: flex; flex: none; border-radius: var(--r-pill); background: var(--well); transition: background-color var(--base); }
+.ai button { background: none; }
+.ai [role=switch] { gap: 6px; padding-inline: 12px; font-weight: 570; color: var(--ink-2); }
+.ai.on [role=switch] { color: var(--accent); } .ai.on svg.i { fill: currentColor; }
+.ai .toggle { --go: 14px; width: 36px; height: 22px; margin-left: 2px; border-radius: 11px; }
+.ai .toggle::before { width: 16px; height: 16px; border-radius: 8px; }
+.ai .limits { min-width: 42px; margin-left: -8px; gap: 7px; font-variant-numeric: tabular-nums; }
+.limits svg { flex: none; width: 20px; height: 20px; transform: rotate(-90deg); fill: none; stroke: var(--track); stroke-width: 3; }
+.limits .done { stroke: var(--accent); transition: stroke-dasharray var(--slow) var(--ease); }
+.limits span { animation: enter var(--fast) var(--ease); --rise: 0px; }
 .chips [aria-pressed=true] { color: var(--accent); font-weight: 570; }
 @supports (color: color-mix(in srgb, red, white)) {
-  .chips .mode { color: color-mix(in srgb, var(--accent) 84%, var(--ink)); background: color-mix(in srgb, var(--accent) 10%, var(--ground)); }
+  .ai.on { background: color-mix(in srgb, var(--accent) 10%, var(--ground)); } .ai.on [role=switch] { color: color-mix(in srgb, var(--accent) 84%, var(--ink)); }
 }
 .parts { background: var(--well); border-radius: var(--radius-control); padding: 10px var(--s4) var(--s3); }
 .parts div { display: flex; justify-content: space-between; gap: var(--s4); padding: 5px 0; }

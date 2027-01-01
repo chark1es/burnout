@@ -64,13 +64,13 @@
   };
 
   // Sample account for ?demo previews only. Never reachable in the app.
-  let revision = 0;
+  let revision = 0, estimated = 3;
   const sample = async ({method, path, body}) => {
     const wait = ms => new Promise(done => setTimeout(done, ms));
     const reply = (status, body) => ({status, body});
     const name = JSON.parse(sessionStorage.demoName || (demo === "1" ? '{"first":"Sam","last":"Rivera"}' : '{"first":"","last":""}'));
     const me = {user: {id: "demo", email: "sam@example.com", name, created_at: "2026-11-02T09:00:00Z"},
-      entitlements: demo === "1" ? [{feature: "estimates"}] : [], estimates: {used: 3, limit: 40, resets_at: "2026-12-30T00:00:00Z"}};
+      entitlements: demo === "1" ? [{feature: "estimates"}] : [], estimates: {used: estimated, limit: 20, resets_at: new Date(Math.ceil((Date.now() + 1) / 864e5) * 864e5).toISOString()}};
     if (path === "/v1/config") return reply(200, {min_client: 1, sign_in: true, estimates: true});
     if (path === "/v1/me" && method === "GET") return sessionStorage.demoAccount === "out" || (demo !== "1" && sessionStorage.demoAccount !== "in")
       ? reply(401, {error: {code: "signed_out", message: "Sign in to continue."}}) : reply(200, me);
@@ -98,6 +98,7 @@
       const text = (body.text + " " + (body.detail || "")).toLowerCase();
       await wait(/\bslow\b/.test(text) ? 30000 : 1600);
       if (/offline|fail/.test(text)) return reply(503, {error: {code: "estimate_unavailable", message: "Estimates aren’t available right now."}});
+      estimated = Math.min(20, estimated + 1);
       if (/^\s*(stuff|snack|leftovers)\s*$/.test(text)) return reply(200, {status: "unclear", question: "What was in it, and roughly how much?"});
       const n = (kcal, p, c, f) => ({kcal, protein_mg: p * 1000, carbs_mg: c * 1000, fat_mg: f * 1000, fiber_mg: 3000, sugar_mg: 4000, sat_fat_mg: 2000, sodium_mg: 380});
       const items = [{name: "Grilled chicken", amount: "120 g", nutrition: n(198, 37, 0, 4)}, {name: "Wholemeal wrap", amount: "1 large", nutrition: n(210, 7, 34, 5)}, {name: "Yoghurt sauce", amount: "2 tbsp", nutrition: n(63, 2, 3, 5)}];

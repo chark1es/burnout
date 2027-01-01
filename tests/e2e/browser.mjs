@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { backup, deviceSettings, legacy, migrated } from './legacy.mjs';
 import { addFood, begin, button, checkKeyboard, compose, field, food, guest, introduce, layout, see, skipPlan, start, state, suite, tap, top, visible } from './web.mjs';
-import { day, meal, send, streak, theme, ui } from './selectors.mjs';
+import { ai, day, meal, send, streak, theme, ui } from './selectors.mjs';
 import { gestures, editor } from './touch.mjs';
 import { checkGraph, contrast, logLayout } from './layout.mjs';
 
@@ -207,7 +207,7 @@ async function diary(page) {
   await visible(button(page, 'Email me a code'));
   await guest(page);
   await tap(page, 'Food');
-  await visible(button(page, 'Estimate for me'));
+  await visible(ai(page, false));
   await visible(button(page, 'Next'));
   await layout(page, 'empty diary');
   const composer = meal(page);
@@ -391,7 +391,16 @@ async function photos(page) {
 
 async function estimates(page) {
   await tap(page, 'Food');
-  await visible(button(page, 'Enter myself'));
+  await visible(ai(page, true));
+  // Folded until asked for, then it follows each estimate.
+  const left = n => see(page, `${n} of 20 left today`);
+  const panel = top(page).locator('.composer');
+  const before = (await panel.boundingBox()).height;
+  await tap(page, 'Daily estimates');
+  await left(17);
+  // It opens in place, without taking any room from the diary.
+  assert.equal((await panel.boundingBox()).height, before);
+  await layout(page, 'estimate limits');
   await tap(page, /^\d+ kilocalories\. Daily total and targets$/);
   await see(page, 'Your day');
   for (const nutrient of ['Fibre', 'Sugar', 'Saturated fat', 'Sodium']) await see(page, nutrient);
@@ -409,6 +418,9 @@ async function estimates(page) {
   const wrap = food(page, 'Grilled wrap');
   await visible(wrap);
   assert.match(await wrap.innerText(), /≈\s*471/);
+  await left(16);
+  await tap(page, '16 of 20 left today');
+  await visible(button(page, 'Daily estimates'));
   await wrap.click();
   await see(page, 'What the estimate counted');
   await see(page, /Fresh tortilla/);
@@ -442,7 +454,9 @@ async function estimates(page) {
   await visible(button(page, /^fail, 620 kilocalories/));
   // Too long for a name: say so and keep every word.
   await meal(page).fill('a'.repeat(236));
-  await tap(page, 'Enter myself');
+  await ai(page, true).click();
+  await visible(ai(page, false));
+  assert.equal(await button(page, 'Daily estimates').count(), 0);
   await send(page).click();
   await visible(page.getByRole('alert').filter({ hasText: 'Shorten this to 200 characters' }));
   assert.equal((await meal(page).inputValue()).length, 236);
