@@ -2,5 +2,9 @@
   "identifier": "main",
   "description": "Device commands for the bundled Burnout window only",
   "windows": ["main"],
-  "permissions": ["burnout:default"]
+  "permissions": [
+    "burnout:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
 }

@@ -169,7 +169,7 @@ svg.i {
 /* ------------------------------------------------------------ layers */
 /* Keep the viewport and sheets anchored on WebViews without inset. */
 @supports not (inset: 0) {
-  .app, .layer, .layer::after, .screen, .pane, .scrim, .busy, .file input, .code input, .shot::after {
+  .app, .layer, .layer::after, .screen, .pane, .scrim, .busy, .ota-overlay, .ota-hero::after, .file input, .code input, .shot::after {
     top: 0; right: 0; bottom: 0; left: 0;
   }
   .layer { bottom: var(--keyboard); }
@@ -528,6 +528,109 @@ button.row:not(:disabled):active > svg.i:last-child { transform: translateX(3px)
 .busy { position: absolute; inset: 0; z-index: 40; background: var(--ground); display: grid; place-items: center; animation: fade var(--base); }
 .empty { display: grid; gap: var(--s1); padding: 20px 0; }
 .empty p { color: var(--ink-2); }
+
+/* --------------------------------------------------- interface updates */
+.ota-overlay {
+  position: absolute; inset: 0; z-index: 45; background: var(--ground);
+  display: flex; flex-direction: column; overflow: auto; overscroll-behavior: contain;
+  transition: opacity 200ms var(--ease), transform 200ms var(--ease);
+}
+.ota-overlay.closing { opacity: 0; transform: translate3d(0,12px,0); }
+.ota-overlay.closing .ota-actions { pointer-events: none; }
+.ota-hero {
+  margin: 0; padding: calc(var(--safe-top) + 18px) var(--gutter) 26px;
+  min-height: 54%; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--panel);
+}
+.ota-hero::after {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: radial-gradient(92% 52% at 50% 110%, var(--glow), var(--glow-2) 47%, transparent);
+  opacity: calc(.35 + .32 * var(--p)); transform-origin: bottom;
+}
+.ota-hero.done::after { animation: ota-sunrise 1.6s var(--ease); }
+@keyframes ota-sunrise { 32% { opacity: .95; transform: scaleY(1.6); } }
+.ota-top, .ota-meter { width: 100%; max-width: calc(var(--column) - 2 * var(--gutter)); margin: 0 auto; }
+.ota-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ota-top h1 { font-size: 1.1875rem; font-weight: 560; letter-spacing: -.02em; }
+.ota-top span { padding: 5px 11px; border-radius: var(--r-pill); background: rgb(255 255 255 / .15); font-size: .9375rem; font-weight: 550; overflow-wrap: anywhere; }
+.ota-center { display: flex; flex: 1 0 auto; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px 0; }
+.ota-matrix {
+  position: relative; display: grid; grid-template-columns: repeat(5, 1em); grid-auto-rows: 1em;
+  font-size: clamp(20px, 6.6vw, 30px); gap: 5px;
+}
+/* A tile warms for three more steps after it lands. */
+.ota-matrix > i { background: var(--on-panel); border-radius: 6px; opacity: .15; transition: opacity var(--slow) var(--ease); }
+.ota-hero.receiving .lit { animation: ota-land var(--lively) var(--spring); }
+.ota-matrix .level1 { opacity: .36; } .ota-matrix .level2 { opacity: .58; }
+.ota-matrix .level3 { opacity: .8; } .ota-matrix .level4, .ota-hero.done .lit { opacity: 1; }
+@keyframes ota-land { from { transform: scale(.65); opacity: .15; } }
+.ota-hero.receiving .front { animation: ota-breathe 1.5s ease-in-out infinite; }
+@keyframes ota-breathe { 50% { transform: scale(1.07); opacity: .58; } }
+.ota-hero.processing .lit { animation: ota-wave 1.6s var(--late) ease-in-out infinite; }
+@keyframes ota-wave {
+  12% { opacity: .58; transform: scale(.94); }
+  28% { opacity: 1; transform: scale(1.06); }
+  48% { transform: none; }
+}
+.ota-hero.done .lit {
+  animation:
+    ota-settle 620ms calc(var(--late) * .55) var(--spring) both,
+    ota-glow 3.4s calc(760ms + var(--late)) ease-in-out infinite;
+}
+@keyframes ota-settle {
+  0% { transform: scale(.86); opacity: .72; }
+  45% { transform: translate3d(0,-3px,0) scale(1.12); opacity: 1; }
+  100% { transform: none; opacity: 1; }
+}
+@keyframes ota-glow {
+  0%, 54%, 100% { transform: none; opacity: 1; }
+  18% { transform: scale(1.045); opacity: .78; }
+  34% { transform: none; opacity: 1; }
+}
+.ota-hero .burst { top: 68%; }
+.ota-hero .ota-matrix .burst i { background: var(--glow); }
+.ota-hero .burst i.l2, .ota-hero .burst i.l3 { background: var(--glow-2); }
+.ota-percent { font-size: clamp(4.25rem, 18vw, 5.75rem); font-weight: 560; letter-spacing: -.06em; line-height: .98; font-variant-numeric: tabular-nums; }
+.ota-percent span { font-size: .52em; letter-spacing: -.04em; margin-left: .12em; }
+.ota-meter { position: relative; height: 8px; flex: none; border-radius: var(--r-pill); overflow: hidden; background: rgb(255 255 255 / .22); }
+.ota-meter i { display: block; height: 100%; border-radius: inherit; background: var(--on-panel); transform: scaleX(var(--p)); transform-origin: left; }
+.ota-overlay.locked .ota-meter::after {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 36%;
+  background: linear-gradient(100deg, transparent, rgb(255 255 255 / .65), transparent);
+  transform: translateX(-120%); animation: ota-sheen 1.9s ease-in-out infinite;
+}
+@keyframes ota-sheen { 78%, 100% { transform: translateX(310%); } }
+.ota-foot {
+  display: flex; flex-direction: column; flex: 1 0 auto; width: 100%;
+  max-width: var(--column); margin: 0 auto; padding: 26px var(--gutter) max(18px, var(--foot));
+}
+.ota-stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.ota-stages span { color: var(--ink-2); font-size: .9375rem; font-weight: 550; text-align: center; }
+.ota-stages span::before { content: ""; display: block; height: 4px; margin-bottom: 8px; background: var(--track); border-radius: var(--r-pill); }
+.ota-stages .past { color: var(--ink); } .ota-stages .current { color: var(--accent); }
+.ota-stages .past::before, .ota-stages .current::before { background: currentColor; }
+.ota-overlay.locked .current::before { animation: ota-pulse 1.5s ease-in-out infinite; }
+@keyframes ota-pulse { 50% { opacity: .55; } }
+.ota-copy { margin: 32px 0 20px; text-align: center; overflow-wrap: anywhere; }
+.ota-copy h2 { font-size: 1.5rem; letter-spacing: -.034em; }
+.ota-copy p { margin: 8px auto 0; }
+.ota-actions { margin-top: auto; display: grid; gap: var(--s2); }
+.ota-actions p { margin: 0 auto; text-align: center; font-size: .8125rem; }
+@media (max-height: 640px) {
+  .ota-hero { padding-top: calc(var(--safe-top) + 12px); padding-bottom: 18px; min-height: 49%; }
+  .ota-center { padding: 16px 0; gap: 12px; }
+  .ota-matrix { font-size: 19px; gap: 4px; }
+  .ota-percent { font-size: 3.75rem; }
+  .ota-foot { padding-top: 18px; padding-bottom: var(--foot); }
+  .ota-copy { margin: 20px 0 16px; }
+}
+@media (max-width: 350px) {
+  .ota-top h1 { font-size: 1.0625rem; }
+  .ota-stages { gap: 6px; }
+  .ota-stages span { font-size: .8125rem; }
+  .ota-copy { margin-top: 24px; }
+  .ota-copy h2 { font-size: 1.375rem; }
+}
 
 /* ------------------------------------------------------------- welcome */
 .welcome .hero { flex: 1 1 200px; max-height: 400px; min-height: 168px; display: flex; flex-direction: column; justify-content: space-between; padding-bottom: var(--s5); }

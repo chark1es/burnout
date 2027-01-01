@@ -10,6 +10,32 @@
   let audio;
   let acknowledge;
   const confirmed = new Promise(resolve => { acknowledge = resolve; });
+  let otaListener = null;
+  let otaActive = null;
+  const ensureOtaListener = () => {
+    if (otaListener) return otaListener;
+    if (!window.__TAURI__?.event?.listen) return Promise.resolve(null);
+    const label = window.__TAURI_INTERNALS__?.metadata?.currentWebview?.label || "main";
+    otaListener = window.__TAURI__.event.listen(
+      "ota-progress",
+      ({payload}) => {
+        if (!otaActive || !payload || payload.request_id !== otaActive.id) return;
+        try { otaActive.onProgress(JSON.stringify(payload)); } catch (_) {}
+      },
+      {target: {kind: "Webview", label}}
+    ).then(unlisten => {
+      window.addEventListener("pagehide", () => {
+        otaListener = null;
+        Promise.resolve().then(() => unlisten()).catch(() => {});
+      }, {once: true});
+      return unlisten;
+    }).catch(() => {
+      // Cache failure for this page so rejected listen calls do not accumulate callbacks.
+      otaListener = Promise.resolve(null);
+      return null;
+    });
+    return otaListener;
+  };
 
   const queues = {save: Promise.resolve(), timer: Promise.resolve()};
   const serial = (slot, operation) => {
@@ -266,7 +292,7 @@
   // --------------------------------------------------------------- gestures
 
   const EDGE = 22;
-  const top = () => document.querySelector(".layer:not(.covered):not(.leaving)");
+  const top = () => document.querySelector(".ota-overlay") || document.querySelector(".layer:not(.covered):not(.leaving)");
   const focusTarget = layer => layer?.querySelector(".discard button, .sheet, .pane:not([hidden]), .screen") || layer;
   // CSS and aria-hidden keep taps and readers out of covered screens.
   if (!("inert" in HTMLElement.prototype)) root.classList.add("no-inert");
@@ -274,10 +300,15 @@
     if (event.target.closest(".layer.covered,[inert],.pane.sliding[hidden]")) focusTarget(top())?.focus({preventScroll: true});
   }, true);
   document.addEventListener("keydown", event => {
-    if (event.key !== "Tab" || !event.target.closest(".discard")) return;
-    const buttons = top().querySelectorAll("button");
+    if (event.key !== "Tab") return;
+    const dialog = top();
+    if (!dialog?.matches(".discard,.ota-overlay")) return;
+    const buttons = [...dialog.querySelectorAll("button:not(:disabled)")];
     event.preventDefault();
-    buttons[event.target === buttons[0] ? 1 : 0].focus();
+    if (!buttons.length) return dialog.focus({preventScroll: true});
+    const at = buttons.indexOf(event.target);
+    const next = event.shiftKey ? (at <= 0 ? buttons.length - 1 : at - 1) : (at + 1) % buttons.length;
+    buttons[next].focus();
   });
   // In a sheet the keyboard goes round: behind it is nothing to reach. Messages
   // come after it on the page and stay part of the round.
@@ -319,7 +350,7 @@
   const begin = event => {
     if (event.touches.length !== 1) return cancel();
     const touch = event.touches[0], layer = top();
-    if (!layer || document.querySelector(".busy")) return;
+    if (!layer || document.querySelector(".busy,.ota-overlay")) return;
     const start = {x: touch.clientX, y: touch.clientY, layer, points: [], claimed: false};
     if (layer.classList.contains("sheet-layer")) {
       const panel = layer.querySelector(".sheet");
@@ -336,6 +367,7 @@
   const move = event => {
     const g = gesture;
     if (!g) return;
+    if (document.querySelector(".ota-overlay")) return cancel();
     const touch = event.touches[0], dx = touch.clientX - g.x, dy = touch.clientY - g.y;
     const along = g.kind === "edge" ? dx : dy, across = Math.abs(g.kind === "edge" ? dy : dx);
     if (!g.claimed) {
@@ -370,7 +402,7 @@
       if (g.kind === "sheet" && parts[1]) parts[1].style.opacity = 1;
       setTimeout(() => clear(parts), reduced.matches ? 0 : 330);
     };
-    if (!done || document.querySelector(".busy")) return home();
+    if (!done || document.querySelector(".busy,.ota-overlay")) return home();
     // Finish at the speed of the finger, within what still reads as a movement.
     const left = (1 - g.ratio) * g.size, ms = Math.round(Math.min(300, Math.max(130, left / Math.max(velocity, 0.9) * 1.4)));
     settle(parts, ms);
@@ -378,6 +410,7 @@
     if (g.kind === "edge" && parts[1]) parts[1].style.transform = "translate3d(0,0,0)";
     if (g.kind === "sheet" && parts[1]) parts[1].style.opacity = 0;
     setTimeout(() => {
+      if (document.querySelector(".busy,.ota-overlay")) return home();
       swiped = true;
       history.back();
       // Unsaved work can keep the screen open. Bring it back into place.
@@ -456,6 +489,24 @@
         if (data.length < 2000000) return data;
       }
       throw Error("Photo too large");
+    },
+    async otaCheck(onProgress, supportsProgress) {
+      if (!native) return '{"status":"disabled"}';
+      if (!await confirmed) throw Error("Startup not confirmed");
+      if (!supportsProgress) {
+        return JSON.stringify((await window.__TAURI__.core.invoke("ota_check", {})) ?? null);
+      }
+      const subscribed = await ensureOtaListener();
+      if (!subscribed) {
+        return JSON.stringify((await window.__TAURI__.core.invoke("ota_check", {})) ?? null);
+      }
+      const requestId = window.BurnoutPlatform.id();
+      otaActive = {id: requestId, onProgress};
+      try {
+        return JSON.stringify((await window.__TAURI__.core.invoke("ota_check", {requestId})) ?? null);
+      } finally {
+        if (otaActive?.id === requestId) otaActive = null;
+      }
     },
     async invoke(command, args) {
       if (command === "plugin:burnout|photo_read" && !android) return "null";

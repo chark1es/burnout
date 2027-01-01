@@ -128,7 +128,8 @@ fn app_info(updates: tauri::State<'_, ota::Updates>) -> Value {
         "host_api":ota::HOST_API,
         "schema_version":burnout_core::SCHEMA_VERSION,
         "ui_version":updates.version(),
-        "ota_configured":ota::configured()
+        "ota_configured":ota::configured(),
+        "ota_progress":true
     })
 }
 

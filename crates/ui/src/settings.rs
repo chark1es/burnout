@@ -163,19 +163,23 @@ fn policy(source: &str) -> Vec<(Block, String)> {
 pub(super) fn About(app: App) -> impl IntoView {
     let info = move || app.info.get();
     let checking = move || app.checking.get() == Some(Check::Manual);
-    let previous = app.update.get_untracked();
     view! {
             <Screen app title="Updates and about">
                 <div class="rows gap-3">
                     {move || (info()["ota_configured"] == true).then(|| view! {
                         {switch(app, "Update screens automatically", |s| s.auto_update, |s, v| s.auto_update = v)}
                         <button class="row" disabled=checking aria-busy=move || checking().to_string() on:click=move |_| app.start_updates(Check::Manual)>
-                            <span>"Check for updates"</span></button>
+                            <span>"Check for updates"</span>
+                            <span class="end quiet" role="status">{move || checking().then_some("Checking…")}</span>
+                        </button>
                     })}
                     <div class="row"><span>"Version"</span><span class="end tnum">{move || format!("Burnout {} · Interface {}",
                         info()["app_version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")), info()["ui_version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")))}</span></div>
                 </div>
-                {(!previous.is_empty()).then(|| view! { <p class="gap-3">{previous}</p> })}
+                {move || {
+                    let message = app.update.get();
+                    (!message.is_empty()).then(|| view! { <p class="gap-3">{message}</p> })
+                }}
                 <div class="group"><h2>"Privacy"</h2>
                 <p>"Without an account, your data stays on this phone. With one, workouts, meals, moves and settings are also stored on the Burnout service. Health readings never leave the phone. No ads, no tracking."</p>
                 <div class="rows gap-3">{link_row(app, "Privacy policy", "", Route::Privacy)}</div>
