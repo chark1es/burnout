@@ -330,13 +330,12 @@ impl DownloadState {
         if self.expected.is_some_and(|total| received != total) {
             return Err("Incomplete update download".into());
         }
-        let trailing = (self.last_percent != 84 || self.last_received != received).then_some(
-            TransferSample {
+        let trailing =
+            (self.last_percent != 84 || self.last_received != received).then_some(TransferSample {
                 percent: 84,
                 received,
                 total: self.expected,
-            },
-        );
+            });
         Ok((self.bytes, trailing))
     }
 }

@@ -217,9 +217,9 @@ impl App {
                 // (such as Undo), and only present manual updates on About.
                 let clear = !self.busy.get_untracked() && !self.confirm.get_untracked();
                 let manual_here = clear && self.route() == Route::About;
-                let settled_home = self.stack.with_untracked(|s| {
-                    s.len() == 1 && !s[0].leaving && s[0].route == Route::Home
-                });
+                let settled_home = self
+                    .stack
+                    .with_untracked(|s| s.len() == 1 && !s[0].leaving && s[0].route == Route::Home);
                 let auto_idle = clear
                     && settled_home
                     && !editing()
