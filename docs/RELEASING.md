@@ -59,7 +59,7 @@ The address and public key are built into the app, so set them **before the firs
 | A store build | `scripts/set-version.sh 1.1.0`, merge to main, `git tag v1.1.0 && git push origin v1.1.0` |
 | An over-the-air update | merge to main, `git tag -a ui-v1.1.1 -m "What changed"` and `git push origin ui-v1.1.1` |
 
-Raise the **last** number for over-the-air updates and the **middle** one for store builds, so a store build is always newer than the updates before it. Both tags run all checks first. The first production release still needs the store forms below. A personal Play account created after November 13, 2023 also needs [12 testers in a closed test for 14 days](https://support.google.com/googleplay/android-developer/answer/14151465).
+Raise the **last** number for over-the-air updates and the **middle** one for store builds, so a store build is always newer than the updates before it. Both tags run all checks first, and both [update the server](#automatic-server-releases). The first production release still needs the store forms below. A personal Play account created after November 13, 2023 also needs [12 testers in a closed test for 14 days](https://support.google.com/googleplay/android-developer/answer/14151465).
 
 ## Deploy the account service first
 
@@ -90,7 +90,9 @@ The jobs name the GitHub environments `release` and `ota`. Repository secrets wo
 
 ### Automatic server releases
 
-After **both** mobile jobs succeed for a stable `vX.Y.Z` tag on main, [the release job](../.github/scripts/deploy-release.sh) fast-forwards `deploy/migrations` to the tagged commit. Kubeify’s GitHub App pulls that commit and runs the migration hook. Only a successful `kubeify/burnout/production/migrate` status from `spwnd-coolify[bot]` lets the workflow advance `deploy/production`. It then waits for the server status and checks the public website, readiness and API configuration. Manual builds, OTA tags and ordinary pushes to main do not advance either branch.
+Every release updates the server, whichever number it raises. For a `vX.Y.Z` tag on main this happens after **both** mobile jobs succeed. For an over-the-air update it happens after the checks and **before** the new interface is published, so phones never get an interface the server cannot answer. If the server fails to deploy, the interface is not published.
+
+[The release job](../.github/scripts/deploy-release.sh) fast-forwards `deploy/migrations` to the released commit. Kubeify’s GitHub App pulls that commit and runs the migration hook. Only a successful `kubeify/burnout/production/migrate` status from `spwnd-coolify[bot]` lets the workflow advance `deploy/production`. It then waits for the server status and checks the public website, readiness and API configuration. Manual store builds and ordinary pushes to main do not advance either branch.
 
 Keep both deployment branches for this workflow. A direct push to either triggers its Kubeify deployment, so never push to them by hand after setup. For a failure, check the Kubeify deployment and GitHub App delivery. Retry the affected deployment at the same commit in Kubeify, then rerun the failed release job after it succeeds. The workflow reuses the commit status on a retry. It will not rewind either branch. See [Kubeify setup](BACKEND.md#deploy-behind-kubeifys-reverse-proxy).
 

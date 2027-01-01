@@ -6,7 +6,7 @@
 
 The current app embeds **host API 4** and requires **data schema 2**. These numbers are independent of the app version and the service’s `/v1/` HTTP routes. Host API 2 added the account and sync bridge. Host API 3 adds emailed codes and crash-safe imports. Host API 4 adds the rough location and step readings. Schema 2 adds the food diary and new preferences. The [publish workflow](../.github/workflows/ota.yml) reads both numbers from the source it publishes. A version 1 host needs a store upgrade to migrate its data and gain the new commands.
 
-The account origin `BURNOUT_API_URL` is compiled into each native host. An OTA bundle cannot add an origin to an offline build or change the trusted service. Keep the service compatible with supported hosts. A server maintenance deployment with unchanged client behavior goes through the [backend rollout](BACKEND.md#production) and needs no UI bundle.
+The account origin `BURNOUT_API_URL` is compiled into each native host. An OTA bundle cannot add an origin to an offline build or change the trusted service. Keep the service compatible with supported hosts. A server maintenance deployment with unchanged client behavior goes through the [backend rollout](BACKEND.md#production) and needs no UI bundle. On Kubeify, the next release of either kind brings it along.
 
 ## What to ship where
 
@@ -39,7 +39,7 @@ WebAssembly can be compiled by a WebView engine. Neither text names this package
 3. Set the repository variable `BURNOUT_OTA_URL` to `https://YOUR-SERVER/updates/manifest.json`, then run `scripts/signing.sh upload` to save the key, token and public key. The store build compiles the address and public key into the app. Changing either needs a store update.
 4. Publish from a commit on main: `git tag -a ui-v1.0.1 -m "Clearer calendar labels"`, then `git push origin ui-v1.0.1`. The message becomes the notes people see.
 
-The workflow runs all checks, then signs and publishes the exact files they tested. It refuses a version that is not above both the app's own version and the last published one, uploads the bundle first, compares the public download byte for byte and replaces the manifest last. If it fails halfway, re-run it. **Actions > Publish UI update > Run workflow** does the same without a tag.
+The workflow runs all checks, [updates the server](RELEASING.md#automatic-server-releases) to the same commit, then signs and publishes the exact files they tested. It refuses a version that is not above both the app's own version and the last published one, uploads the bundle first, compares the public download byte for byte and replaces the manifest last. If it fails halfway, re-run it. **Actions > Publish UI update > Run workflow** does the same without a tag.
 
 Any static host works instead of the server if it offers public GET and bearer-authenticated PUT, rejects overwriting a ZIP with `If-None-Match: *` and answers 404 while there is no manifest.
 
