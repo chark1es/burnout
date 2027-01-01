@@ -140,6 +140,12 @@ async function prepareTap({ source, selector, layer }) {
   window.addEventListener('pointerdown', event => {
     if (event.isTrusted) receipt.started = true;
   }, options);
+  // Tapping an expanding field can move it under the finger as it focuses.
+  if (button.matches('input, textarea')) {
+    button.addEventListener('focus', () => {
+      if (receipt.started) record('hit');
+    }, options);
+  }
   window.addEventListener('click', event => {
     if (!event.isTrusted) return;
     if (event.composedPath().includes(button)) record('hit');
