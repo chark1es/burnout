@@ -46,6 +46,8 @@ pub(crate) struct Meals {
     /// The last rough location and when it was read. Forgotten on exit.
     place: StoredValue<Option<(i64, api::Area)>>,
     pad: Line,
+    chosen: Chosen,
+    pub(crate) composing: RwSignal<bool>,
     /// Whether the list of foods to add again starts with the most frequent.
     often: RwSignal<bool>,
 }
@@ -56,6 +58,8 @@ impl Meals {
             landed: RwSignal::new(None),
             place: StoredValue::new(None),
             pad: Line::new(),
+            chosen: RwSignal::new(None),
+            composing: RwSignal::new(false),
             often: RwSignal::new(false),
         }
     }
@@ -67,7 +71,20 @@ impl Meals {
     pub(crate) fn refresh(self) {
         self.pad.refresh()
     }
+    pub(crate) fn close_composer(self) {
+        if let Some(el) = document()
+            .active_element()
+            .filter(|el| el.closest(".dock").ok().flatten().is_some())
+            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            let _ = el.blur();
+        }
+        self.pad.refresh();
+        self.composing.set(false);
+    }
     pub(crate) fn clear(self) {
+        self.close_composer();
+        self.chosen.set(None);
         self.place.set_value(None);
         self.pad.clear();
         self.list.set(vec![])
@@ -734,7 +751,7 @@ fn Star(app: App, ai: Memo<bool>, here: Signal<bool>) -> impl IntoView {
         None => 1000,
     });
     let Active(front) = expect_context::<Active>();
-    let height = held(height, front);
+    let height = held(height, Signal::derive(move || here.get() && front.get()));
     let (slosh, twinkle) = (Flourish::new(3600), Flourish::new(600));
     Effect::new(move |_| {
         height.track();
@@ -829,6 +846,7 @@ pub(super) fn Again(app: App, day: String) -> impl IntoView {
         app.meals.land(entry.id.clone());
         if app.change(|s| s.add_food(entry)) {
             app.tap("success");
+            app.meals.close_composer();
             app.back();
             backend::show_latest()
         }
@@ -937,11 +955,33 @@ pub(super) fn PickDay(app: App, chosen: Chosen) -> impl IntoView {
     }
 }
 
+fn diary_day(app: App) -> Memo<String> {
+    Memo::new(move |_| app.meals.chosen.get().unwrap_or_else(|| app.date.get()))
+}
+
+fn estimates(app: App) -> Memo<bool> {
+    Memo::new(move |_| {
+        app.state
+            .with(|s| s.settings.food_mode == FoodMode::Estimate)
+            && app.session.with(Session::may_estimate)
+    })
+}
+
 #[component]
-pub(super) fn Food(app: App) -> impl IntoView {
-    // None follows today across midnight.
-    let chosen: Chosen = RwSignal::new(None);
-    let day = Memo::new(move |_| chosen.get().unwrap_or_else(|| app.date.get()));
+pub(super) fn Food(app: App, closing: ReadSignal<bool>) -> impl IntoView {
+    let chosen = app.meals.chosen;
+    let day = diary_day(app);
+    let composing = app.meals.composing;
+    let draft = Memo::new(move |_| !app.meals.pad.blank());
+    let open = move |_| {
+        if app.tab.get_untracked() != Tab::Food {
+            return;
+        }
+        app.tap("tap");
+        app.meals.pad.refresh();
+        composing.set(true);
+        backend::focus_composer();
+    };
     // Rows of another day come in from the side that day is on.
     let (way, turn) = (RwSignal::new(0), Bump::new());
     let rest = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
@@ -982,11 +1022,7 @@ pub(super) fn Food(app: App) -> impl IntoView {
         Some(t) => format!("{} over", thousands(total.get().kcal - t)),
         None => "Set a target".into(),
     };
-    let ai = Memo::new(move |_| {
-        app.state
-            .with(|s| s.settings.food_mode == FoodMode::Estimate)
-            && app.session.with(Session::may_estimate)
-    });
+    let ai = estimates(app);
     let empty = move || {
         app.state.with(|s| s.foods_on(&day.get()).next().is_none())
             && app
@@ -1032,10 +1068,11 @@ pub(super) fn Food(app: App) -> impl IntoView {
                 <span><b>{macro_of(|n| n.fat_mg)}</b>"fat"</span>
             </div>
         </section>
-        <div class="foods" class:journal=move || ai.get() style=("--way", move || format!("{}px", way.get()))>
+        <div class="foods" class:composing=composing class:closing=closing class:journal=move || ai.get()
+            style=("--way", move || format!("{}px", way.get()))>
             <Show when=empty>
                 <div class="empty"><h2>{move || if is_today() { "Nothing eaten yet" } else { "Nothing logged" }}</h2>
-                    <p>"Type a meal below, like “porridge with banana”. The totals add themselves up."</p></div>
+                    <p>"Tap Add food to log a meal, like “porridge with banana”. The totals add themselves up."</p></div>
             </Show>
             <For each=move || {
                     let day = day.get();
@@ -1047,7 +1084,14 @@ pub(super) fn Food(app: App) -> impl IntoView {
                 }}
             </For>
         </div>
-        <Composer app day ai chosen here/>
+        <div class="finder alone food-fab-wrap">
+            <button type="button" class="fab wide food-fab" class:composing=composing inert=composing
+                aria-hidden=move || composing.get().to_string()
+                aria-label=move || if draft.get() { "Continue food draft" } else { "Add food" } on:click=open>
+                {icon("plus")}<span>{move || if draft.get() { "Draft" } else { "Add food" }}</span>
+                <Show when=move || draft.get()><i class="dot-mark" aria-hidden="true"></i></Show>
+            </button>
+        </div>
     }
 }
 
@@ -1352,12 +1396,15 @@ impl Line {
         }
     }
 
-    /// Take away what was sent and nothing else. Another tab may have written a
-    /// newer draft since, whether this one shows it already or not.
+    /// The pad may have changed while waiting for permission to send.
     fn sent(self, meal: &Sending) {
-        if self.sending(meal.day.clone()) != *meal {
-            return;
+        if self.sending(meal.day.clone()) == *meal {
+            self.discard();
         }
+    }
+
+    /// Keep a newer draft from another tab, even if a local photo hid it.
+    fn discard(self) {
         let next = kept_draft();
         if self.kept.with_value(|k| *k == next) || next == self.words() {
             return self.clear();
@@ -1402,13 +1449,60 @@ impl Sending {
     }
 }
 
+/// Both halves of the composer mount on the first Food visit. The tab buttons
+/// stay in the same row from the first frame, even as the tray unfolds above.
+#[component]
+pub(super) fn Dock(
+    app: App,
+    composing: Signal<bool>,
+    food_seen: Signal<bool>,
+    children: Children,
+) -> impl IntoView {
+    let day = diary_day(app);
+    let ai = estimates(app);
+    let line = app.meals.pad;
+    let ready = Memo::new(move |_| {
+        line.decoding.with(Option::is_none)
+            && (!line.text.with(|t| t.trim().is_empty())
+                || (ai.get() && line.photo.with(Option::is_some)))
+    });
+    let escape = window_event_listener(leptos::ev::keydown, move |ev| {
+        if composing.get_untracked()
+            && app.depth() == 1
+            && !app.confirm.get_untracked()
+            && ev.key() == "Escape"
+            && !ev.is_composing()
+        {
+            ev.prevent_default();
+            app.meals.close_composer();
+            backend::focus_fab();
+        }
+    });
+    on_cleanup(move || escape.remove());
+    view! {
+        <div class="dock" class:composing=composing>
+            <Show when=move || food_seen.get()>
+                <Composer app day ai composing ready/>
+            </Show>
+            <div class="dock-bar">
+                <div class="dock-nav" inert=composing aria-hidden=move || composing.get().to_string()>
+                    {children()}
+                </div>
+                <Show when=move || food_seen.get()>
+                    <Tools app day ai composing ready/>
+                </Show>
+            </div>
+        </div>
+    }
+}
+
 #[component]
 fn Composer(
     app: App,
     day: Memo<String>,
     ai: Memo<bool>,
-    chosen: Chosen,
-    here: Signal<bool>,
+    composing: Signal<bool>,
+    ready: Memo<bool>,
 ) -> impl IntoView {
     let line = app.meals.pad;
     let Line {
@@ -1420,42 +1514,53 @@ fn Composer(
         kept: _,
     } = line;
     line.refresh();
-    // Android offers the camera only to an input that asks for it.
-    let choosing = RwSignal::new(false);
-    // The open pad has room to show how it can be filled.
-    let writing = RwSignal::new(false);
-    // Put away until someone comes back to the pad: a draft is a single bar.
-    let resting = RwSignal::new(true);
-    let more = Memo::new(move |_| detailed.get() && ai.get() && !resting.get());
+    let more = Memo::new(move |_| detailed.get() && ai.get() && composing.get());
+    let full = move || {
+        ai.get() && (more.get() || photo.with(Option::is_some) || decoding.with(Option::is_some))
+    };
     let field = NodeRef::<leptos::html::Textarea>::new();
-    let snap = NodeRef::<leptos::html::Button>::new();
+    Effect::new(move |_| {
+        if composing.get() {
+            text.track();
+            let _ = full();
+            // Wait for prop:value to apply restored or cleared drafts.
+            request_animation_frame(move || {
+                if let Some(el) = field.try_get_untracked().flatten() {
+                    backend::fit_composer(&el);
+                }
+            });
+        }
+    });
+    let Active(front) = expect_context::<Active>();
+    Effect::new(move |_| {
+        if front.get() && app.tab.get() == Tab::Food {
+            line.refresh()
+        }
+    });
+    Effect::new(move |_| {
+        if !composing.get() && detail.with_untracked(|t| t.trim().is_empty()) {
+            detailed.set(false);
+        }
+    });
+    let snap = NodeRef::<leptos::html::Input>::new();
     let to_snap = move |()| {
         if let Some(el) = snap.get_untracked() {
             let _ = el.focus();
         }
     };
-    let located = Memo::new(move |_| app.state.with(|s| s.settings.share_location));
-    let ready = move || {
-        decoding.with(Option::is_none)
-            && (!text.with(|t| t.trim().is_empty()) || (ai.get() && photo.with(Option::is_some)))
-    };
     let next = move |meal: &Sending| {
         line.sent(meal);
-        choosing.set(false);
         if let Some(el) = field.get_untracked() {
-            // Empty, unless another tab has written something newer.
             el.set_value(&text.get_untracked());
             let _ = el.remove_attribute("style");
-            // The pad folds away, so the meal and the totals are in sight.
-            let _ = el.blur();
         }
+        app.meals.close_composer();
         backend::show_latest();
     };
     // Words stay when the day or mode changes. Only an estimate can use a photo.
     Effect::watch(
         move || (ai.get(), day.get()),
         move |(ai, _), _, _| {
-            choosing.set(false);
             if !ai {
                 decoding.set(None);
                 photo.set(None);
@@ -1473,7 +1578,7 @@ fn Composer(
         Some(key)
     }));
     let send = move || {
-        if !untrack(ready) {
+        if !ready.get_untracked() {
             return;
         }
         // Written for an estimate, then entered by hand: a name is shorter. A
@@ -1509,7 +1614,6 @@ fn Composer(
         decoding.set(Some(selection.clone()));
         let capture = (backend::native() && input.has_attribute("capture")).then(|| file.name());
         input.set_value("");
-        choosing.set(false);
         spawn_local(async move {
             let copy = backend::photo(file.into()).await;
             // Wry owns the original until the WebView has finished reading it,
@@ -1542,7 +1646,6 @@ fn Composer(
             Duration::from_millis(settle().into()),
         ),
     });
-    let logged = Memo::new(move |_| app.state.with(|s| !s.foods.is_empty()));
     // Said once, not at every letter.
     let warned = StoredValue::new(false);
     // What was there when this screen opened is not a change.
@@ -1559,61 +1662,112 @@ fn Composer(
         },
         false,
     );
-    // The pad folds when someone taps elsewhere, presses Escape or leaves the
-    // tab. iOS keeps the focus then. With nothing written there is nothing left
-    // to see, otherwise the words stay as a draft.
-    let whole = NodeRef::<leptos::html::Div>::new();
-    let fold = move || {
-        if let Some(el) = document()
-            .active_element()
-            .filter(|el| whole.get_untracked().is_some_and(|w| w.contains(Some(el))))
-            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
-        {
-            let _ = el.blur();
+    // Typing stops without a word once the pad is full, so say so in time.
+    let room = move || {
+        let left = most(ai.get()).saturating_sub(text.with(|t| t.encode_utf16().count()));
+        (left <= 60).then_some(left)
+    };
+    // Only newly sendable meals get the flourish, even across dock visits.
+    let launch = Flourish::new(320);
+    Effect::new(move |before: Option<bool>| {
+        let now = ready.get();
+        if now && before == Some(false) && composing.get_untracked() {
+            launch.play()
         }
-        writing.set(false);
-        choosing.set(false);
-        resting.set(true);
-        if detail.with_untracked(|t| t.trim().is_empty()) {
-            detailed.set(false);
+        now
+    });
+    Effect::new(move |_| {
+        if !composing.get() {
+            launch.stop()
+        }
+    });
+    view! {
+        <div class="dock-tray composer" class:journal=move || ai.get() class:full=full
+            inert=move || !composing.get() aria-hidden=move || (!composing.get()).to_string()>
+            <div class="dock-tray-clip">
+                <div class="dock-tray-body">
+                    <Reveal open=Signal::derive(move || decoding.with(Option::is_some) || photo.with(Option::is_some)) after=Callback::new(to_snap)>
+                        {move || if decoding.with(Option::is_some) {
+                            view! { <div class="extra"><span class="shot blank"></span><small role="status">"Preparing photo…"</small></div> }.into_any()
+                        } else {
+                            shown.get().map(|src| view! {
+                                <div class="extra">
+                                    <img alt="Your photo" src=src/>
+                                    <span class="quiet" style="flex:1">"Add a few words if the photo can’t show it."</span>
+                                    <button type="button" class="icon" aria-label="Remove photo" on:click=move |_| photo.set(None)>{icon("close")}</button>
+                                </div>
+                            }).into_any()
+                        }}
+                    </Reveal>
+                    <form novalidate on:submit=move |ev| { ev.prevent_default(); send() }>
+                        <textarea node_ref=field rows="1" maxlength=move || most(ai.get()).to_string() enterkeyhint=move || if ai.get() { "enter" } else { "next" }
+                            aria-label="What did you eat?" placeholder=move || if ai.get() { "What did you eat?\n2 eggs on toast\nFlat white with oat milk" } else { "Name of the food" }
+                            prop:value=move || text.get()
+                            on:input=move |ev| text.set(event_target_value(&ev))
+                            on:keydown=move |ev| if ev.key() == "Enter" && !ev.is_composing() && (ev.meta_key() || ev.ctrl_key() || !(ai.get_untracked() || ev.shift_key())) {
+                                ev.prevent_default();
+                                send()
+                            }></textarea>
+                        <div class="pad-foot">
+                            <Show when=move || ai.get()>
+                                <div class="pad-tools">
+                                    <label class="icon snap file">{icon("camera")}<input node_ref=snap type="file" accept="image/*" capture="environment" aria-label="Take photo" on:change=choose/></label>
+                                    <label class="icon snap file">{icon("photo")}<input type="file" accept="image/*" aria-label="Choose photo" on:change=choose/></label>
+                                </div>
+                            </Show>
+                            {move || room().map(|n| view! { <small class="room tnum" aria-hidden="true">{format!("{n} left")}</small> })}
+                            // Said aloud twice on the way, not at every letter.
+                            <span class="heard" role="status">{move || match room() {
+                                None => "",
+                                Some(0) => "Character limit reached",
+                                Some(1..=20) => "20 characters left",
+                                Some(_) => "60 characters left",
+                            }}</span>
+                            <button class="icon send" class:launch=move || launch.name().is_some() aria-label=move || if ai.get() { "Estimate" } else { "Next" } disabled=move || !ready.get()>{icon("up")}</button>
+                        </div>
+                    </form>
+                    <Reveal open=more>
+                        <label class="field"><span>"More detail"</span><input type="text" maxlength=MORE.to_string()
+                            placeholder="Brand, portion, how it was cooked" prop:value=move || detail.get()
+                            on:input=move |ev| detail.set(event_target_value(&ev))
+                            on:keydown=move |ev| if ev.key() == "Enter" && !ev.is_composing() { ev.prevent_default(); send() }/></label>
+                    </Reveal>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn Tools(
+    app: App,
+    day: Memo<String>,
+    ai: Memo<bool>,
+    composing: Signal<bool>,
+    ready: Memo<bool>,
+) -> impl IntoView {
+    let chosen = app.meals.chosen;
+    let line = app.meals.pad;
+    let Line {
+        text,
+        detail,
+        detailed,
+        photo,
+        ..
+    } = line;
+    let cancel = move |ev: web_sys::MouseEvent| {
+        app.tap("tap");
+        app.meals.close_composer();
+        if ev.detail() == 0 {
+            backend::focus_fab();
         }
     };
-    let outside = window_event_listener(leptos::ev::click, move |ev| {
-        let target = ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
-        // A control that has just replaced itself is no longer on the page.
-        let gone = target.as_ref().is_some_and(|t| !t.is_connected());
-        if !gone
-            && whole
-                .get_untracked()
-                .is_some_and(|el| !el.contains(target.as_ref()))
-        {
-            fold()
-        }
-    });
-    on_cleanup(move || outside.remove());
-    // Android hides the keyboard without leaving the field.
-    let hidden = window_event_listener_untyped("keyboardhidden", move |_| fold());
-    on_cleanup(move || hidden.remove());
-    let Active(front) = expect_context::<Active>();
-    Effect::new(move |_| {
-        if front.get() {
-            line.refresh()
-        } else {
-            untrack(fold)
-        }
-    });
-    let drafted = Memo::new(move |_| {
-        !writing.get()
-            && (!text.with(|t| t.trim().is_empty()) || !detail.with(|t| t.trim().is_empty()))
-    });
-    let also =
-        move || drafted.get() && resting.get() && ai.get() && detail.with(|t| !t.trim().is_empty());
-    // A draft shows its first line, wherever the caret was.
-    Effect::new(move |_| {
-        if let Some(el) = field.get_untracked().filter(|_| drafted.get()) {
-            el.set_scroll_top(0);
-        }
-    });
+    let add_detail = move |_| {
+        detailed.set(true);
+        backend::focus_field(true);
+    };
+    let located = Memo::new(move |_| app.state.with(|s| s.settings.share_location));
+    let logged = Memo::new(move |_| app.state.with(|s| !s.foods.is_empty()));
     let discarded = StoredValue::new(None::<(String, String, Option<String>)>);
     // Belongs to the composer: the notice outlives whatever offered it.
     let restore = Callback::new(move |()| {
@@ -1640,35 +1794,10 @@ fn Composer(
             detail.get_untracked(),
             photo.get_untracked(),
         )));
-        line.clear();
+        line.discard();
+        backend::focus_field(false);
         app.offer("Draft discarded.", "Undo", restore);
     };
-    // Typing stops without a word once the pad is full, so say so in time.
-    let room = move || {
-        let left = most(ai.get()).saturating_sub(text.with(|t| t.encode_utf16().count()));
-        (left <= 60).then_some(left)
-    };
-    let full = move || {
-        ai.get()
-            && (more.get()
-                || choosing.get()
-                || photo.with(Option::is_some)
-                || decoding.with(Option::is_some))
-    };
-    // Ready to go, the arrow springs up. Once, not on every visit.
-    let launch = Flourish::new(320);
-    Effect::new(move |before: Option<bool>| {
-        let now = ready();
-        if now && before == Some(false) {
-            launch.play()
-        }
-        now
-    });
-    Effect::new(move |_| {
-        if !here.get() {
-            launch.stop()
-        }
-    });
     let toggle = move |_| {
         if ai.get_untracked() {
             app.preferences(|s| s.food_mode = FoodMode::Manual)
@@ -1679,12 +1808,12 @@ fn Composer(
         }
     };
     view! {
-        <div node_ref=whole class="composer" class:journal=move || ai.get() class:full=full
-            on:keydown=move |ev| if ev.key() == "Escape" && !ev.is_composing() { fold() }>
-            <div class="chips" role="group" aria-label="Shortcuts">
+        <div class="dock-tools" inert=move || !composing.get() aria-hidden=move || (!composing.get()).to_string()>
+            <button type="button" class="dock-cancel" aria-label="Cancel" on:click=cancel>{icon("close")}</button>
+            <div class="dock-chips chips" role="group" aria-label="Shortcuts">
                 // The switch says which mode this is, the star how much is left.
                 <div class="ai" class:on=move || ai.get()>
-                    <Star app ai here/>
+                    <Star app ai here=composing/>
                     <button type="button" role="switch" aria-label="AI estimates" aria-checked=move || ai.get().to_string() on:click=toggle>
                         "AI"<i class="toggle" aria-hidden="true"></i></button>
                 </div>
@@ -1697,62 +1826,13 @@ fn Composer(
                     <button type="button" aria-label="Use my location" aria-pressed=move || located.get().to_string()
                         on:click=move |_| toggle_location(app)>{icon("pin")}"Location"</button>
                 </Show>
-                <Show when=move || ai.get() && ready() && !detailed.get()>
-                    <button type="button" on:click=move |_| { resting.set(false); detailed.set(true) }>"Add more detail"</button>
+                <Show when=move || ai.get() && ready.get() && !detailed.get()>
+                    <button type="button" on:click=add_detail>"Add more detail"</button>
+                </Show>
+                <Show when=move || !line.blank() && line.decoding.with(Option::is_none)>
+                    <button type="button" aria-label="Clear draft" on:click=discard>"Clear"</button>
                 </Show>
             </div>
-            <Reveal open=Signal::derive(move || decoding.with(Option::is_some) || photo.with(Option::is_some)) after=Callback::new(to_snap)>
-                {move || if decoding.with(Option::is_some) {
-                    view! { <div class="extra"><span class="shot blank"></span><small role="status">"Preparing photo…"</small></div> }.into_any()
-                } else {
-                    shown.get().map(|src| view! {
-                        <div class="extra">
-                            <img alt="Your photo" src=src/>
-                            <span class="quiet" style="flex:1">"Add a few words if the photo can’t show it."</span>
-                            <button type="button" class="icon" aria-label="Remove photo" on:click=move |_| photo.set(None)>{icon("close")}</button>
-                        </div>
-                    }).into_any()
-                }}
-            </Reveal>
-            <Reveal open=Signal::derive(move || choosing.get() && ai.get()) after=Callback::new(to_snap)>
-                <div class="extra">
-                    <label class="btn soft file">"Take photo"<input type="file" accept="image/*" capture="environment" aria-label="Take photo" on:change=choose/></label>
-                    <label class="btn soft file">"Choose photo"<input type="file" accept="image/*" aria-label="Choose photo" on:change=choose/></label>
-                </div>
-            </Reveal>
-            <form novalidate class:drafted=move || drafted.get() class:detailed=also on:submit=move |ev| { ev.prevent_default(); send() }>
-                <button type="button" class="draft" aria-label="Discard draft" inert=move || !drafted.get() on:click=discard>"Draft"{icon("close")}</button>
-                // Put away with the words, so it is not forgotten.
-                <small class="also" aria-hidden=move || (!also()).to_string()><span class="heard">"More detail: "</span>{detail}</small>
-                <Show when=move || ai.get()>
-                    <button node_ref=snap type="button" class="icon snap" aria-label="Add a photo" aria-expanded=move || choosing.get().to_string()
-                        on:click=move |_| choosing.update(|c| *c = !*c)>{icon("camera")}</button>
-                </Show>
-                <textarea node_ref=field rows="1" maxlength=move || most(ai.get()).to_string() enterkeyhint=move || if ai.get() { "enter" } else { "next" }
-                    aria-label="What did you eat?" placeholder=move || if ai.get() && writing.get() { "What did you eat?\n2 eggs on toast\nFlat white with oat milk" } else if ai.get() { "What did you eat?" } else { "Name of the food" }
-                    on:focus=move |_| { writing.set(true); resting.set(false) } on:blur=move |_| writing.set(false)
-                    prop:value=move || text.get()
-                    on:input=move |ev| text.set(event_target_value(&ev))
-                    on:keydown=move |ev| if ev.key() == "Enter" && !ev.is_composing() && (ev.meta_key() || ev.ctrl_key() || !(ai.get() || ev.shift_key())) {
-                        ev.prevent_default();
-                        send()
-                    }></textarea>
-                <button class="icon send" class:launch=move || launch.name().is_some() aria-label=move || if ai.get() { "Estimate" } else { "Next" } disabled=move || !ready()>{icon("up")}</button>
-                {move || room().map(|n| view! { <small class="room tnum" aria-hidden="true">{format!("{n} left")}</small> })}
-                // Said aloud twice on the way, not at every letter.
-                <span class="heard" role="status">{move || match room() {
-                    None => "",
-                    Some(0) => "The pad is full",
-                    Some(1..=20) => "20 characters left",
-                    Some(_) => "60 characters left",
-                }}</span>
-            </form>
-            <Reveal open=more>
-                <label class="field"><span>"More detail"</span><input type="text" maxlength=MORE.to_string()
-                    placeholder="Brand, portion, how it was cooked" prop:value=move || detail.get()
-                    on:input=move |ev| detail.set(event_target_value(&ev))
-                    on:keydown=move |ev| if ev.key() == "Enter" && !ev.is_composing() { ev.prevent_default(); send() }/></label>
-            </Reveal>
         </div>
     }
 }

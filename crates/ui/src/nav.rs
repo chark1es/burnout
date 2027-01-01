@@ -398,8 +398,15 @@ pub(crate) fn listen(app: App) {
         if app.busy.get_untracked() {
             return true;
         }
-        if app.depth() == 1 && app.tab.get_untracked() == Tab::Train {
-            return false;
+        if app.depth() == 1 {
+            match app.tab.get_untracked() {
+                Tab::Train => return false,
+                Tab::Food if app.meals.composing.get_untracked() => {
+                    app.meals.close_composer();
+                    return true;
+                }
+                _ => {}
+            }
         }
         app.back();
         true
