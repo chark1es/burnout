@@ -52,6 +52,11 @@ extern "C" {
     pub async fn photo(file: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_namespace=BurnoutPlatform)]
     async fn invoke(command: &str, args: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch,js_namespace=BurnoutPlatform,js_name=otaCheck)]
+    async fn ota_check_js(
+        on_progress: &js_sys::Function,
+        supports_progress: bool,
+    ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_namespace=BurnoutPlatform)]
     async fn browser(command: &str, args: &str) -> Result<JsValue, JsValue>;
 }
@@ -169,8 +174,26 @@ pub async fn call(command: &str, args: Value) -> Result<Value, String> {
         Tauri.run(command, &args).await
     } else {
         Browser.run(command, &args).await
-    }
-    .map_err(|error| failure(command, format_args!("{error:?}")))?;
+    };
+    decode_reply(command, value)
+}
+
+pub async fn ota_check(
+    supports_progress: bool,
+    mut on_progress: impl FnMut(Value) + 'static,
+) -> Result<Value, String> {
+    let cb = Closure::<dyn FnMut(String)>::new(move |raw: String| {
+        if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+            on_progress(value);
+        }
+    });
+    let result = ota_check_js(cb.as_ref().unchecked_ref(), supports_progress).await;
+    drop(cb);
+    decode_reply("ota_check", result)
+}
+
+fn decode_reply(command: &str, result: Result<JsValue, JsValue>) -> Result<Value, String> {
+    let value = result.map_err(|error| failure(command, format_args!("{error:?}")))?;
     serde_json::from_str(&value.as_string().unwrap_or_default())
         .map_err(|error| failure(command, error))
 }

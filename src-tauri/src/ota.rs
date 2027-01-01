@@ -2,6 +2,7 @@ use crate::storage::{atomic, read};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use burnout_core::SCHEMA_VERSION;
 use burnout_ota_tool::*;
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,16 +11,23 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
-    Assets, Manager, Wry,
+    Assets, Emitter, EventTarget, Manager, Wry,
     utils::assets::{AssetKey, AssetsIter, CspHash},
 };
 use tauri_utils::html2::{normalize_script_for_csp, parse_doc};
 use tokio::sync::Mutex;
 
 pub(crate) const HOST_API: u32 = 4;
+const OTA_PROGRESS_EVENT: &str = "ota-progress";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
+const BUNDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(60);
+const MAX_REQUEST_ID: usize = 64;
 const URL: &str = match option_env!("BURNOUT_OTA_URL") {
     Some(url) => url,
     None => "",
@@ -125,6 +133,9 @@ fn launch(dir: &Path) -> Result<Option<Bundle>> {
 #[derive(Clone, Default)]
 pub struct Updates {
     current: Arc<OnceLock<Bundle>>,
+    /// Serializes network downloads and unpacking so concurrent checks cannot
+    /// multiply memory usage. Kept separate from `lock` so `ota_ready` stays fast.
+    check: Arc<Mutex<()>>,
     lock: Arc<Mutex<()>>,
 }
 
@@ -206,27 +217,159 @@ pub fn wrap(context: &mut tauri::Context<Wry>, updates: Updates) {
     let _ = fallback.set(context.set_assets(Box::new(overlay)));
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OtaProgress {
+    pub request_id: String,
+    pub stage: &'static str,
+    pub percent: u8,
+    pub received: Option<u64>,
+    pub total: Option<u64>,
+    pub version: Option<String>,
+    pub notes: Option<String>,
+}
+
+impl OtaProgress {
+    fn new(stage: &'static str, percent: u8) -> Self {
+        Self {
+            request_id: String::new(),
+            stage,
+            percent,
+            received: None,
+            total: None,
+            version: None,
+            notes: None,
+        }
+    }
+}
+
+fn valid_request_id(input: Option<String>) -> Option<String> {
+    input.filter(|id| {
+        !id.is_empty()
+            && id.len() <= MAX_REQUEST_ID
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+}
+
+fn download_percent(received: u64, total: Option<u64>) -> u8 {
+    if let Some(total) = total.filter(|&n| n > 0) {
+        8 + (received.min(total).saturating_mul(76) / total) as u8
+    } else {
+        // Leave room for the end of a response without Content-Length.
+        8 + (74.0 * (1.0 - (-(received as f64) / 1_500_000.0).exp())).round() as u8
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TransferSample {
+    percent: u8,
+    received: u64,
+    total: Option<u64>,
+}
+
+struct DownloadState {
+    limit: usize,
+    expected: Option<u64>,
+    bytes: Vec<u8>,
+    last_percent: u8,
+    last_received: u64,
+    last_sent: Option<Instant>,
+}
+
+impl DownloadState {
+    fn new(limit: usize, content_length: Option<u64>) -> Result<Self> {
+        if content_length.is_some_and(|n| n == 0 || n > limit as u64) {
+            return Err("Invalid update response or download too large".into());
+        }
+        Ok(Self {
+            limit,
+            expected: content_length,
+            bytes: Vec::new(),
+            last_percent: 0,
+            last_received: 0,
+            last_sent: None,
+        })
+    }
+
+    fn push(&mut self, chunk: &[u8], now: Instant) -> Result<Option<TransferSample>> {
+        if chunk.is_empty() {
+            return Ok(None);
+        }
+        if chunk.len() > self.limit - self.bytes.len() {
+            return Err("Download too large".into());
+        }
+        self.bytes.extend_from_slice(chunk);
+        let received = self.bytes.len() as u64;
+        if self.expected.is_some_and(|total| received > total) {
+            return Err("Download exceeded expected length".into());
+        }
+        let percent = download_percent(received, self.expected).max(self.last_percent);
+        let due = self
+            .last_sent
+            .is_none_or(|sent| now.saturating_duration_since(sent) >= PROGRESS_INTERVAL);
+        if percent > self.last_percent || due {
+            self.last_percent = percent;
+            self.last_received = received;
+            self.last_sent = Some(now);
+            Ok(Some(TransferSample {
+                percent,
+                received,
+                total: self.expected,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn finish(self) -> Result<(Vec<u8>, Option<TransferSample>)> {
+        if self.bytes.is_empty() {
+            return Err("Empty update response".into());
+        }
+        let received = self.bytes.len() as u64;
+        if self.expected.is_some_and(|total| received != total) {
+            return Err("Incomplete update download".into());
+        }
+        let trailing = (self.last_percent != 84 || self.last_received != received).then_some(
+            TransferSample {
+                percent: 84,
+                received,
+                total: self.expected,
+            },
+        );
+        Ok((self.bytes, trailing))
+    }
+}
+
 /// None means there is nothing at that address yet.
-async fn download(client: &reqwest::Client, url: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+async fn download_with_progress(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+    timeout: Duration,
+    mut report: impl FnMut(TransferSample),
+) -> Result<Option<Vec<u8>>> {
     let mut response = client
         .get(https(url)?)
+        .timeout(timeout)
         .send()
         .await
         .map_err(|e| e.to_string())?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
-    if !response.status().is_success()
-        || response.content_length().is_some_and(|n| n > limit as u64)
-    {
+    if !response.status().is_success() {
         return Err("Invalid update response or download too large".into());
     }
-    let mut bytes = Vec::new();
+    let mut state = DownloadState::new(limit, response.content_length())?;
     while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        if chunk.len() > limit - bytes.len() {
-            return Err("Download too large".into());
+        if let Some(sample) = state.push(&chunk, Instant::now())? {
+            report(sample);
         }
-        bytes.extend_from_slice(&chunk);
+    }
+    let (bytes, trailing) = state.finish()?;
+    if let Some(sample) = trailing {
+        report(sample);
     }
     Ok(Some(bytes))
 }
@@ -246,18 +389,47 @@ fn skip_install(index: &Index, running: &Version, candidate: &Version) -> Option
 }
 
 #[tauri::command]
-pub async fn ota_check(app: tauri::AppHandle, updates: tauri::State<'_, Updates>) -> Result<Value> {
+pub async fn ota_check(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    updates: tauri::State<'_, Updates>,
+    request_id: Option<String>,
+) -> Result<Value> {
     if !configured() {
         return Ok(json!({"status": "disabled"}));
     }
+    let _check_guard = updates.check.lock().await;
+    let request_id = valid_request_id(request_id);
+    let target = EventTarget::webview(webview.label());
+    // Emit only to the requesting webview when it asked for progress.
+    // Losing a listener must never interrupt a verified install.
+    let send = |mut event: OtaProgress| {
+        if let Some(id) = &request_id {
+            event.request_id = id.clone();
+            let _ = app.emit_to(target.clone(), OTA_PROGRESS_EVENT, event);
+        }
+    };
+    let send_ready = |status: &Value| {
+        if status["status"] == "ready" {
+            send(OtaProgress {
+                version: status["version"].as_str().map(str::to_owned),
+                notes: status["notes"].as_str().map(str::to_owned),
+                ..OtaProgress::new("ready", 100)
+            });
+        }
+    };
+    send(OtaProgress::new("checking", 4));
     let key = public_key(KEY)?;
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::limited(4))
-        .timeout(Duration::from_secs(45))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
         .build()
         .map_err(|e| e.to_string())?;
-    let Some(data) = download(&client, URL, MAX_MANIFEST).await? else {
+    let Some(data) =
+        download_with_progress(&client, URL, MAX_MANIFEST, MANIFEST_TIMEOUT, |_| {}).await?
+    else {
         // The channel exists but nothing has been published on it.
         return Ok(json!({"status":"up_to_date"}));
     };
@@ -266,8 +438,9 @@ pub async fn ota_check(app: tauri::AppHandle, updates: tauri::State<'_, Updates>
     let running = updates.version();
     // The index is atomically replaced. A snapshot suffices to decide whether
     // to download, but must never be used to commit an install.
+    let app_dir = app.clone();
     let (dir, index) = crate::blocking(move || {
-        let dir = directory(&app)?;
+        let dir = directory(&app_dir)?;
         let index = open(&dir)?;
         Ok((dir, index))
     })
@@ -275,32 +448,73 @@ pub async fn ota_check(app: tauri::AppHandle, updates: tauri::State<'_, Updates>
     let fields = &manifest.fields;
     let response = |status: &str| json!({"status": status, "version": fields.ui_version, "notes": fields.notes});
     if let Some(status) = skip_install(&index, &running, &fields.ui_version) {
+        send_ready(&status);
         return Ok(status);
     }
     if !fields.compatible(HOST_API, SCHEMA_VERSION) {
         return Ok(response("needs_store"));
     }
-    let bytes = download(&client, &fields.bundle_url, MAX_DOWNLOAD)
-        .await?
-        .ok_or("The update is missing")?;
+    send(OtaProgress {
+        received: Some(0),
+        version: Some(fields.ui_version.to_string()),
+        notes: Some(fields.notes.clone()),
+        ..OtaProgress::new("downloading", 8)
+    });
+    // Release notes can be long. Keep them out of the per-chunk messages.
+    let bytes = download_with_progress(
+        &client,
+        &fields.bundle_url,
+        MAX_DOWNLOAD,
+        BUNDLE_TIMEOUT,
+        |sample| {
+            send(OtaProgress {
+                received: Some(sample.received),
+                total: sample.total,
+                ..OtaProgress::new("downloading", sample.percent)
+            });
+        },
+    )
+    .await?
+    .ok_or("The update is missing")?;
     let result = response("ready");
+    send(OtaProgress::new("verifying", 88));
     let (manifest, bytes) = crate::blocking(move || {
         manifest.fields.unpack(&bytes)?;
         Ok((manifest, bytes))
     })
     .await?;
-    let _guard = updates.lock.lock().await;
-    crate::blocking(move || {
-        let mut index = open(&dir)?;
-        if let Some(status) = skip_install(&index, &running, &manifest.fields.ui_version) {
-            return Ok(status);
-        }
-        atomic(&archive(&dir, &manifest), &bytes).map_err(|e| e.to_string())?;
-        index.install(manifest);
-        commit(&index, &dir)?;
-        Ok(result)
-    })
-    .await
+    let precheck = {
+        let _guard = updates.lock.lock().await;
+        let dir_check = dir.clone();
+        let running_check = running.clone();
+        let candidate = manifest.fields.ui_version.clone();
+        crate::blocking(move || {
+            let index = open(&dir_check)?;
+            Ok(skip_install(&index, &running_check, &candidate))
+        })
+        .await?
+    };
+    let result = if let Some(status) = precheck {
+        status
+    } else {
+        // Emit outside the index lock so `ota_ready` never waits on main-thread IPC.
+        send(OtaProgress::new("installing", 95));
+        let _guard = updates.lock.lock().await;
+        crate::blocking(move || {
+            let mut index = open(&dir)?;
+            if let Some(status) = skip_install(&index, &running, &manifest.fields.ui_version) {
+                return Ok(status);
+            }
+            atomic(&archive(&dir, &manifest), &bytes).map_err(|e| e.to_string())?;
+            index.install(manifest);
+            commit(&index, &dir)?;
+            Ok(result)
+        })
+        .await?
+    };
+    // Index lock is released before notifying the UI. Report the release actually staged.
+    send_ready(&result);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -324,6 +538,92 @@ pub async fn ota_ready(app: tauri::AppHandle, updates: tauri::State<'_, Updates>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_reserves_room_for_verification_and_install() {
+        assert_eq!(download_percent(0, None), 8);
+        assert_eq!(download_percent(500, Some(1000)), 46);
+        assert_eq!(download_percent(1001, Some(1000)), 84);
+        assert_eq!(download_percent(MAX_DOWNLOAD as u64, None), 82);
+    }
+
+    #[test]
+    fn download_state_deduplicates_completion_and_rejects_bad_lengths() {
+        let t0 = Instant::now();
+        // Zero and oversized Content-Length are rejected upfront.
+        assert!(DownloadState::new(1024, Some(0)).is_err());
+        assert!(DownloadState::new(1024, Some(1025)).is_err());
+
+        // Known length emits 84% once on the final chunk and does not duplicate at EOF.
+        let mut known = DownloadState::new(1024, Some(10)).unwrap();
+        let first = known.push(b"12345", t0).unwrap();
+        assert_eq!(
+            first,
+            Some(TransferSample {
+                percent: 46,
+                received: 5,
+                total: Some(10),
+            })
+        );
+        let second = known.push(b"67890", t0).unwrap();
+        assert_eq!(
+            second,
+            Some(TransferSample {
+                percent: 84,
+                received: 10,
+                total: Some(10),
+            })
+        );
+        let (bytes, trailing) = known.finish().unwrap();
+        assert_eq!(bytes, b"1234567890");
+        assert_eq!(trailing, None);
+
+        // Unknown length emits a single trailing 84% at EOF.
+        let mut unknown = DownloadState::new(1024, None).unwrap();
+        let first = unknown.push(b"hello", t0).unwrap();
+        assert_eq!(
+            first,
+            Some(TransferSample {
+                percent: 8,
+                received: 5,
+                total: None,
+            })
+        );
+        let (bytes, trailing) = unknown.finish().unwrap();
+        assert_eq!(bytes, b"hello");
+        assert_eq!(
+            trailing,
+            Some(TransferSample {
+                percent: 84,
+                received: 5,
+                total: None,
+            })
+        );
+
+        // Empty body and truncated known-length body fail before emitting completion.
+        assert!(DownloadState::new(1024, None).unwrap().finish().is_err());
+        let mut truncated = DownloadState::new(1024, Some(10)).unwrap();
+        truncated.push(b"1234", t0).unwrap();
+        assert!(truncated.finish().is_err());
+
+        // Over-limit and over-expected streamed bodies fail immediately.
+        let mut over_expected = DownloadState::new(1024, Some(4)).unwrap();
+        assert!(over_expected.push(b"12345", t0).is_err());
+        let mut over_limit = DownloadState::new(4, None).unwrap();
+        assert!(over_limit.push(b"12345", t0).is_err());
+    }
+
+    #[test]
+    fn request_ids_are_bounded_and_ascii_safe() {
+        assert_eq!(valid_request_id(None), None);
+        assert_eq!(valid_request_id(Some(String::new())), None);
+        assert_eq!(valid_request_id(Some("bad id!".into())), None);
+        assert_eq!(valid_request_id(Some("a".repeat(MAX_REQUEST_ID + 1))), None);
+        assert_eq!(
+            valid_request_id(Some("req_01-abCD".into())),
+            Some("req_01-abCD".into())
+        );
+    }
 
     #[test]
     fn unconfirmed_launch_blocks_install_until_ready() {

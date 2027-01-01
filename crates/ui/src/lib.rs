@@ -47,6 +47,7 @@ struct App {
     info: RwSignal<Value>,
     update: RwSignal<String>,
     checking: RwSignal<Option<Check>>,
+    ota: RwSignal<updates::OtaOverlayState>,
     preview: RwSignal<Option<ImportPreview>>,
     busy: RwSignal<bool>,
     confirm: RwSignal<bool>,
@@ -63,15 +64,22 @@ fn reminder(s: &AppState) -> Option<(i64, bool)> {
     Some((t.end_ms(), s.settings.sound))
 }
 impl App {
+    fn show_notice(self, mut notice: Notice, at: i64) {
+        if self.ota.with_untracked(|o| o.open) {
+            notice.cover(true, at);
+        }
+        self.notice.set(Some(notice));
+    }
     fn error(self, e: impl Into<String>) {
-        self.notice.set(Some(Notice::error(e)))
+        self.show_notice(Notice::error(e), now())
     }
     fn success(self, text: impl Into<String>) {
-        self.notice.set(Some(Notice::success(text, now())))
+        let at = now();
+        self.show_notice(Notice::success(text, at), at)
     }
     fn offer(self, text: impl Into<String>, label: &'static str, action: Callback<()>) {
-        self.notice
-            .set(Some(Notice::success(text, now()).with(label, action)))
+        let at = now();
+        self.show_notice(Notice::success(text, at).with(label, action), at)
     }
     fn dismiss(self) {
         if self.notice.with_untracked(Option::is_some) {
@@ -278,6 +286,7 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
         info: RwSignal::new(Value::Null),
         update: RwSignal::new(String::new()),
         checking: RwSignal::new(None),
+        ota: RwSignal::new(updates::OtaOverlayState::default()),
         preview: RwSignal::new(None),
         busy: RwSignal::new(false),
         confirm: RwSignal::new(false),
@@ -335,7 +344,7 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
                 .find(|e| !e.leaving && !e.route.sheet())
                 .is_some_and(|e| e.route.panel(tab))
         });
-        (dark, dark || panel)
+        (dark, dark || panel || app.ota.with(|o| o.open))
     });
     Effect::new(move |_| {
         let name = |dark| if dark { "dark" } else { "light" };
@@ -353,6 +362,16 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
     });
     Effect::new(move |_| backend::draggable(draggable.get()));
 
+    let ota_open = Memo::new(move |_| app.ota.with(|o| o.open));
+    Effect::new(move |_| {
+        let covered = ota_open.get();
+        app.notice.update_untracked(|notice| {
+            if let Some(n) = notice {
+                n.cover(covered, now());
+            }
+        });
+    });
+
     // Capture before the action handler. A fresh error raised by the same
     // click must survive. Tapping plain text or scrolling leaves errors alone.
     let action = Closure::<dyn Fn(web_sys::Event)>::new(move |event: web_sys::Event| {
@@ -360,7 +379,11 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
             .target()
             .and_then(|v| v.dyn_into::<web_sys::Element>().ok())
             && target.closest("button,summary").ok().flatten().is_some()
-            && target.closest(".notices").ok().flatten().is_none()
+            && target
+                .closest(".notices,.ota-overlay")
+                .ok()
+                .flatten()
+                .is_none()
         {
             app.dismiss();
         }
@@ -397,9 +420,11 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
             <For each=move || app.stack.get() key=|e| e.key let:entry>
                 <Layer app entry/>
             </For>
+            <updates::OtaOverlay app/>
             <Notices app/>
             <Show when=move || app.confirm.get()>
-                <div class="layer discard" on:keydown=move |ev| {
+                <div class="layer discard" inert=move || app.ota.with(|o| o.open)
+                    aria-hidden=move || app.ota.with(|o| o.open.then_some("true")) on:keydown=move |ev| {
                     if ev.key() == "Escape" { ev.prevent_default(); app.keep_editing() }
                 }>
                     <section role="alertdialog" aria-modal="true" aria-labelledby="discard-title" class="stack">
@@ -409,7 +434,11 @@ fn Root(state: AppState, recovered: bool) -> impl IntoView {
                     </section>
                 </div>
             </Show>
-            {move || app.busy.get().then(|| view! { <div class="busy" role="status">"One moment…"</div> })}
+            {move || app.busy.get().then(|| view! {
+                <div class="busy" role="status" aria-hidden=move || app.ota.with(|o| o.open.then_some("true"))>
+                    "One moment…"
+                </div>
+            })}
         </div>
     }
 }
@@ -493,8 +522,10 @@ fn Layer(app: App, entry: Entry) -> impl IntoView {
     // Not `inert`, nor anything else that descendants inherit: that restyles
     // every element on a screen just as it starts to move. Covered screens
     // carry a shield against taps, and platform.js keeps focus out of them.
-    let covered = move || place.get() != Place::Top || app.confirm.get() || app.busy.get();
-    let hidden = move || covered().then_some("true");
+    let covered = Memo::new(move |_| {
+        place.get() != Place::Top || app.confirm.get() || app.busy.get() || app.ota.with(|o| o.open)
+    });
+    let hidden = move || covered.get().then_some("true");
     if sheet {
         view! {
             <div class="layer sheet-layer" class:arriving=arriving class:leaving=leaving class:covered=covered aria-hidden=hidden>
@@ -612,8 +643,9 @@ fn Notices(app: App) -> impl IntoView {
         }
         None => {}
     });
+    let covered = move || app.confirm.get() || app.ota.with(|o| o.open);
     view! {
-        <div class="notices" inert=move || app.confirm.get() aria-hidden=move || app.confirm.get().then_some("true")>
+        <div class="notices" inert=covered aria-hidden=move || covered().then_some("true")>
             {move || (!app.unsaved.get().is_empty()).then(|| view! {
                 <aside role="alert" class="note">
                     <span>"Changes aren’t saved. "{move || app.unsaved.get()}</span>

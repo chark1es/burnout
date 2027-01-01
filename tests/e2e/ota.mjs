@@ -51,7 +51,7 @@ export async function updates() {
   const fixtures = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/device/ota.json`, 'utf8'));
   const good = stage(fixtures.good, fixtures);
   await checkInterface('ota-confirmed', fixtures.good);
-  // ota_check can hold the same lock as ota_ready for its 45s network timeout.
+  // ota_check briefly shares the index lock with ota_ready during filesystem commits.
   await until('ota_ready acknowledgement', () => index().attempts === null, 60000);
   assert.deepEqual(index().active, good);
   stop();

@@ -150,8 +150,22 @@ impl App {
             swapped: false,
         }
     }
+    fn navigation_blocked(self) -> bool {
+        self.busy.get_untracked() || self.ota.with_untracked(|o| o.open)
+    }
+    // Back belongs to the dialog until its exit has finished.
+    fn consume_back(self) -> bool {
+        if self.busy.get_untracked() || self.ota_locked() {
+            return true;
+        }
+        if self.ota.with_untracked(|o| o.open) {
+            self.close_ota();
+            return true;
+        }
+        false
+    }
     pub(crate) fn push(self, route: Route) {
-        if self.busy.get_untracked() {
+        if self.navigation_blocked() {
             return;
         }
         self.dismiss();
@@ -162,7 +176,7 @@ impl App {
     }
     /// Swap the top screen without adding a step to go back through.
     pub(crate) fn replace(self, route: Route) {
-        if self.busy.get_untracked() {
+        if self.navigation_blocked() {
             return;
         }
         self.dismiss();
@@ -197,7 +211,7 @@ impl App {
             .set(Some(Callback::new(move |()| changed())));
     }
     pub(crate) fn done(self) {
-        if self.busy.get_untracked() {
+        if self.navigation_blocked() {
             return;
         }
         self.top_guard().set(None);
@@ -217,7 +231,7 @@ impl App {
         });
     }
     fn blocked(self) -> bool {
-        if self.busy.get_untracked() {
+        if self.consume_back() {
             return true;
         }
         if self.confirm.get_untracked() {
@@ -285,13 +299,13 @@ impl App {
         }
     }
     pub(crate) fn back(self) {
-        if !self.busy.get_untracked() && history().back().is_err() {
+        if !self.consume_back() && history().back().is_err() {
             self.pop()
         }
     }
     /// Close everything above the tabs.
     pub(crate) fn home(self) {
-        if self.busy.get_untracked() {
+        if self.navigation_blocked() {
             return;
         }
         self.dismiss();
@@ -319,7 +333,7 @@ impl App {
         focus_screen();
     }
     pub(crate) fn go(self, tab: Tab) {
-        if self.busy.get_untracked() {
+        if self.navigation_blocked() {
             return;
         }
         let from = self.tab.get_untracked();
@@ -388,14 +402,14 @@ pub(crate) fn listen(app: App) {
     let swipeable = Closure::<dyn Fn() -> bool>::new(move || {
         app.depth() > 1
             && !app.route().sheet()
-            && !app.busy.get_untracked()
+            && !app.navigation_blocked()
             && !app.confirm.get_untracked()
     });
     let _ = js_sys::Reflect::set(&platform, &"swipeable".into(), &swipeable.into_js_value());
     // Android backgrounds the task only on an explicit false. Use the same
     // history path as the toolbar so pop() can guard edits and dismiss sheets.
     let back = Closure::<dyn Fn() -> bool>::new(move || {
-        if app.busy.get_untracked() {
+        if app.consume_back() {
             return true;
         }
         if app.depth() == 1 && app.tab.get_untracked() == Tab::Train {
